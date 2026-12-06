@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:name="com.elegy.guestapp.GuestApp"
+        android:allowBackup="false"
+        android:label="@string/guest_label">
+
+        <activity
+            android:name="com.elegy.guestapp.MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.elegy.guestapp.SecondActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.elegy.guestapp.ACTION_TEST" />
+                <action android:name="com.elegy.guestapp.ACTION_IMPLICIT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <provider
+            android:name="com.elegy.guestapp.GuestProvider"
+            android:authorities="com.elegy.guestapp.provider"
+            android:exported="false"
+            android:initOrder="10">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:host="com.elegy.guestapp.provider" />
+            </intent-filter>
+        </provider>
+
+        <activity
+            android:name="com.elegy.guestapp.RemoteActivity"
+            android:exported="false"
+            android:process=":remote" />
+
+        <provider
+            android:name="com.elegy.guestapp.GuestProviderHigh"
+            android:authorities="com.elegy.guestapp.provider.high"
+            android:exported="false"
+            android:initOrder="100" />
+
+        <receiver
+            android:name="com.elegy.guestapp.GuestReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.elegy.guestapp.ACTION_RECEIVER" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name="com.elegy.guestapp.GuestJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
+            android:name="com.elegy.guestapp.GuestService"
+            android:exported="false" />
+    </application>
+
+</manifest>

@@ -1,0 +1,391 @@
+package com.elegy.guestapp;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+import android.widget.TextView;
+
+public class MainActivity extends Activity {
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        String marker;
+        try {
+            marker = getString(R.string.guest_marker);
+        } catch (Throwable t) {
+            marker = "FAIL(" + t + ")";
+        }
+        Log.i("GuestApp", "GUEST_RES_DIAG marker=" + marker
+                + " res=" + getResources()
+                + " assets=" + getResources().getAssets()
+                + " id=" + getResources().getIdentifier("guest_marker", "string", getPackageName())
+                + " hostId=" + getResources().getIdentifier("app_name", "string", "com.elegy.container")
+                + " src=" + getApplicationInfo().sourceDir
+                + " pkg=" + getPackageName());
+        // P0-04 证据：Activity 资源里的客体 ApkAssets 必须全部来自固定 FD
+        // （FD 加载的 ApkAssets 没有 assetPath，只剩 friendly debugName）。
+        Log.i("GuestApp", "GUEST_RES_ASSETS " + assetsProof(getResources()));
+        try {
+            String npkg = getPackageName();
+            int fd = NativeProbe.openSelf("/data/data/" + npkg + "/native_probe.txt");
+            Log.i("GuestApp", "GUEST_NATIVE open=" + fd);
+            if (fd >= 0) {
+                android.os.ParcelFileDescriptor.adoptFd(fd).close();
+            }
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_NATIVE_FAIL", t);
+        }
+        try {
+            String npkg = getPackageName();
+            String probe = "/data/data/" + npkg + "/dlopen_probe.so";
+            Log.i("GuestApp", "GUEST_NATIVE_CTOR_RECHECK_RESULT "
+                    + NativeProbe.ctorRecheck());
+            Log.i("GuestApp", "GUEST_NATIVE_DLOPEN_FD_RESULT "
+                    + NativeProbe.dlopenFdProbe(probe));
+            Log.i("GuestApp", "GUEST_NATIVE_DLOPEN_NS_RESULT "
+                    + NativeProbe.dlopenNsProbe(probe));
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_NATIVE_DLOPEN_EXT_FAIL", t);
+        }
+        try {
+            android.app.AppOpsManager checker =
+                    getSystemService(android.app.AppOpsManager.class);
+            java.lang.reflect.Method check = android.app.AppOpsManager.class
+                    .getDeclaredMethod("checkPackage", int.class, String.class);
+            check.setAccessible(true);
+            check.invoke(checker, android.os.Process.myUid(), getPackageName());
+            Log.i("GuestApp", "GUEST_APPOP_CHECK ok");
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_APPOP_CHECK_FAIL", t);
+        }
+        try {
+            Class<?> asCls = Class.forName("android.content.AttributionSource");
+            java.lang.reflect.Constructor<?> leafCtor =
+                    asCls.getConstructor(int.class, String.class, String.class);
+            Object leaf = leafCtor.newInstance(android.os.Process.myUid(),
+                    getPackageName(), null);
+            java.lang.reflect.Constructor<?> chainCtor = asCls.getConstructor(
+                    int.class, String.class, String.class, java.util.Set.class, asCls);
+            Object head = chainCtor.newInstance(android.os.Process.myUid(),
+                    getPackageName(), null, null, leaf);
+            android.app.AppOpsManager aom2 = getSystemService(android.app.AppOpsManager.class);
+            java.lang.reflect.Method strOp = android.app.AppOpsManager.class
+                    .getDeclaredMethod("strOpToOp", String.class);
+            strOp.setAccessible(true);
+            int op = (int) strOp.invoke(null, "android:vibrate");
+            java.lang.reflect.Method m = android.app.AppOpsManager.class
+                    .getDeclaredMethod("noteProxyOpNoThrow", int.class, asCls,
+                            String.class, boolean.class);
+            m.setAccessible(true);
+            int r = (int) m.invoke(aom2, op, head, null, false);
+            Log.i("GuestApp", "GUEST_ATTR_CHAIN result=" + r);
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_ATTR_CHAIN_FAIL", t);
+        }
+        try {
+            android.content.res.Configuration fr =
+                    new android.content.res.Configuration(getResources().getConfiguration());
+            fr.setLocale(java.util.Locale.FRENCH);
+            android.content.Context frCtx = createConfigurationContext(fr);
+            Log.i("GuestApp", "GUEST_SPLIT_RES value="
+                    + frCtx.getString(R.string.guest_locale_marker));
+            // P0-04 证据：配置上下文（法语 Locale 命中 split）同样必须走固定 FD 资产。
+            Log.i("GuestApp", "GUEST_SPLIT_RES_ASSETS " + assetsProof(frCtx.getResources()));
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_SPLIT_RES_FAIL", t);
+        }
+        try {
+            android.content.Intent remote = new android.content.Intent();
+            remote.setClassName(getPackageName(), "com.elegy.guestapp.RemoteActivity");
+            remote.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            remote.putExtra("remote_extra", "hello");
+            remote.addCategory("com.elegy.guestapp.REMOTE_CAT");
+            startActivity(remote);
+            Log.i("GuestApp", "GUEST_START_REMOTE " + remote);
+            // 必现回归：等 :remote 进程重新解压/装载同一 .so 后再调一次 open，
+            // 旧实现会因 O_TRUNC 驱逐本进程 COW GOT 页而崩在 0x4760。
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                try {
+                    String after = "/data/data/" + getPackageName()
+                            + "/native_probe_after_remote.txt";
+                    int afd = NativeProbe.openSelf(after);
+                    Log.i("GuestApp", "GUEST_NATIVE_AFTER_REMOTE pkg="
+                            + getPackageName() + " open=" + afd);
+                    if (afd >= 0) {
+                        android.os.ParcelFileDescriptor.adoptFd(afd).close();
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.e("GuestApp", "GUEST_NATIVE_AFTER_REMOTE_FAIL", t);
+                }
+            }, 1500);
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_START_REMOTE_FAIL", t);
+        }
+        try {
+            Class<?> split = Class.forName("com.elegy.guestapp.SplitOnly", true,
+                    getClassLoader());
+            Object v = split.getMethod("value").invoke(null);
+            Log.i("GuestApp", "GUEST_SPLIT_DEX value=" + v);
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_SPLIT_DEX_FAIL", t);
+        }
+        try {
+            android.database.Cursor c = getContentResolver().query(
+                    android.net.Uri.parse("content://com.elegy.guestapp.provider/x"),
+                    null, null, null, null);
+            int n = c != null ? c.getCount() : -1;
+            Log.i("GuestApp", "GUEST_CP_QUERY count=" + n);
+            if (c != null) {
+                c.close();
+            }
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_CP_QUERY_FAIL", t);
+        }
+        try {
+            android.content.Intent implicit = new android.content.Intent(
+                    "com.elegy.guestapp.ACTION_IMPLICIT");
+            implicit.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(implicit);
+            Log.i("GuestApp", "GUEST_IMPLICIT_SENT");
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_IMPLICIT_FAIL", t);
+        }
+        try {
+            android.content.Intent neg = new android.content.Intent(
+                    "com.elegy.guestapp.ACTION_IMPLICIT");
+            neg.addCategory("com.elegy.guestapp.UNDECLARED");
+            neg.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(neg);
+            Log.i("GuestApp", "GUEST_IMPLICIT_NEG ok=false");
+        } catch (android.content.ActivityNotFoundException e) {
+            Log.i("GuestApp", "GUEST_IMPLICIT_NEG ok=true");
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_IMPLICIT_NEG_FAIL", t);
+        }
+        try {
+            String probe = "/data/data/" + getPackageName() + "/dlopen_probe.so";
+            int v = NativeProbe.dlopenGuestPath(probe);
+            Log.i("GuestApp", "GUEST_NATIVE_DLOPEN value=" + v + " path=" + probe);
+            Log.i("GuestApp", "GUEST_NATIVE_DLOPEN_INFO "
+                    + NativeProbe.dlopenGuestPathInfo(probe));
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_NATIVE_DLOPEN_FAIL", t);
+        }
+        try {
+            android.content.Intent bc = new android.content.Intent(
+                    "com.elegy.guestapp.ACTION_RECEIVER");
+            sendBroadcast(bc);
+            Log.i("GuestApp", "GUEST_SEND_BROADCAST " + bc.getAction());
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_SEND_BROADCAST_FAIL", t);
+        }
+        try {
+            final android.content.Intent si = new android.content.Intent();
+            si.setClassName(getPackageName(), "com.elegy.guestapp.GuestService");
+            si.putExtra("svc_extra", "start");
+            startService(si);
+            final android.content.Intent bi = new android.content.Intent(si);
+            bi.putExtra("svc_extra", "bind");
+            final android.content.ServiceConnection conn =
+                    new android.content.ServiceConnection() {
+                @Override
+                public void onServiceConnected(android.content.ComponentName name,
+                                               android.os.IBinder service) {
+                    Log.i("GuestApp", "GUEST_SERVICE_CONNECTED alive="
+                            + (service != null && service.isBinderAlive())
+                            + " binder=" + service);
+                    unbindService(this);
+                    stopService(si);
+                }
+
+                @Override
+                public void onServiceDisconnected(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_SERVICE_DISCONNECTED");
+                }
+
+                @Override
+                public void onNullBinding(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_SERVICE_NULLBIND");
+                }
+            };
+            boolean bindRet = bindService(bi, conn, 0);
+            Log.i("GuestApp", "GUEST_SERVICE_START_SENT bind=" + bindRet);
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_SERVICE_FAIL", t);
+        }
+        try {
+            android.app.job.JobScheduler js = getSystemService(android.app.job.JobScheduler.class);
+            int jobId = 2000 + (int) (System.currentTimeMillis() % 1000);
+            android.app.job.JobInfo ji = new android.app.job.JobInfo.Builder(jobId,
+                    new android.content.ComponentName(getPackageName(),
+                            "com.elegy.guestapp.GuestJobService"))
+                    .setMinimumLatency(500)
+                    .setOverrideDeadline(3000)
+                    .build();
+            int r = js.schedule(ji);
+            Log.i("GuestApp", "GUEST_JOB schedule=" + r);
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_JOB_FAIL", t);
+        }
+        try {
+            android.app.NotificationManager nm =
+                    getSystemService(android.app.NotificationManager.class);
+            String ch = "guest_channel";
+            nm.createNotificationChannel(new android.app.NotificationChannel(
+                    ch, "guest", android.app.NotificationManager.IMPORTANCE_LOW));
+            android.app.Notification n = new android.app.Notification.Builder(this, ch)
+                    .setSmallIcon(android.graphics.drawable.Icon.createWithResource(
+                            "android", android.R.drawable.ic_dialog_info))
+                    .setContentTitle("guest").setContentText("container").build();
+            nm.notify("guest_tag", 7, n);
+            nm.notify("cancel_all", 9, n);
+            nm.cancelAll();
+            nm.notify("guest_tag", 7, n);
+            Log.i("GuestApp", "GUEST_CANCEL_ALL done");
+            Log.i("GuestApp", "GUEST_NOTIFY ok");
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_NOTIFY_FAIL", t);
+        }
+        try {
+            android.app.AlarmManager am = getSystemService(android.app.AlarmManager.class);
+            android.content.Intent alarmIntent = new android.content.Intent();
+            alarmIntent.setClassName(getPackageName(), "com.elegy.guestapp.SecondActivity");
+            android.app.PendingIntent ap = android.app.PendingIntent.getActivity(
+                    this, 12, alarmIntent,
+                    android.app.PendingIntent.FLAG_IMMUTABLE
+                            | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            am.set(android.app.AlarmManager.RTC_WAKEUP,
+                    System.currentTimeMillis() + 60000, ap);
+            Log.i("GuestApp", "GUEST_ALARM set ok");
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_ALARM_FAIL", t);
+        }
+        try {
+            android.app.AppOpsManager aom = getSystemService(android.app.AppOpsManager.class);
+            int mode = aom.noteOpNoThrow("android:vibrate",
+                    android.os.Process.myUid(), getPackageName());
+            Log.i("GuestApp", "GUEST_APPOPS mode=" + mode);
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_APPOPS_FAIL", t);
+        }
+        try {
+            android.content.pm.ActivityInfo ri = getPackageManager().getReceiverInfo(
+                    new android.content.ComponentName(getPackageName(),
+                            "com.elegy.guestapp.GuestReceiver"), 0);
+            Log.i("GuestApp", "GUEST_PM_RECEIVER ok=" + (ri != null));
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_PM_RECEIVER_FAIL", t);
+        }
+        try {
+            android.content.Intent implicit = new android.content.Intent(
+                    "com.elegy.guestapp.ACTION_TEST");
+            implicit.addCategory(android.content.Intent.CATEGORY_DEFAULT);
+            android.content.pm.ResolveInfo ri = getPackageManager()
+                    .resolveActivity(implicit, 0);
+            Log.i("GuestApp", "GUEST_RESOLVE_IMPLICIT "
+                    + (ri != null && ri.activityInfo != null
+                    ? ri.activityInfo.name : "null"));
+            java.util.List<android.content.pm.ResolveInfo> list =
+                    getPackageManager().queryIntentActivities(implicit, 0);
+            Log.i("GuestApp", "GUEST_QUERY_IMPLICIT size=" + list.size()
+                    + " first=" + (list.isEmpty() ? "null" : list.get(0).activityInfo.name));
+            android.content.Intent target = new android.content.Intent();
+            target.setClassName(getPackageName(), "com.elegy.guestapp.SecondActivity");
+            android.app.PendingIntent pend = android.app.PendingIntent.getActivity(
+                    this, 7, target,
+                    android.app.PendingIntent.FLAG_IMMUTABLE
+                            | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            Log.i("GuestApp", "GUEST_PENDING created " + pend);
+            pend.send();
+            Log.i("GuestApp", "GUEST_PENDING sent");
+            new android.os.Handler(getMainLooper()).postDelayed(() -> {
+                android.content.Intent again = new android.content.Intent();
+                again.setClassName(getPackageName(), "com.elegy.guestapp.SecondActivity");
+                again.setAction("com.elegy.guestapp.ACTION_REINTENT");
+                again.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                startActivity(again);
+                android.content.Intent clip = new android.content.Intent();
+                clip.setClassName(getPackageName(), "com.elegy.guestapp.SecondActivity");
+                clip.setClipData(android.content.ClipData.newPlainText("clip_probe", "v"));
+                startActivity(clip);
+            }, 1500);
+            android.content.Intent recv = new android.content.Intent(
+                    "com.elegy.guestapp.ACTION_RECEIVER");
+            java.util.List<android.content.pm.ResolveInfo> receivers =
+                    getPackageManager().queryBroadcastReceivers(recv, 0);
+            Log.i("GuestApp", "GUEST_QUERY_RECEIVERS size=" + receivers.size());
+            android.content.Intent prov = new android.content.Intent(
+                    "android.intent.action.VIEW",
+                    android.net.Uri.parse("content://com.elegy.guestapp.provider/x"));
+            prov.addCategory(android.content.Intent.CATEGORY_DEFAULT);
+            java.util.List<android.content.pm.ResolveInfo> providers =
+                    getPackageManager().queryIntentContentProviders(prov, 0);
+            Log.i("GuestApp", "GUEST_QUERY_PROVIDERS size=" + providers.size());
+            android.content.Intent explicit = new android.content.Intent();
+            explicit.setClassName(getPackageName(), "com.elegy.guestapp.MainActivity");
+            android.content.pm.ResolveInfo re = getPackageManager()
+                    .resolveActivity(explicit, 0);
+            Log.i("GuestApp", "GUEST_RESOLVE_EXPLICIT "
+                    + (re != null && re.activityInfo != null
+                    ? re.activityInfo.name : "null"));
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_RESOLVE_FAIL", t);
+        }
+        String info = "pkg=" + getPackageName()
+                + "\nres=" + marker
+                + "\nclass=" + getClass().getClassLoader()
+                + "\ndataDir=" + getDataDir();
+        Log.i("GuestApp", "GUEST_ACTIVITY_ONCREATE " + info.replace('\n', ' '));
+        Log.i("GuestApp", "GUEST_RES id=" + getResources().getIdentifier(
+                "guest_marker", "string", getPackageName())
+                + " src=" + getApplicationInfo().sourceDir
+                + " assets=" + getResources().getAssets());
+        try {
+            android.content.pm.PackageInfo self = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            Log.i("GuestApp", "GUEST_PM_SELF ok ver=" + self.versionName
+                    + " src=" + self.applicationInfo.sourceDir);
+        } catch (Throwable t) {
+            android.util.Log.e("GuestApp", "GUEST_PM_SELF_FAIL", t);
+        }
+        TextView tv = new TextView(this);
+        tv.setTextSize(12f);
+        tv.setPadding(24, 48, 24, 24);
+        tv.setText(info);
+        setContentView(tv);
+    }
+
+    /**
+     * P0-04 证据：列出 Resources 里非系统 ApkAssets 的来源。
+     *
+     * 固定 FD 加载的 ApkAssets 没有 assetPath（getAssetPath() 为空），只有 friendly
+     * debugName；按路径打开的则会带回文件路径。pathLeak 必须为 0。
+     */
+    private static String assetsProof(android.content.res.Resources res) {
+        try {
+            Object[] apks = (Object[]) android.content.res.AssetManager.class
+                    .getMethod("getApkAssets").invoke(res.getAssets());
+            StringBuilder sb = new StringBuilder();
+            int guest = 0;
+            int leak = 0;
+            for (Object a : apks) {
+                Class<?> ac = a.getClass();
+                if ((Boolean) ac.getMethod("isSystem").invoke(a)) {
+                    continue;
+                }
+                guest++;
+                String p = (String) ac.getMethod("getAssetPath").invoke(a);
+                if (p == null || p.isEmpty()) {
+                    sb.append("fd:").append(ac.getMethod("getDebugName").invoke(a)).append(' ');
+                } else {
+                    leak++;
+                    sb.append("path:").append(p).append(' ');
+                }
+            }
+            return "guest=" + guest + " pathLeak=" + leak + " " + sb;
+        } catch (Throwable t) {
+            return "guest=-1 pathLeak=-1 err=" + t;
+        }
+    }
+}

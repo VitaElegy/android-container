@@ -1,0 +1,404 @@
+package com.elegy.container.proxy;
+
+import static org.junit.Assert.*;
+
+import android.app.Notification;
+import android.app.NotificationChannelGroup;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.graphics.drawable.Icon;
+
+import com.elegy.container.guest.GuestRuntime;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.util.List;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest = Config.NONE, sdk = {32, 33, 34, 36})
+public class CompatibilityTest {
+    private final Endpoint endpoint = new Endpoint();
+    private final ComponentName receiver = new ComponentName("guest.example", "guest.example.Push");
+    private GuestRuntime rt;
+    private PackageManagerProxy pm;
+
+    public static class Endpoint {
+        volatile Object[] call;
+        final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch bound = new java.util.concurrent.CountDownLatch(1);
+        volatile Thread dispatchThread;
+        public ComponentName startService(android.content.Intent intent) {
+            dispatchThread = Thread.currentThread();
+            call = new Object[]{intent};
+            started.countDown();
+            return intent.getComponent();
+        }
+        public int bindServiceInstance(android.content.Intent intent) {
+            call = new Object[]{intent};
+            bound.countDown();
+            return 1;
+        }
+        public PackageInfo getPackageInfoVersioned(android.content.pm.VersionedPackage pkg, long flags, int user) {
+            throw new AssertionError("Forwarded versioned guest query to system PM");
+        }
+        public Object getContentProvider(Object thread, String pkg, String authority, int user, boolean stable) {
+            call = new Object[]{pkg, authority, user};
+            return null;
+        }
+        public void setComponentEnabledSetting(ComponentName cn, int state, int flags, int user, String caller) {
+            throw new AssertionError("Forwarded guest setting to system PM");
+        }
+        public void setComponentEnabledSettings(List<?> settings, int user, String caller) {
+            throw new AssertionError("Forwarded guest batch to system PM");
+        }
+        public ActivityInfo getReceiverInfo(ComponentName cn, long flags, int user) {
+            throw new AssertionError("Looked up guest receiver in system PM");
+        }
+        public void createSession(String pkg, Object callback, String tag) {}
+        public NotificationChannelGroup getNotificationChannelGroup(String pkg, String id) {
+            call = new Object[]{pkg, id};
+            return new NotificationChannelGroup(id, "chat");
+        }
+    }
+
+    public static class PushRegistry extends com.elegy.container.core.RegistryProvider {
+        final java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        volatile boolean hold;
+        final java.util.concurrent.atomic.AtomicInteger loads = new java.util.concurrent.atomic.AtomicInteger();
+        @Override public boolean onCreate() { return true; }
+
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle args) {
+            assertEquals("ensureGuestProcess", method);
+            assertEquals("guest.example:push", args.getString("process"));
+            loads.incrementAndGet();
+            entered.countDown();
+            if (hold) {
+                try {
+                    assertTrue("main thread waited on ensure", release.await(4, java.util.concurrent.TimeUnit.SECONDS));
+                } catch (InterruptedException e) { throw new AssertionError(e); }
+            }
+            android.os.Bundle receipt = new android.os.Bundle();
+            receipt.putString("process", args.getString("process"));
+            receipt.putBinder("targetLiveness", new android.os.Binder());
+            receipt.putBinder("registryLiveness", new android.os.Binder());
+            receipt.putBoolean("ok", true);
+            receipt.putInt("slot", 1);
+            receipt.putInt("generation", 7);
+            receipt.putInt("pid", 5555);
+            receipt.putString("contentDigest", "push-digest");
+            return receipt;
+        }
+    }
+
+    @Before public void setUp() throws Exception {
+        Context ctx = RuntimeEnvironment.getApplication();
+        ApplicationInfo ai = new ApplicationInfo();
+        ai.packageName = receiver.getPackageName();
+        ai.dataDir = Files.createTempDirectory(ctx.getCacheDir().toPath(), "components").toString();
+        PackageInfo pi = new PackageInfo();
+        ActivityInfo info = new ActivityInfo();
+        info.name = receiver.getClassName();
+        info.enabled = false;
+        pi.receivers = new ActivityInfo[]{info};
+        rt = new GuestRuntime("host.example", null, 0, 1, ai, pi, null, getClass().getClassLoader(), null, ctx, null);
+        pm = new PackageManagerProxy(rt, endpoint, null);
+    }
+
+    @org.junit.After public void closeDatabase() {
+        rt.components.close();
+    }
+
+    @Test public void serviceBindingRequiresLiveTargetAndIgnoresGuestRoutingExtras() throws Throwable {
+        android.content.pm.ServiceInfo svc = new android.content.pm.ServiceInfo();
+        org.robolectric.shadows.ShadowProcess.setPid(4321);
+        svc.enabled = true;
+        rt.ai.enabled = true;
+        svc.name = rt.pkg + ".Sync";
+        svc.processName = rt.pkg;
+        rt.pi.services = new android.content.pm.ServiceInfo[]{svc};
+        rt.ai.processName = rt.pkg;
+        GuestRuntime guest = new GuestRuntime(rt.hostPkg, null, 2, 4, rt.ai, rt.pi, null, rt.cl,
+                null, rt.appContext, null);
+        try {
+            ActivityManagerProxy am = new ActivityManagerProxy(guest, endpoint);
+            Method method = Endpoint.class.getMethod("bindServiceInstance", android.content.Intent.class);
+            android.content.Intent intent = new android.content.Intent().setClassName(rt.pkg, svc.name)
+                    .putExtra("_c_pi_gen", 999);
+            assertEquals(1, am.invoke(null, method, new Object[]{intent}));
+            android.content.Intent stub = (android.content.Intent) endpoint.call[0];
+            assertEquals(rt.hostPkg + ".stub.slot.P2Service", stub.getComponent().getClassName());
+            assertEquals(4, stub.getIntExtra("_c_pi_gen", -1));
+            assertEquals(999, intent.getIntExtra("_c_pi_gen", -1));
+            svc.processName = rt.pkg + ":push";
+            endpoint.call = null;
+            assertEquals(0, workerBind(am, method, intent));
+            assertNull(endpoint.call);
+            org.robolectric.Robolectric.buildContentProvider(PushRegistry.class)
+                    .create("com.elegy.container.registry");
+            assertEquals(1, workerBind(am, method, intent));
+            stub = (android.content.Intent) endpoint.call[0];
+            assertEquals(rt.hostPkg + ".stub.slot.P1Service", stub.getComponent().getClassName());
+            assertEquals(7, stub.getIntExtra("_c_pi_gen", -1));
+            assertEquals(5555, stub.getIntExtra("_c_pi_pid", -1));
+            assertEquals("push-digest", stub.getStringExtra("_c_pi_digest"));
+        } finally {
+            guest.components.close();
+        }
+    }
+
+    private static Object workerBind(ActivityManagerProxy am, Method method, android.content.Intent intent)
+            throws Exception {
+        java.util.concurrent.FutureTask<Object> call = new java.util.concurrent.FutureTask<>(() -> {
+            try { return am.invoke(null, method, new Object[]{intent}); }
+            catch (Throwable failure) { throw new AssertionError(failure); }
+        });
+        new Thread(call, "test-service-caller").start();
+        return call.get(5, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    @Test public void coldStartAndBindReturnWhileRegistryIsBlocked() throws Throwable {
+        assertSame(android.os.Looper.getMainLooper(), android.os.Looper.myLooper());
+        PushRegistry registry = org.robolectric.Robolectric.buildContentProvider(PushRegistry.class)
+                .create("com.elegy.container.registry").get();
+        registry.hold = true;
+        android.content.pm.ServiceInfo service = new android.content.pm.ServiceInfo();
+        service.enabled = rt.ai.enabled = true;
+        service.name = rt.pkg + ".Sync";
+        service.processName = rt.pkg + ":push";
+        rt.ai.processName = rt.pkg;
+        rt.pi.services = new android.content.pm.ServiceInfo[]{service};
+        GuestRuntime guest = new GuestRuntime(rt.hostPkg, null, 0, 4, rt.ai, rt.pi, null, rt.cl, null, rt.appContext, null);
+        guest.contentDigest = "push-digest";
+        try {
+            ActivityManagerProxy am = new ActivityManagerProxy(guest, endpoint);
+            ComponentName logical = new ComponentName(rt.pkg, service.name);
+            android.content.Intent intent = new android.content.Intent().setComponent(logical).putExtra("_c_pi_gen", 999);
+            Method start = Endpoint.class.getMethod("startService", android.content.Intent.class);
+            Method bind = Endpoint.class.getMethod("bindServiceInstance", android.content.Intent.class);
+            assertEquals(logical, am.invoke(null, start, new Object[]{intent}));
+            assertTrue(registry.entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1, am.invoke(null, bind, new Object[]{intent}));
+            assertNull(endpoint.call);
+            registry.release.countDown();
+            assertTrue(endpoint.started.await(3, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(endpoint.bound.await(3, java.util.concurrent.TimeUnit.SECONDS));
+            assertNotSame(Thread.currentThread(), endpoint.dispatchThread);
+            android.content.Intent stub = (android.content.Intent) endpoint.call[0];
+            assertEquals("host.example.stub.slot.P1Service", stub.getComponent().getClassName());
+            assertEquals(7, stub.getIntExtra("_c_pi_gen", -1));
+            assertEquals(5555, stub.getIntExtra("_c_pi_pid", -1));
+            assertEquals(1, registry.loads.get());
+            guest.contentDigest = "replaced";
+            assertNull(guest.cachedProcessInfo(service.processName));
+        } finally {
+            registry.release.countDown();
+            guest.components.close();
+        }
+    }
+
+    @Test public void newServiceCallerRolesProtectTargetsAndPayloads() throws Exception {
+        Method accounts = Class.forName("android.accounts.IAccountManager").getMethod(
+                "getAccountsByTypeForPackage", String.class, String.class, String.class);
+        Object[] args = {rt.pkg, rt.pkg, rt.pkg};
+        assertArrayEquals(new Object[]{rt.pkg, rt.pkg, rt.hostPkg},
+                SystemServiceProxies.serviceCallerArgs(rt, "account", accounts, args));
+        Method dropbox = Class.forName("com.android.internal.os.IDropBoxManagerService").getMethod(
+                "getNextEntryWithAttribution", String.class, long.class, String.class, String.class);
+        assertArrayEquals(new Object[]{rt.pkg, 1L, rt.hostPkg, rt.pkg},
+                SystemServiceProxies.serviceCallerArgs(rt, "dropbox", dropbox,
+                        new Object[]{rt.pkg, 1L, rt.pkg, rt.pkg}));
+        assertArrayEquals(new Object[]{rt.pkg, rt.pkg, rt.pkg}, args);
+    }
+
+    public interface TypedService {
+        void optionalOverload(android.content.AttributionSource source, String target, android.os.WorkSource work);
+    }
+
+    @Test public void typedSourceAndWorkSourcePreserveForeignAttribution() throws Exception {
+        Method method = TypedService.class.getMethod("optionalOverload", android.content.AttributionSource.class,
+                String.class, android.os.WorkSource.class);
+        int uid = android.os.Process.myUid();
+        android.content.AttributionSource foreign = new android.content.AttributionSource.Builder(uid + 1)
+                .setPackageName(rt.pkg).build();
+        android.content.AttributionSource own = new android.content.AttributionSource.Builder(uid)
+                .setPackageName(rt.pkg).setNext(foreign).build();
+        Class<android.os.WorkSource> workType = android.os.WorkSource.class;
+        android.os.WorkSource work = workType.getConstructor(int.class, String.class).newInstance(uid, rt.pkg);
+        work.add(workType.getConstructor(int.class, String.class).newInstance(uid + 1, rt.pkg));
+        for (String service : List.of("audio", "account", "display", "user", "telecom", "dropbox",
+                "sensor_privacy", "bluetooth_manager")) {
+            Object[] result = SystemServiceProxies.serviceCallerArgs(rt, service, method, new Object[]{own, rt.pkg, work});
+            android.content.AttributionSource copy = (android.content.AttributionSource) result[0];
+            assertEquals(rt.hostPkg, copy.getPackageName());
+            assertEquals(rt.pkg, copy.getNext().getPackageName());
+            assertEquals(rt.pkg, result[1]);
+            assertEquals(rt.hostPkg, workType.getMethod("getPackageName", int.class).invoke(result[2], 0));
+            assertEquals(rt.pkg, workType.getMethod("getPackageName", int.class).invoke(result[2], 1));
+            assertSame(foreign, SystemServiceProxies.serviceCallerArgs(rt, service, method,
+                    new Object[]{foreign, rt.pkg, null})[0]);
+        }
+        assertEquals(rt.pkg, workType.getMethod("getPackageName", int.class).invoke(work, 0));
+    }
+
+    @Test public void versionedPackageQueriesRespectVersionAndLongFlags() throws Throwable {
+        Method method = Endpoint.class.getMethod("getPackageInfoVersioned",
+                android.content.pm.VersionedPackage.class, long.class, int.class);
+        rt.pi.applicationInfo = rt.ai;
+        rt.pi.receivers[0].applicationInfo = rt.ai;
+        rt.pi.setLongVersionCode(3202);
+        for (long version : new long[]{3202, PackageManager.VERSION_CODE_HIGHEST, 123}) {
+            Object[] args = {new android.content.pm.VersionedPackage(rt.pkg, version),
+                    (1L << 38) | PackageManager.GET_RECEIVERS | PackageManager.MATCH_DISABLED_COMPONENTS, 0};
+            PackageInfo result = (PackageInfo) pm.invoke(null, method, args);
+            if (version == 123) assertNull(result);
+            else assertEquals(receiver.getClassName(), result.receivers[0].name);
+        }
+    }
+
+    @Test public void acquireProviderPreservesAuthorityEqualToGuestPackage() throws Throwable {
+        Method method = Endpoint.class.getMethod("getContentProvider", Object.class, String.class,
+                String.class, int.class, boolean.class);
+        Object[] args = {null, rt.pkg, rt.pkg, 0, true};
+        new ActivityManagerProxy(rt, endpoint).invoke(null, method, args);
+        assertArrayEquals(new Object[]{rt.hostPkg, rt.pkg, 0}, endpoint.call);
+        assertEquals(rt.pkg, args[1]);
+    }
+
+    @Test public void wakeLockAndVibrationRewriteOnlyPlatformCallerSlot() throws Exception {
+        int checked = 0;
+        for (Method method : Class.forName("android.os.IPowerManager").getMethods()) {
+            if (!method.getName().equals("acquireWakeLock")) continue;
+            Object[] args = new Object[method.getParameterCount()];
+            args[2] = args[3] = rt.pkg;
+            Object[] out = SystemServiceProxies.serviceCallerArgs(rt, Context.POWER_SERVICE, method, args);
+            assertEquals(rt.pkg, out[2]);
+            assertEquals(rt.hostPkg, out[3]);
+            checked++;
+        }
+        for (Method method : Class.forName("android.os.IVibratorManagerService").getMethods()) {
+            if (!method.getName().equals("vibrate")) continue;
+            Object[] args = new Object[method.getParameterCount()];
+            args[0] = android.os.Process.myUid();
+            int index = method.getParameterTypes()[1] == int.class ? 2 : 1;
+            args[index] = args[args.length - 2] = rt.pkg;
+            Object[] out = SystemServiceProxies.serviceCallerArgs(rt, Context.VIBRATOR_MANAGER_SERVICE, method, args);
+            assertEquals(rt.hostPkg, out[index]);
+            assertEquals(rt.pkg, out[args.length - 2]);
+            args[0] = android.os.Process.myUid() + 1;
+            assertSame(args, SystemServiceProxies.serviceCallerArgs(rt, Context.VIBRATOR_MANAGER_SERVICE, method, args));
+            checked++;
+        }
+        assertEquals(2, checked);
+    }
+
+    @Test public void mediaSessionTagIsPayload() throws Exception {
+        Method method = Endpoint.class.getMethod("createSession", String.class, Object.class, String.class);
+        Object[] args = {rt.pkg, null, rt.pkg};
+        assertArrayEquals(new Object[]{rt.hostPkg, null, rt.pkg},
+                SystemServiceProxies.serviceCallerArgs(rt, Context.MEDIA_SESSION_SERVICE, method, args));
+        assertSame(args, SystemServiceProxies.serviceCallerArgs(rt, Context.SHORTCUT_SERVICE, method, args));
+        assertEquals(rt.pkg, args[0]);
+    }
+
+    @Test public void componentOverrideIsSharedAndDefaultRestoresManifest() throws Throwable {
+        Method query = Endpoint.class.getMethod("getReceiverInfo", ComponentName.class, long.class, int.class);
+        Method set = Endpoint.class.getMethod("setComponentEnabledSetting", ComponentName.class,
+                int.class, int.class, int.class, String.class);
+        assertNull(pm.invoke(null, query, new Object[]{receiver, 0L, 0}));
+        assertNotNull(pm.invoke(null, query, new Object[]{receiver, (long) PackageManager.MATCH_DISABLED_COMPONENTS, 0}));
+        pm.invoke(null, set, new Object[]{receiver, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, 1, 0, rt.hostPkg});
+        GuestRuntime peer = new GuestRuntime(rt.hostPkg, null, 1, 2, rt.ai, rt.pi, null, rt.cl, null, rt.appContext, null);
+        try {
+            assertTrue(peer.components.enabled(receiver.getClassName()));
+            assertNotNull(pm.invoke(null, query, new Object[]{receiver, 0L, 0}));
+            pm.invoke(null, set, new Object[]{receiver, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, 1, 0, rt.hostPkg});
+            assertFalse(peer.components.enabled(receiver.getClassName()));
+        } finally {
+            peer.components.close();
+        }
+    }
+
+    @Config(sdk = {33, 34, 36})
+    @Test public void invalidBatchLeavesPreviousStateIntact() throws Throwable {
+        ComponentName missing = new ComponentName(rt.pkg, rt.pkg + ".Missing");
+        List<?> batch = List.of(new PackageManager.ComponentEnabledSetting(receiver, 1, 1),
+                new PackageManager.ComponentEnabledSetting(missing, 1, 1));
+        Method method = Endpoint.class.getMethod("setComponentEnabledSettings", List.class, int.class, String.class);
+        assertThrows(IllegalArgumentException.class,
+                () -> pm.invoke(null, method, new Object[]{batch, 0, rt.hostPkg}));
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, rt.components.get(receiver));
+    }
+
+    @Test public void notificationResourceIconsAreChangedOnlyOnCopy() throws Exception {
+        Icon guestIcon = Icon.createWithResource(rt.pkg, 0x7f010001);
+        Notification original = new Notification.Builder(rt.appContext, "chat")
+                .setSmallIcon(guestIcon).setLargeIcon(guestIcon).build();
+        Notification copy = NotificationProxy.sanitizeNotification(rt, original, false);
+        assertEquals("android", copy.getSmallIcon().getResPackage());
+        assertNull(copy.getLargeIcon());
+        assertFalse(copy.extras.containsKey(Notification.EXTRA_LARGE_ICON));
+        assertEquals(rt.pkg, original.getLargeIcon().getResPackage());
+    }
+
+    @Test public void attributionHeadAndAppOpsChainRespectUidAndSourceOwnership() throws Exception {
+        int uid = android.os.Process.myUid();
+        android.content.AttributionSource leaf = new android.content.AttributionSource.Builder(uid)
+                .setPackageName(rt.pkg).setAttributionTag("delegate").build();
+        android.content.AttributionSource head = new android.content.AttributionSource.Builder(uid)
+                .setPackageName(rt.pkg).setAttributionTag("self").setNext(leaf).build();
+        android.content.AttributionSource outbound = rt.callerAttribution(head);
+        assertEquals(rt.hostPkg, outbound.getPackageName());
+        assertEquals("self", outbound.getAttributionTag());
+        assertEquals(rt.pkg, outbound.getNext().getPackageName());
+        assertEquals(rt.pkg, head.getPackageName());
+
+        Object[] args = {head};
+        assertTrue(ProxySupport.rewriteCaller(rt, args, 0));
+        assertEquals(rt.hostPkg, ((android.content.AttributionSource) args[0]).getNext().getPackageName());
+        assertEquals(rt.pkg, leaf.getPackageName());
+        android.content.AttributionSource foreign = new android.content.AttributionSource.Builder(uid + 1)
+                .setPackageName(rt.pkg).build();
+        assertSame(foreign, rt.callerAttribution(foreign));
+    }
+
+    @Test public void autofillCompletesActualFrameworkReplyOnlyForGuest() throws Exception {
+        Class<?> service = Class.forName("android.view.autofill.IAutoFillManager");
+        Class<?> receiverType = Class.forName("com.android.internal.util.SyncResultReceiver");
+        int checked = 0;
+        for (Method method : service.getMethods()) {
+            boolean add = method.getName().equals("addClient");
+            if (!add && !method.getName().equals("startSession")) continue;
+            Object reply = receiverType.getConstructor(int.class).newInstance(50);
+            Object[] args = new Object[method.getParameterCount()];
+            int componentIndex = add ? 1 : 8;
+            args[componentIndex] = new ComponentName(rt.hostPkg, "HostActivity");
+            args[add ? 3 : 10] = reply;
+            assertFalse(SystemServiceProxies.completeGuestAutofill(rt, method, args));
+            args[componentIndex] = new ComponentName(rt.pkg, "GuestActivity");
+            assertTrue(SystemServiceProxies.completeGuestAutofill(rt, method, args));
+            assertEquals(add ? 0 : Integer.MAX_VALUE, receiverType.getMethod("getIntResult").invoke(reply));
+            checked++;
+        }
+        assertEquals(2, checked);
+    }
+
+    @Test public void notificationGroupRoundTripsPackageShapedId() throws Throwable {
+        Method method = Endpoint.class.getMethod("getNotificationChannelGroup", String.class, String.class);
+        NotificationProxy proxy = new NotificationProxy(rt, endpoint);
+        NotificationChannelGroup group = (NotificationChannelGroup) proxy.invoke(null, method,
+                new Object[]{rt.pkg, rt.pkg});
+        assertArrayEquals(new Object[]{rt.hostPkg, rt.pkg}, endpoint.call);
+        assertEquals(rt.pkg, group.getId());
+    }
+}

@@ -1,0 +1,132 @@
+package com.elegy.container.guest;
+
+import static org.junit.Assert.*;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.os.Bundle;
+import android.os.Parcel;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest = Config.NONE, sdk = {32, 33, 34, 36})
+public class GuestLifecycleTest {
+    private GuestRuntime rt;
+
+    @Before public void setUp() {
+        ApplicationInfo ai = new ApplicationInfo();
+        ai.packageName = "guest.example";
+        rt = new GuestRuntime("host.example", null, 0, 1, ai, null, null, getClass().getClassLoader(),
+                null, RuntimeEnvironment.getApplication(), null);
+    }
+
+    @Test public void legacySignerBackfillPreservesAnExistingSigningHistory() {
+        android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
+        android.content.pm.Signature current = new android.content.pm.Signature("aa");
+        info.signingInfo = new android.content.pm.SigningInfo();
+        org.robolectric.Shadows.shadowOf(info.signingInfo)
+                .setSignatures(new android.content.pm.Signature[]{current});
+        GuestLoader.backfillLegacySignatures(info);
+        assertEquals(current, info.signatures[0]);
+        android.content.pm.Signature previous = new android.content.pm.Signature("bb");
+        info.signatures[0] = previous;
+        GuestLoader.backfillLegacySignatures(info);
+        assertEquals(previous, info.signatures[0]);
+        assertEquals(current, info.signingInfo.getApkContentsSigners()[0]);
+    }
+
+    @Test public void ordinaryZipIsWritableCandidateOnlyWhenItContainsDex() throws Exception {
+        for (String entry : new String[]{"messages.db", "classes.dex"}) {
+            java.io.File file = java.io.File.createTempFile("archive", ".zip",
+                    org.robolectric.RuntimeEnvironment.getApplication().getCacheDir());
+            try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(
+                    new java.io.FileOutputStream(file))) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(entry));
+                zip.closeEntry();
+            }
+            assertEquals(entry.equals("classes.dex"), JavaIoHook.containsDex(file));
+        }
+    }
+
+    @Test public void operationPackageSurvivesDerivedContextsWithoutChangingLogicalPackage() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        Class<?> thread = Class.forName("android.app.ActivityThread");
+        Object at = com.elegy.container.core.HiddenApi.callStatic(thread.getName(),
+                "currentActivityThread", new Class<?>[0]);
+        Object loadedApk = com.elegy.container.core.HiddenApi.getField(
+                ((android.app.Application) app).getBaseContext(), "mPackageInfo");
+        Context context = (Context) com.elegy.container.core.HiddenApi.callStatic("android.app.ContextImpl",
+                "createAppContext", new Class<?>[]{thread, loadedApk.getClass(), String.class},
+                at, loadedApk, rt.hostPkg);
+        assertEquals(app.getPackageName(), context.getPackageName());
+        assertEquals(rt.hostPkg, context.getAttributionSource().getPackageName());
+        assertEquals(rt.hostPkg, context.createConfigurationContext(
+                new android.content.res.Configuration()).getOpPackageName());
+
+        android.app.Activity activity = org.robolectric.Robolectric.buildActivity(android.app.Activity.class)
+                .setup().get();
+        String logical = activity.getPackageName();
+        ApplicationInfo guest = new ApplicationInfo();
+        guest.packageName = logical;
+        GuestRuntime instance = new GuestRuntime(rt.hostPkg, null, 0, 1, guest, null,
+                null, rt.cl, null, app, null);
+        GuestInstrumentation instrumentation = new GuestInstrumentation();
+        instrumentation.bind(instance);
+        instrumentation.prepareActivity(activity);
+        assertEquals(logical, activity.getPackageName());
+        assertEquals(rt.hostPkg, activity.getAttributionSource().getPackageName());
+        assertEquals(rt.hostPkg, com.elegy.container.core.HiddenApi.getField(
+                activity.getContentResolver(), "mPackageName"));
+    }
+
+    @Test public void activityPayloadSurvivesParcelAndMutableFillIn() {
+        Bundle payload = new Bundle();
+        payload.putString("base", "original");
+        payload.putSerializable("custom", Marker.VALUE);
+        Intent stub = new Intent().putExtra("_c_payload", payload)
+                .putExtra("_c_gen", 1).putExtra("reply", "text").putExtra("base", "fill");
+        Parcel parcel = Parcel.obtain();
+        try {
+            stub.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            Intent restored = Intent.CREATOR.createFromParcel(parcel);
+            assertEquals(1, restored.getIntExtra("_c_gen", -1));
+            Intent guest = new Intent();
+            ActivityHooks.copyPayload(rt, restored, guest);
+            assertEquals("original", guest.getStringExtra("base"));
+            assertEquals("text", guest.getStringExtra("reply"));
+            assertEquals(Marker.VALUE, guest.getSerializableExtra("custom"));
+            assertSame(rt.cl, guest.getExtras().getClassLoader());
+            assertFalse(guest.hasExtra("_c_gen"));
+            assertFalse(guest.hasExtra("_c_payload"));
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private enum Marker { VALUE }
+
+    @Test public void asynchronousLocalReceiversReceiveIndependentResults() throws Exception {
+        BroadcastReceiver.PendingResult[] results = new BroadcastReceiver.PendingResult[2];
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            int calls;
+            @Override public void onReceive(Context ctx, Intent intent) {
+                results[calls++] = goAsync();
+            }
+        };
+        GuestBroadcast.deliverLocal(rt, receiver, new Intent());
+        GuestBroadcast.deliverLocal(rt, receiver, new Intent());
+        assertNotNull(results[0]);
+        assertNotSame(results[0], results[1]);
+        results[0].finish();
+        results[1].finish();
+    }
+}

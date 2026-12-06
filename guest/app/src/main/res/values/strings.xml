@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="guest_label">客体样本</string>
+    <string name="guest_marker">GUEST_RES_OK</string>
+    <string name="guest_locale_marker">LOCALE_BASE</string>
+</resources>
