@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 tools/gen_stubs.py 生成，勿手改；改 SLOTS/MODES 后重跑。
+     P5-REG-1：管理/探针 Activity 只在 src/probe 与 src/debug 变体声明，
+     release 合并清单必须 0 出现。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Phase 5：虚拟定位/无线同源数据所需的宿主声明；运行时仍由用户授权决定。 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <application
+        android:name=".ContainerApp"
+        android:allowBackup="false"
+        android:label="容器实验台"
+        android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
+        android:theme="@style/Theme.Container">
+
+        <uses-library android:name="org.apache.http.legacy" android:required="false" />
+
+        <!-- 主进程：公开空壳入口；调试/管理 Activity 只在 probe/debug 变体声明。 -->
+        <activity
+            android:name=".debug.LauncherActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <provider
+            android:name=".update.UpdateFileProvider"
+            android:authorities="${applicationId}.update.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- :hs 台账进程 -->
+        <provider
+            android:name=".core.RegistryProvider"
+            android:authorities="com.elegy.container.registry"
+            android:exported="false"
+            android:process=":hs" />
+
+        <!-- :p0 占坑槽位 -->
+        <provider
+            android:name=".stub.slot.P0Provider"
+            android:authorities="com.elegy.container.slot.p0"
+            android:exported="false"
+            android:process=":p0" />
+        <service
+            android:name=".stub.slot.P0JobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:process=":p0" />
+        <service
+            android:name=".stub.slot.P0Service"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|camera|microphone|location"
+            android:process=":p0" />
+        <receiver
+            android:name=".stub.StubPendingReceiver$P0"
+            android:exported="false"
+            android:process=":p0" />
+        <activity android:name=".stub.slot.P0Standard" android:exported="false" android:launchMode="standard" android:process=":p0" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P0SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p0" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P0SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p0" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P0SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p0" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P0Dialog" android:exported="false" android:launchMode="standard" android:process=":p0" android:theme="@style/Theme.Stub.Dialog" />
+
+        <!-- :p1 占坑槽位 -->
+        <provider
+            android:name=".stub.slot.P1Provider"
+            android:authorities="com.elegy.container.slot.p1"
+            android:exported="false"
+            android:process=":p1" />
+        <service
+            android:name=".stub.slot.P1JobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:process=":p1" />
+        <service
+            android:name=".stub.slot.P1Service"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|camera|microphone|location"
+            android:process=":p1" />
+        <receiver
+            android:name=".stub.StubPendingReceiver$P1"
+            android:exported="false"
+            android:process=":p1" />
+        <activity android:name=".stub.slot.P1Standard" android:exported="false" android:launchMode="standard" android:process=":p1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P1SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P1SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P1SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P1Dialog" android:exported="false" android:launchMode="standard" android:process=":p1" android:theme="@style/Theme.Stub.Dialog" />
+
+        <!-- :p2 占坑槽位 -->
+        <provider
+            android:name=".stub.slot.P2Provider"
+            android:authorities="com.elegy.container.slot.p2"
+            android:exported="false"
+            android:process=":p2" />
+        <service
+            android:name=".stub.slot.P2JobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:process=":p2" />
+        <service
+            android:name=".stub.slot.P2Service"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|camera|microphone|location"
+            android:process=":p2" />
+        <receiver
+            android:name=".stub.StubPendingReceiver$P2"
+            android:exported="false"
+            android:process=":p2" />
+        <activity android:name=".stub.slot.P2Standard" android:exported="false" android:launchMode="standard" android:process=":p2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P2SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P2SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P2SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P2Dialog" android:exported="false" android:launchMode="standard" android:process=":p2" android:theme="@style/Theme.Stub.Dialog" />
+
+        <!-- :p3 占坑槽位 -->
+        <provider
+            android:name=".stub.slot.P3Provider"
+            android:authorities="com.elegy.container.slot.p3"
+            android:exported="false"
+            android:process=":p3" />
+        <service
+            android:name=".stub.slot.P3JobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:process=":p3" />
+        <service
+            android:name=".stub.slot.P3Service"
+            android:exported="false"
+            android:foregroundServiceType="dataSync|camera|microphone|location"
+            android:process=":p3" />
+        <receiver
+            android:name=".stub.StubPendingReceiver$P3"
+            android:exported="false"
+            android:process=":p3" />
+        <activity android:name=".stub.slot.P3Standard" android:exported="false" android:launchMode="standard" android:process=":p3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P3SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P3SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P3SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P3Dialog" android:exported="false" android:launchMode="standard" android:process=":p3" android:theme="@style/Theme.Stub.Dialog" />
+    </application>
+
+</manifest>

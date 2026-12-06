@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 tools/gen_stubs.py 生成，勿手改；P5-REG-1：仅 probe 变体声明，
+     release 合并清单必须 0 出现。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+
+        <!-- P5-REG-1：管理/诊断入口只在 probe/debug 变体声明。 -->
+        <activity
+            android:name=".debug.DebugActivity"
+            android:exported="false"
+            android:label="容器实验台" />
+        <activity
+            android:name=".debug.ReloadActivity"
+            android:exported="false" />
+
+        <!-- P5-REG-1/5：:hs 内核 UID 鉴权门户；release 合并清单 0 存在。 -->
+        <provider
+            android:name=".debug.DiagGateProvider"
+            android:authorities="com.elegy.container.diag"
+            android:exported="true"
+            android:process=":hs" />
+
+        <!-- 测试脚本配置 :hs 虚拟定位 profile 的 debug 入口（主进程） -->
+        <activity
+            android:name=".debug.LocationProfileActivity"
+            android:exported="false"
+            android:label="定位 profile" />
+
+        <!-- Phase 5 代理自检：独立 :locprobe 进程，不污染主进程与槽位进程 -->
+        <activity
+            android:name=".debug.LocationProxyProbeActivity"
+            android:exported="false"
+            android:process=":locprobe" />
+
+        <!-- Phase 5：L01–L08 客体探针编排入口；正常冒烟不启动 -->
+        <activity
+            android:name=".debug.LocationConsistencyActivity"
+            android:exported="false" />
+
+    </application>
+
+</manifest>
