@@ -1,0 +1,115 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.elegy.container'
+    compileSdk 36
+    ndkVersion '28.0.13004108'
+
+    defaultConfig {
+        applicationId 'com.elegy.container'
+        minSdk 31
+        targetSdk 36
+        versionCode providers.gradleProperty("appVersionCode").map { Integer.parseInt(it) }.getOrElse(1)
+        versionName providers.gradleProperty("appVersionName").getOrElse("0.1.0")
+
+        // P5-REG-1：管理/探针 UI 默认关闭；只有 probe/debug 变体覆写为 true。
+        // release 变体不声明这些 Activity，且 BuildConfig 恒为 false（双重门禁）。
+        buildConfigField "boolean", "ENABLE_LOC_DEBUG_UI", "false"
+        def lp = new Properties()
+        def lpFile = rootProject.file("local.properties")
+        if (lpFile.exists()) {
+            lpFile.withInputStream { lp.load(it) }
+        }
+        def amapKey = (lp.getProperty("amap.web.key") ?: "").trim().replace("\"", "")
+        buildConfigField "String", "DEFAULT_MAP_WEB_KEY", "\"${amapKey}\""
+
+        def diagUrl = providers.gradleProperty("diagUploadUrl").orNull?.trim() ?:
+                lp.getProperty("diag.upload.url", "").trim() ?:
+                ""
+        def diagToken = providers.gradleProperty("diagUploadToken").getOrElse(
+                lp.getProperty("diag.upload.token", ""))
+        buildConfigField "String", "DIAG_UPLOAD_URL", groovy.json.JsonOutput.toJson(diagUrl)
+        buildConfigField "String", "DIAG_UPLOAD_TOKEN", groovy.json.JsonOutput.toJson(diagToken.trim())
+
+        def updateUrl = providers.gradleProperty("updateManifestUrl").orNull?.trim() ?:
+                lp.getProperty("update.manifest.url", "").trim() ?:
+                ""
+        buildConfigField "boolean", "UPDATE_SERVER_PINNED", "true"
+        buildConfigField "String", "DEFAULT_UPDATE_URL", groovy.json.JsonOutput.toJson(updateUrl)
+
+        externalNativeBuild {
+            cmake {
+                cFlags '-std=c17 -Wall -Wextra -Wno-unused-parameter'
+                arguments '-DANDROID_STL=none'
+            }
+        }
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.31.6'
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            jniDebuggable true
+            buildConfigField "boolean", "ENABLE_LOC_DEBUG_UI", "true"
+        }
+        // 非 debuggable 的探针变体：用 debug 签名便于安装，但关闭 debuggable，
+        // 以复现 targetSdk 36 的真实 hidden API 拦截。
+        probe {
+            initWith release
+            debuggable false
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+            buildConfigField "boolean", "ENABLE_LOC_DEBUG_UI", "true"
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    testOptions.unitTests.all {
+        jvmArgs '--add-opens=java.base/java.net=ALL-UNNAMED',
+                '--add-exports=java.base/jdk.internal.access=ALL-UNNAMED'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.17'
+
+    // Apache-2.0，用于绕过 targetSdk 36 的 hidden API 过滤（Phase 1 兼容层）
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
+}
+
+// Phase 5 验收命令别名：本模块的 probe 是 buildType，不存在 probeDebug 变体。
+// 保留别名的目的是让 `:host:app:assembleProbeDebug` 与既有 `assembleProbe` 等价。
+tasks.register("assembleProbeDebug") {
+    group = "build"
+    description = "Alias for assembleProbe (probe build type, no probeDebug variant)"
+    dependsOn("assembleProbe")
+}

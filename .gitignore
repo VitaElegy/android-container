@@ -1,0 +1,28 @@
+# Gradle & Build outputs
+.gradle/
+build/
+**/build/
+**/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Local secrets & machine-specific config (NEVER commit API keys or SDK paths)
+local.properties
+
+# Verification run artifacts & release staging
+artifacts/
+dist/
+*.log
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+*.swp
+*~
+__pycache__/
+*.pyc
