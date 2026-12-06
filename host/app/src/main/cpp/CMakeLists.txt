@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(container_native C)
+
+add_library(container_native SHARED native_main.c io_hook.c)
+target_compile_options(container_native PRIVATE -fvisibility=hidden -O2)
+target_link_libraries(container_native log dl)
+
+# 用于验证 PLT/GOT hook 的“客体 native 库”样本
+add_library(hooktest SHARED hooktest.c)
+target_compile_options(hooktest PRIVATE -O2)

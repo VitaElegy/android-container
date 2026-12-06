@@ -1,0 +1,30 @@
+package com.elegy.container.core;
+
+/** native IO 重定向（PLT/GOT hook）入口。 */
+public final class NativeIo {
+
+    static {
+        System.loadLibrary("container_native");
+    }
+
+    private NativeIo() {
+    }
+
+    /**
+     * 安装 libc IO hook。
+     *
+     * @param hostRoot 客体在宿主私有目录下的根（/data/user/0/<host>/guests/<pkg>）
+     * @param guestPkg 客体包名（用于生成 /data/data|/data/user/0|/data/user_de/0 前缀）
+     */
+    public static native boolean nativeInstall(String hostRoot, String guestPkg);
+
+    /** 客体路径表，CE/DE 与进程级 cmdline 由 GuestLoader 一次性提供。 */
+    public static native boolean nativeInstallPaths(String hostRoot, String guestPkg,
+                                                    String deRoot, String cmdlinePath);
+
+    /** 通过独立 libhooktest.so 走 PLT 调用 open/stat，验证重定向是否生效。 */
+    public static native String nativeProbe(String path);
+
+    /** FORTIFY 越界负例：子进程中分别触发 getcwd/readlink/realpath 的 SIGABRT。 */
+    public static native String nativeFortifyNegative();
+}
