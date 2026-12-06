@@ -1,0 +1,354 @@
+package com.elegy.container.proxy;
+
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.util.Log;
+
+import com.elegy.container.core.HiddenApi;
+import com.elegy.container.guest.GuestRuntime;
+import com.elegy.container.manifest.BinaryManifest;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.util.List;
+
+final class PackageManagerProxy implements InvocationHandler {
+
+    private static final String TAG = "Container";
+
+    private final GuestRuntime mRt;
+    private final Object mBase;
+    private final BinaryManifest.Manifest mMf;
+
+    PackageManagerProxy(GuestRuntime rt, Object base, BinaryManifest.Manifest mf) {
+        mRt = rt;
+        mBase = base;
+        mMf = mf;
+    }
+
+    static void installPackageManager(GuestRuntime rt) throws Exception {
+        Object base = HiddenApi.callStatic("android.app.ActivityThread",
+                "getPackageManager", new Class<?>[0]);
+        // P0-03：直接复用 GuestLoader 从固定 FD 解析并保存在 GuestRuntime 里的清单，
+        // 绝不再按 rt.apk 路径重开 ZIP 解析组件（路径只作为不可变快照标签）。
+        BinaryManifest.Manifest mf = rt.manifest;
+        if (mf != null) {
+            GuestRuntime.log("PROXY_PM manifest components=" + mf.components.size()
+                    + " pkg=" + mf.packageName + " source=fixed-fd");
+        } else {
+            GuestRuntime.log("PROXY_PM manifest unavailable (fixed FD parse failed)");
+        }
+        Object proxy = ProxySupport.newProxy("android.content.pm.IPackageManager",
+                new PackageManagerProxy(rt, base, mf));
+        HiddenApi.setStaticField("android.app.ActivityThread", "sPackageManager", proxy);
+        // Guest-only changes do not bump the system PM cache generation in peer slots.
+        try {
+            HiddenApi.callStatic("android.content.pm.PackageManager", "disablePackageInfoCache", new Class<?>[0]);
+        } catch (NoSuchMethodException ignored) {
+            // Older builds without this per-process cache.
+        }
+        GuestRuntime.log("PROXY_PM installed");
+    }
+
+    private List<?> query(Intent intent, boolean service, boolean receiver,
+                          boolean provider, boolean includeDisabled) {
+        if (intent == null || mMf == null) {
+            return null;
+        }
+        String type = service ? "service" : receiver ? "receiver"
+                : provider ? "provider" : "activity";
+        java.util.ArrayList<Object> out = new java.util.ArrayList<>();
+        ComponentName cn = intent.getComponent();
+        if (cn != null && !mRt.pkg.equals(cn.getPackageName())) {
+            return out;
+        }
+        String targetPkg = intent.getPackage();
+        if (targetPkg != null && !mRt.pkg.equals(targetPkg)) {
+            return out;
+        }
+        if (cn != null && mRt.pkg.equals(cn.getPackageName())) {
+            BinaryManifest.Component c =
+                    mMf.find(type, cn.getClassName());
+            if (c != null && (includeDisabled || mRt.components.enabled(c.name))) {
+                Object info = toResolveInfo(c, service, receiver, provider);
+                if (info != null) out.add(info);
+            }
+            return out;
+        }
+        for (BinaryManifest.Component c : mMf.ofType(type)) {
+            for (BinaryManifest.Filter f : c.filters) {
+                if (BinaryManifest.matches(f, intent)) {
+                    if (!includeDisabled && !mRt.components.enabled(c.name)) break;
+                    Object info = toResolveInfo(c, service, receiver, provider);
+                    if (info != null) out.add(info);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static <T extends android.content.pm.ComponentInfo> T find(T[] components, String name) {
+        if (components != null) {
+            for (T component : components) {
+                if (name.equals(component.name)) return component;
+            }
+        }
+        return null;
+    }
+
+    private android.content.pm.ComponentInfo guestInfo(String method, ComponentName cn) {
+        String name = cn.getClassName();
+        android.content.pm.ComponentInfo copy;
+        switch (method) {
+            case "getProviderInfo":
+                android.content.pm.ProviderInfo provider = find(mRt.pi.providers, name);
+                if (provider == null) return null;
+                copy = new android.content.pm.ProviderInfo(provider);
+                break;
+            case "getServiceInfo":
+                android.content.pm.ServiceInfo service = find(mRt.pi.services, name);
+                if (service == null) return null;
+                copy = new android.content.pm.ServiceInfo(service);
+                break;
+            default:
+                android.content.pm.ActivityInfo activity = find("getReceiverInfo".equals(method)
+                        ? mRt.pi.receivers : mRt.pi.activities, name);
+                if (activity == null) return null;
+                copy = new android.content.pm.ActivityInfo(activity);
+        }
+        copy.applicationInfo = new android.content.pm.ApplicationInfo(mRt.ai);
+        copy.packageName = mRt.pkg;
+        return copy;
+    }
+
+    private <T extends android.content.pm.ComponentInfo> T[] visibleComponents(T[] values, long flags, int requested,
+            java.util.Map<String, Integer> overrides) {
+        if (values == null || (flags & requested) == 0) return null;
+        if ((flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0) return values;
+        int count = 0;
+        for (T value : values) {
+            int state = overrides.getOrDefault(value.name, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT);
+            if (mRt.ai.enabled && (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    || (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && value.enabled))) {
+                values[count++] = value;
+            }
+        }
+        return count == values.length ? values : java.util.Arrays.copyOf(values, count);
+    }
+
+    private android.content.pm.PackageInfo packageInfo(long flags) {
+        android.content.pm.PackageInfo copy = ProxySupport.copyParcelable(mRt.pi,
+                android.content.pm.PackageInfo.CREATOR);
+        if ((flags & PackageManager.GET_PERMISSIONS) == 0) {
+            copy.permissions = null;
+            copy.requestedPermissions = null;
+            copy.requestedPermissionsFlags = null;
+        }
+        int lists = PackageManager.GET_ACTIVITIES | PackageManager.GET_RECEIVERS
+                | PackageManager.GET_PROVIDERS | PackageManager.GET_SERVICES;
+        java.util.Map<String, Integer> overrides = (flags & lists) != 0
+                && (flags & PackageManager.MATCH_DISABLED_COMPONENTS) == 0
+                ? mRt.components.snapshot() : java.util.Collections.emptyMap();
+        copy.activities = visibleComponents(copy.activities, flags, PackageManager.GET_ACTIVITIES, overrides);
+        copy.receivers = visibleComponents(copy.receivers, flags, PackageManager.GET_RECEIVERS, overrides);
+        copy.providers = visibleComponents(copy.providers, flags, PackageManager.GET_PROVIDERS, overrides);
+        copy.services = visibleComponents(copy.services, flags, PackageManager.GET_SERVICES, overrides);
+        return copy;
+    }
+
+    private boolean scoped(Intent intent) {
+        if (intent == null) return false;
+        return intent.getComponent() != null ? mRt.pkg.equals(intent.getComponent().getPackageName())
+                : mRt.pkg.equals(intent.getPackage());
+    }
+
+    private android.content.pm.ResolveInfo toResolveInfo(BinaryManifest.Component c,
+            boolean service, boolean receiver, boolean provider) {
+        ComponentName cn = new ComponentName(mRt.pkg, c.name);
+        android.content.pm.ResolveInfo result = new android.content.pm.ResolveInfo();
+        if (provider) {
+            result.providerInfo = (android.content.pm.ProviderInfo) guestInfo("getProviderInfo", cn);
+        } else if (service) {
+            result.serviceInfo = (android.content.pm.ServiceInfo) guestInfo("getServiceInfo", cn);
+        } else {
+            result.activityInfo = (android.content.pm.ActivityInfo) guestInfo(
+                    receiver ? "getReceiverInfo" : "getActivityInfo", cn);
+        }
+        return result.activityInfo != null || result.serviceInfo != null || result.providerInfo != null
+                ? result : null;
+    }
+
+    private static boolean includeDisabled(Object[] args, int flagsIndex) {
+        return args != null && args.length > flagsIndex && args[flagsIndex] instanceof Number
+                && (((Number) args[flagsIndex]).longValue() & PackageManager.MATCH_DISABLED_COMPONENTS) != 0;
+    }
+
+    @android.annotation.TargetApi(33)
+    private boolean setBatch(List<?> list) {
+        java.util.Map<ComponentName, Integer> changes = new java.util.HashMap<>();
+        Boolean dontKill = null;
+        for (Object item : list) {
+            if (!(item instanceof PackageManager.ComponentEnabledSetting)) return false;
+            PackageManager.ComponentEnabledSetting setting = (PackageManager.ComponentEnabledSetting) item;
+            ComponentName cn = setting.getComponentName();
+            if (cn == null || !mRt.pkg.equals(cn.getPackageName())) return false;
+            boolean keep = (setting.getEnabledFlags() & PackageManager.DONT_KILL_APP) != 0;
+            if (changes.put(cn, setting.getEnabledState()) != null || (dontKill != null && dontKill != keep)) {
+                throw new IllegalArgumentException("Duplicate component or conflicting DONT_KILL_APP flags");
+            }
+            dontKill = keep;
+        }
+        if (changes.isEmpty()) return false;
+        mRt.components.set(changes);
+        return true;
+    }
+
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        String name = method.getName();
+        Class<?> ret = method.getReturnType();
+
+        if (args != null && args.length == 1 && Integer.valueOf(android.os.Process.myUid()).equals(args[0])) {
+            if ("getPackagesForUid".equals(name) && ret == String[].class) {
+                String[] packages = (String[]) ProxySupport.invoke(mBase, method, args);
+                if (packages == null) return null;
+                String[] copy = packages.clone();
+                for (int i = 0; i < copy.length; i++) {
+                    if (mRt.hostPkg.equals(copy[i])) copy[i] = mRt.pkg;
+                }
+                return copy;
+            }
+            if ("getNameForUid".equals(name) && ret == String.class) {
+                Object actual = ProxySupport.invoke(mBase, method, args);
+                return mRt.hostPkg.equals(actual) ? mRt.pkg : actual;
+            }
+        }
+        if ("checkPermission".equals(name) && args != null && args.length == 3
+                && mRt.pkg.equals(args[1]) && args[2] instanceof Integer && mRt.isCurrentUser((int) args[2])) {
+            if (mRt.pi.requestedPermissions == null
+                    || !java.util.Arrays.asList(mRt.pi.requestedPermissions).contains(args[0])) {
+                return PackageManager.PERMISSION_DENIED;
+            }
+            return ProxySupport.invoke(mBase, method, ProxySupport.callerPackageArgs(mRt, method, args, 1));
+        }
+        if ("getInstalledPackages".equals(name) && args != null && args.length == 2
+                && args[0] instanceof Number && args[1] instanceof Integer && mRt.isCurrentUser((int) args[1])) {
+            long flags = ((Number) args[0]).longValue();
+            Object result = ProxySupport.invoke(mBase, method, args);
+            if (result == null || (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0) return result;
+            List<?> list = result instanceof List ? (List<?>) result
+                    : (List<?>) HiddenApi.call(result, null, "getList", new Class<?>[0]);
+            List<Object> visible = new java.util.ArrayList<>(list);
+            visible.removeIf(item -> item instanceof android.content.pm.PackageInfo
+                    && mRt.pkg.equals(((android.content.pm.PackageInfo) item).packageName));
+            visible.add(packageInfo(flags));
+            return ProxySupport.parceledSlice(visible, ret);
+        }
+        if (args != null && args.length >= 2 && args[0] instanceof ComponentName
+                && mRt.pkg.equals(((ComponentName) args[0]).getPackageName())) {
+            ComponentName cn = (ComponentName) args[0];
+            if (name.equals("getComponentEnabledSetting") && args[1] instanceof Integer
+                    && mRt.isCurrentUser((Integer) args[1])) return mRt.components.get(cn);
+            if (name.equals("setComponentEnabledSetting") && args.length >= 4
+                    && args[1] instanceof Integer && args[3] instanceof Integer
+                    && mRt.isCurrentUser((Integer) args[3])) {
+                mRt.components.set(java.util.Collections.singletonMap(cn, (Integer) args[1]));
+                return null;
+            }
+        }
+        if (name.equals("setComponentEnabledSettings") && android.os.Build.VERSION.SDK_INT >= 33
+                && args != null && args.length >= 2 && args[0] instanceof List
+                && args[1] instanceof Integer && mRt.isCurrentUser((Integer) args[1])
+                && setBatch((List<?>) args[0])) return null;
+
+        if (name.equals("getActivityInfo") || name.equals("getServiceInfo")
+                || name.equals("getProviderInfo") || name.equals("getReceiverInfo")) {
+            ComponentName cn = args != null && args.length > 0 && args[0] instanceof ComponentName
+                    ? (ComponentName) args[0] : null;
+            if (cn != null && mRt.pkg.equals(cn.getPackageName()) && args.length == 3
+                    && args[1] instanceof Number && args[2] instanceof Integer && mRt.isCurrentUser((int) args[2])) {
+                if (!includeDisabled(args, 1) && !mRt.components.enabled(cn.getClassName())) return null;
+                Object info = guestInfo(name, cn);
+                if (info != null) {
+                    Log.i(TAG, "PROXY_PM hit " + name + " " + cn.flattenToShortString());
+                }
+                return info;
+            }
+        }
+        if (name.equals("resolveContentProvider")) {
+            String authority = args != null && args.length > 0 && args[0] instanceof String
+                    ? (String) args[0] : null;
+            android.content.pm.ProviderInfo info = mRt.providerInfoFor(authority);
+            if (info != null && !includeDisabled(args, 1) && !mRt.components.enabled(info.name)) return null;
+            if (info != null) {
+                Log.i(TAG, "PROXY_PM hit resolveContentProvider " + authority);
+                return guestInfo("getProviderInfo", new ComponentName(mRt.pkg, info.name));
+            }
+        }
+
+        if (name.equals("resolveIntent") || name.equals("resolveService")) {
+            Intent intent = ProxySupport.findIntent(args);
+            List<?> matches = query(intent, name.endsWith("Service"), false, false,
+                    includeDisabled(args, 2));
+            Object ri = matches == null || matches.isEmpty() ? null : matches.get(0);
+            if (ri != null) {
+                Log.i(TAG, "PROXY_PM hit " + name + " " + intent);
+                return ri;
+            }
+            if (scoped(intent)) return null;
+        }
+        if (name.startsWith("queryIntentActivities") || name.startsWith("queryIntentServices")
+                || name.startsWith("queryIntentReceivers")
+                || name.startsWith("queryIntentContentProviders")
+                || name.startsWith("queryBroadcastReceivers")) {
+            boolean services = name.startsWith("queryIntentServices");
+            boolean receivers = name.startsWith("queryIntentReceivers")
+                    || name.startsWith("queryBroadcastReceivers");
+            boolean providers = name.startsWith("queryIntentContentProviders");
+            Intent intent = ProxySupport.findIntent(args);
+            List<?> list = query(intent, services, receivers, providers, includeDisabled(args, 2));
+            if (list != null && (!list.isEmpty() || scoped(intent))) {
+                Log.i(TAG, "PROXY_PM hit " + name + " size=" + list.size());
+                Object slice = ProxySupport.parceledSlice(list, ret);
+                if (slice != null) {
+                    return slice;
+                }
+            }
+        }
+
+        if (name.equals("getPackageInfoVersioned") && args != null && args.length == 3
+                && args[0] instanceof android.content.pm.VersionedPackage && args[1] instanceof Number
+                && args[2] instanceof Integer && mRt.isCurrentUser((Integer) args[2])) {
+            android.content.pm.VersionedPackage requested = (android.content.pm.VersionedPackage) args[0];
+            if (mRt.pkg.equals(requested.getPackageName())) {
+                long version = requested.getLongVersionCode();
+                return version == PackageManager.VERSION_CODE_HIGHEST || version == mRt.pi.getLongVersionCode()
+                        ? packageInfo(((Number) args[1]).longValue()) : null;
+            }
+        }
+        if (args != null && args.length > 0 && args[0] instanceof String
+                && mRt.pkg.equals(args[0]) && args.length == 3 && args[1] instanceof Number
+                && args[2] instanceof Integer && mRt.isCurrentUser((int) args[2])) {
+            if (name.startsWith("getPackageInfo") && ret == android.content.pm.PackageInfo.class) {
+                Log.i(TAG, "PROXY_PM hit " + name + "(" + args[0] + ")");
+                return packageInfo(args.length > 1 && args[1] instanceof Number
+                        ? ((Number) args[1]).longValue() : 0);
+            }
+            if (name.startsWith("getApplicationInfo")
+                    && ret == android.content.pm.ApplicationInfo.class) {
+                return new android.content.pm.ApplicationInfo(mRt.ai);
+            }
+            if (name.startsWith("getPackageUid") && ret == int.class) {
+                return android.os.Process.myUid();
+            }
+        }
+        try {
+            return method.invoke(mBase, CallerArguments.rewrite(mRt, method, args));
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
+        }
+    }
+}
