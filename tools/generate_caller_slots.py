@@ -10,21 +10,18 @@ import subprocess
 import zipfile
 from pathlib import Path
 
-INTERFACES = """
-android.media.IAudioService android.accounts.IAccountManager android.hardware.display.IDisplayManager
-android.os.IUserManager com.android.internal.telecom.ITelecomService com.android.internal.os.IDropBoxManagerService
-android.hardware.ISensorPrivacyManager android.bluetooth.IBluetoothManager android.app.usage.IUsageStatsManager
-android.app.IAlarmManager android.app.job.IJobScheduler android.content.IClipboard
-com.android.internal.view.IInputMethodManager android.os.storage.IStorageManager android.media.session.ISessionManager
-android.os.IPowerManager android.os.IVibratorManagerService android.content.pm.IShortcutService
-android.view.autofill.IAutoFillManager android.net.IConnectivityManager android.net.INetworkStatsService
-android.app.IActivityManager android.app.IActivityTaskManager android.app.INotificationManager
-com.android.internal.app.IAppOpsService android.content.pm.IPackageManager
-""".split()
+# The bespoke AM/ATMS/PM proxies are installed before the system service registry.
+REGISTRY = (Path(__file__).resolve().parents[1] /
+            "host/app/src/main/java/com/elegy/container/proxy/ServicePolicy.java")
+INTERFACES = ["android.app.IActivityManager", "android.app.IActivityTaskManager",
+              "android.content.pm.IPackageManager"] + re.findall(
+    r'"([\w.]+\.I\w+)"', REGISTRY.read_text())
 
 CALLER_NAMES = {"callingPackage", "callingPackageName", "callingPkg", "callerPackageName",
                 "callerPackage", "opPackageName", "opPkg"}
 SELF_OPERATIONS = {
+    "IRestrictionsManager": "getApplicationRestrictions getApplicationRestrictionsPerAdminForUser requestPermission",
+    "IGameManagerService": "notifyGraphicsEnvironmentSetup setGameState",
     "IAudioService": "setRingerModeExternal setRingerModeInternal setDeviceVolumeBehavior registerDeviceVolumeDispatcherForAbsoluteVolume",
     "IDisplayManager": "createVirtualDisplay",
     "IDropBoxManagerService": "getNextEntry getNextEntryWithAttribution",

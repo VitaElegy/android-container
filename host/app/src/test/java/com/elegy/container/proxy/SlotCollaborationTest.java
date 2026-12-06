@@ -277,6 +277,52 @@ public class SlotCollaborationTest {
         assertNull(am.call);
     }
 
+    public interface IOplusActivityManager {
+        Object getOplusContentProvider(Object thread, String callingPkg, String authority, int user, boolean stable);
+        void removeStageProtectInfo(String target, String callerPkg);
+    }
+
+    public static class ExtensionSingleton {
+        IOplusActivityManager mInstance;
+        public IOplusActivityManager get() { return mInstance; }
+    }
+
+    public static class FakeManager {
+        static final ExtensionSingleton sOplusActivityManagerSingleton = new ExtensionSingleton();
+    }
+
+    @Test public void oplusLookupSharesLocalAndCrossSlotAuthorityGuards() throws Exception {
+        Prefs prefs = new Prefs();
+        prefs.attachInfo(context, target.pi.providers[0]);
+        target.putProvider("guest.alias", prefs);
+        ExtensionSingleton cache = FakeManager.sOplusActivityManagerSingleton;
+        AtomicReference<Object[]> lastCall = new AtomicReference<>();
+        cache.mInstance = (IOplusActivityManager) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{IOplusActivityManager.class},
+                (proxy, method, args) -> { lastCall.set(args); return null; });
+        for (GuestRuntime caller : List.of(target, source)) {
+            assertTrue(OemExtProxies.installCache(caller, IOplusActivityManager.class, FakeManager.class));
+            IOplusActivityManager service = cache.get();
+            assertTrue(OemExtProxies.installCache(caller, IOplusActivityManager.class, FakeManager.class));
+            assertSame(service, cache.get());
+            Object holder = service.getOplusContentProvider(null, PKG, "guest.alias", 0, true);
+            assertNotNull(holder);
+            IInterface returned = (IInterface) HiddenApi.getField(holder, "provider");
+            IInterface installed = (IInterface) HiddenApi.call(prefs, null, "getIContentProvider", new Class<?>[0]);
+            assertEquals(installed.asBinder(), returned.asBinder());
+            assertNull(service.getOplusContentProvider(null, PKG, "guest.alias", 10, true));
+            assertNull(service.getOplusContentProvider(null, PKG, RegistryProvider.AUTHORITY, 0, true));
+            assertNull(lastCall.get());
+        }
+        target.manifest.components.clear();
+        assertNull(cache.get().getOplusContentProvider(null, PKG, "guest.alias", 0, true));
+        assertNull(lastCall.get());
+        cache.get().getOplusContentProvider(null, PKG, PKG, 0, true);
+        assertArrayEquals(new Object[]{null, source.hostPkg, PKG, 0, true}, lastCall.get());
+        cache.get().removeStageProtectInfo(PKG, PKG);
+        assertArrayEquals(new Object[]{PKG, source.hostPkg}, lastCall.get());
+    }
+
     @Test public void hostProvidersAndStaleTargetCannotBeAcquired() throws Throwable {
         for (String authority : List.of(RegistryProvider.AUTHORITY, context.getPackageName() + ".diag",
                 context.getPackageName() + ".update.fileprovider", context.getPackageName() + ".slot.p7")) {

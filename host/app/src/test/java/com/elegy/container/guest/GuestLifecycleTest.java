@@ -28,6 +28,65 @@ public class GuestLifecycleTest {
                 null, RuntimeEnvironment.getApplication(), null);
     }
 
+    public static final class OptionalProvider extends android.content.SearchRecentSuggestionsProvider {
+        @Override public boolean onCreate() { throw new IllegalStateException("optional implementation missing"); }
+    }
+
+    public static final class RequiredProvider extends android.content.SearchRecentSuggestionsProvider {
+        @Override public boolean onCreate() { throw new SecurityException("permission denied"); }
+    }
+
+    public static final class WorkingProvider extends android.content.SearchRecentSuggestionsProvider {
+        @Override public boolean onCreate() { return true; }
+    }
+
+    @Test public void failedProviderPublishesNoAliasesAndLaterProvidersStillInstall() throws Exception {
+        android.app.Application app = RuntimeEnvironment.getApplication();
+        ApplicationInfo ai = new ApplicationInfo(app.getApplicationInfo());
+        ai.packageName = ai.processName = rt.pkg;
+        android.content.pm.ProviderInfo first = new android.content.pm.ProviderInfo();
+        first.name = OptionalProvider.class.getName();
+        first.packageName = ai.packageName;
+        first.applicationInfo = ai;
+        first.authority = "guest.optional;guest.other";
+        first.initOrder = 10;
+        android.content.pm.ProviderInfo second = new android.content.pm.ProviderInfo(first);
+        second.name = WorkingProvider.class.getName();
+        second.authority = "guest.working";
+        second.initOrder = 0;
+        android.content.pm.PackageInfo pi = new android.content.pm.PackageInfo();
+        pi.providers = new android.content.pm.ProviderInfo[]{second, first};
+        GuestRuntime guest = new GuestRuntime(rt.hostPkg, null, 0, 1, ai, pi, null, rt.cl, null, app, null);
+        assertEquals(1, GuestLoader.installProviders(null, app, ai, pi, guest, rt.pkg));
+        assertNull(guest.providerFor("guest.optional"));
+        assertNull(guest.providerFor("guest.other"));
+        assertTrue(guest.providerFor("guest.working") instanceof WorkingProvider);
+        first.name = RequiredProvider.class.getName();
+        GuestRuntime denied = new GuestRuntime(rt.hostPkg, null, 0, 1, ai, pi, null, rt.cl, null, app, null);
+        assertThrows(SecurityException.class, () -> GuestLoader.installProviders(null, app, ai, pi, denied, rt.pkg));
+        assertNull(denied.providerFor("guest.working"));
+    }
+
+    @Test public void peekPackageInfoFindsGuestInCodeAndResourceCaches() throws Exception {
+        android.app.Application app = RuntimeEnvironment.getApplication();
+        ApplicationInfo ai = new ApplicationInfo(app.getApplicationInfo());
+        ai.packageName = ai.processName = rt.pkg;
+        Object thread = com.elegy.container.core.HiddenApi.callStatic("android.app.ActivityThread",
+                "currentActivityThread", new Class<?>[0]);
+        Class<?> compat = Class.forName("android.content.res.CompatibilityInfo");
+        Object loaded = com.elegy.container.core.HiddenApi.call(thread, null, "getPackageInfoNoCheck",
+                new Class<?>[]{ApplicationInfo.class, compat}, ai, compat.getField("DEFAULT_COMPATIBILITY_INFO").get(null));
+        GuestRuntime guest = new GuestRuntime(rt.hostPkg, null, 0, 1, ai, null, loaded, rt.cl, null, app, null);
+        ActivityHooks.putLoadedApk(thread, guest);
+        for (boolean code : new boolean[]{true, false}) {
+            Object cached = com.elegy.container.core.HiddenApi.call(thread, null, "peekPackageInfo",
+                    new Class<?>[]{String.class, boolean.class}, rt.pkg, code);
+            assertSame(loaded, cached);
+            assertEquals(rt.pkg, ((ApplicationInfo) com.elegy.container.core.HiddenApi.getField(
+                    cached, "mApplicationInfo")).packageName);
+        }
+    }
+
     @Test public void legacySignerBackfillPreservesAnExistingSigningHistory() {
         android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
         android.content.pm.Signature current = new android.content.pm.Signature("aa");

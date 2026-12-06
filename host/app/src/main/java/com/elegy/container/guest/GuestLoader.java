@@ -306,6 +306,7 @@ public final class GuestLoader {
 
             GuestRuntime rt = new GuestRuntime(hostCtx.getPackageName(), apkPath, slot,
                     generation, ai, pi, lp, cl, null, appCtx, prepared.manifest);
+            ActivityHooks.putLoadedApk(at, rt);
             GuestRuntime.set(rt);
             // P5-PROXY-2 热修：LocationBinderProxy/WirelessBinderProxy 都真实安装生效后，
             // seed 才算被代理监听器应用；必须在客体 Application 构造与 :hs 的
@@ -331,7 +332,6 @@ public final class GuestLoader {
             // 因此这里手工走 Instrumentation.newApplication。
             stage = DiagStage.APP_CREATE;
             DiagRecorder.step(stage, "APP_MAKE", "创建应用实例", true);
-            ActivityHooks.putLoadedApk(at, rt);
             if (ai.appComponentFactory != null) {
                 try {
                     Object factory = HiddenApi.call(lp, null, "createAppFactory",
@@ -939,8 +939,17 @@ public final class GuestLoader {
         // 让系统自己 new LoadedApk。
         Class<?> compatCls = Class.forName("android.content.res.CompatibilityInfo");
         Object compat = compatCls.getField("DEFAULT_COMPATIBILITY_INFO").get(null);
-        return HiddenApi.call(at, null, "getPackageInfoNoCheck",
+        Object lp = HiddenApi.call(at, null, "getPackageInfoNoCheck",
                 new Class<?>[]{ApplicationInfo.class, compatCls}, ai, compat);
+        ApplicationInfo cached = (ApplicationInfo) HiddenApi.getField(lp, "mApplicationInfo");
+        if (!ai.packageName.equals(cached.packageName)) {
+            throw new IllegalStateException("LoadedApk package mismatch");
+        }
+        if (cached != ai) {
+            // A new generation can reuse the framework cache entry for the same package.
+            HiddenApi.call(lp, null, "setApplicationInfo", new Class<?>[]{ApplicationInfo.class}, ai);
+        }
+        return lp;
     }
 
     private static Application instantiateApplication(Object at, Object lp, ClassLoader cl,
@@ -1051,9 +1060,8 @@ public final class GuestLoader {
         return "slot" + new java.math.BigInteger(1, digest).toString();
     }
 
-    private static int installProviders(Object at, Application app, ApplicationInfo ai, PackageInfo pi,
-                                        GuestRuntime rt, String pkg)
-            throws Exception {
+    static int installProviders(Object at, Application app, ApplicationInfo ai, PackageInfo pi,
+                                GuestRuntime rt, String pkg) throws Exception {
         ProviderInfo[] providers = pi.providers;
         if (providers == null || providers.length == 0) {
             return 0;
@@ -1096,14 +1104,21 @@ public final class GuestLoader {
             }
             ProviderInfo norm = new ProviderInfo(info);
             norm.applicationInfo = ai;
-            Class<?> c = Class.forName(norm.name, false, cl);
-            if (GuestRuntime.isHostProviderClass(c)) continue;
-            ContentProvider provider = (ContentProvider) c.newInstance();
-            provider.attachInfo(ctx, norm);
-            if (rt != null && norm.authority != null) {
-                for (String a : norm.authority.split(";")) {
-                    rt.putProvider(a, provider);
-                }
+            ContentProvider provider;
+            try {
+                Class<?> c = Class.forName(norm.name, false, cl);
+                if (GuestRuntime.isHostProviderClass(c)) continue;
+                provider = c.asSubclass(ContentProvider.class).newInstance();
+                provider.attachInfo(ctx, norm);
+            } catch (SecurityException denied) {
+                throw denied;
+            } catch (Exception | NoClassDefFoundError unavailable) {
+                // Publish aliases only after attachInfo/onCreate succeeds.
+                Log.w(TAG, "GUEST_PROVIDER_INIT_FAIL " + norm.name, unavailable);
+                continue;
+            }
+            for (String a : norm.authority.split(";")) {
+                rt.putProvider(a, provider);
             }
             registerLocalProviderInActivityThread(at, ctx, provider, norm);
             log("GUEST_PROVIDER_INSTALLED " + norm.name + " authority=" + norm.authority);

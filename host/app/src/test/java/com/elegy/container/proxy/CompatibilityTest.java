@@ -212,11 +212,17 @@ public class CompatibilityTest {
                 "getAccountsByTypeForPackage", String.class, String.class, String.class);
         Object[] args = {rt.pkg, rt.pkg, rt.pkg};
         assertArrayEquals(new Object[]{rt.pkg, rt.pkg, rt.hostPkg},
-                SystemServiceProxies.serviceCallerArgs(rt, "account", accounts, args));
+                ServicePolicy.ACCOUNT.callerArgs(rt, accounts, args));
+        Method application = Class.forName(ServicePolicy.LAUNCHERAPPS.descriptor).getMethod(
+                "getApplicationInfo", String.class, String.class, int.class, android.os.UserHandle.class);
+        Object[] query = {rt.pkg, rt.pkg, 0, null};
+        assertArrayEquals(new Object[]{rt.hostPkg, rt.pkg, 0, null},
+                ServicePolicy.LAUNCHERAPPS.callerArgs(rt, application, query));
+        assertEquals(rt.pkg, query[0]);
         Method dropbox = Class.forName("com.android.internal.os.IDropBoxManagerService").getMethod(
                 "getNextEntryWithAttribution", String.class, long.class, String.class, String.class);
         assertArrayEquals(new Object[]{rt.pkg, 1L, rt.hostPkg, rt.pkg},
-                SystemServiceProxies.serviceCallerArgs(rt, "dropbox", dropbox,
+                ServicePolicy.DROPBOX.callerArgs(rt, dropbox,
                         new Object[]{rt.pkg, 1L, rt.pkg, rt.pkg}));
         assertArrayEquals(new Object[]{rt.pkg, rt.pkg, rt.pkg}, args);
     }
@@ -236,16 +242,17 @@ public class CompatibilityTest {
         Class<android.os.WorkSource> workType = android.os.WorkSource.class;
         android.os.WorkSource work = workType.getConstructor(int.class, String.class).newInstance(uid, rt.pkg);
         work.add(workType.getConstructor(int.class, String.class).newInstance(uid + 1, rt.pkg));
-        for (String service : List.of("audio", "account", "display", "user", "telecom", "dropbox",
-                "sensor_privacy", "bluetooth_manager")) {
-            Object[] result = SystemServiceProxies.serviceCallerArgs(rt, service, method, new Object[]{own, rt.pkg, work});
+        for (ServicePolicy service : List.of(ServicePolicy.AUDIO, ServicePolicy.ACCOUNT, ServicePolicy.DISPLAY,
+                ServicePolicy.USER, ServicePolicy.TELECOM, ServicePolicy.DROPBOX, ServicePolicy.SENSOR_PRIVACY,
+                ServicePolicy.BLUETOOTH_MANAGER)) {
+            Object[] result = service.callerArgs(rt, method, new Object[]{own, rt.pkg, work});
             android.content.AttributionSource copy = (android.content.AttributionSource) result[0];
             assertEquals(rt.hostPkg, copy.getPackageName());
             assertEquals(rt.pkg, copy.getNext().getPackageName());
             assertEquals(rt.pkg, result[1]);
             assertEquals(rt.hostPkg, workType.getMethod("getPackageName", int.class).invoke(result[2], 0));
             assertEquals(rt.pkg, workType.getMethod("getPackageName", int.class).invoke(result[2], 1));
-            assertSame(foreign, SystemServiceProxies.serviceCallerArgs(rt, service, method,
+            assertSame(foreign, service.callerArgs(rt, method,
                     new Object[]{foreign, rt.pkg, null})[0]);
         }
         assertEquals(rt.pkg, workType.getMethod("getPackageName", int.class).invoke(work, 0));
@@ -281,7 +288,7 @@ public class CompatibilityTest {
             if (!method.getName().equals("acquireWakeLock")) continue;
             Object[] args = new Object[method.getParameterCount()];
             args[2] = args[3] = rt.pkg;
-            Object[] out = SystemServiceProxies.serviceCallerArgs(rt, Context.POWER_SERVICE, method, args);
+            Object[] out = ServicePolicy.POWER.callerArgs(rt, method, args);
             assertEquals(rt.pkg, out[2]);
             assertEquals(rt.hostPkg, out[3]);
             checked++;
@@ -292,11 +299,11 @@ public class CompatibilityTest {
             args[0] = android.os.Process.myUid();
             int index = method.getParameterTypes()[1] == int.class ? 2 : 1;
             args[index] = args[args.length - 2] = rt.pkg;
-            Object[] out = SystemServiceProxies.serviceCallerArgs(rt, Context.VIBRATOR_MANAGER_SERVICE, method, args);
+            Object[] out = ServicePolicy.VIBRATOR.callerArgs(rt, method, args);
             assertEquals(rt.hostPkg, out[index]);
             assertEquals(rt.pkg, out[args.length - 2]);
             args[0] = android.os.Process.myUid() + 1;
-            assertSame(args, SystemServiceProxies.serviceCallerArgs(rt, Context.VIBRATOR_MANAGER_SERVICE, method, args));
+            assertSame(args, ServicePolicy.VIBRATOR.callerArgs(rt, method, args));
             checked++;
         }
         assertEquals(2, checked);
@@ -306,8 +313,8 @@ public class CompatibilityTest {
         Method method = Endpoint.class.getMethod("createSession", String.class, Object.class, String.class);
         Object[] args = {rt.pkg, null, rt.pkg};
         assertArrayEquals(new Object[]{rt.hostPkg, null, rt.pkg},
-                SystemServiceProxies.serviceCallerArgs(rt, Context.MEDIA_SESSION_SERVICE, method, args));
-        assertSame(args, SystemServiceProxies.serviceCallerArgs(rt, Context.SHORTCUT_SERVICE, method, args));
+                ServicePolicy.MEDIA_SESSION.callerArgs(rt, method, args));
+        assertSame(args, ServicePolicy.SHORTCUT.callerArgs(rt, method, args));
         assertEquals(rt.pkg, args[0]);
     }
 
@@ -370,6 +377,82 @@ public class CompatibilityTest {
         android.content.AttributionSource foreign = new android.content.AttributionSource.Builder(uid + 1)
                 .setPackageName(rt.pkg).build();
         assertSame(foreign, rt.callerAttribution(foreign));
+    }
+
+    @Test public void registryCoversExistingDiagnosticKeysAndFrameworkDescriptors() throws Exception {
+        var keys = new java.util.HashSet<>(List.of(("APPOPS CONNECTIVITY NETSTATS POWER VIBRATOR SHORTCUT "
+                + "APPWIDGET DEVICE_POLICY LOCALE UIMODE STORAGESTATS MEDIA_ROUTER LAUNCHERAPPS WALLPAPER "
+                + "BIOMETRIC AUTH CREDENTIAL CROSSPROFILEAPPS RESTRICTIONS GAME NSD NFC AUTOFILL MEDIA_SESSION "
+                + "AUDIO ACCOUNT DISPLAY USER TELECOM DROPBOX SENSOR_PRIVACY BLUETOOTH_MANAGER USAGESTATS "
+                + "ALARM NOTIFY JOB WINDOW IMM STORAGE CLIPBOARD").split(" ")));
+        var services = new java.util.HashSet<String>();
+        var descriptors = new java.util.HashSet<String>();
+        for (ServicePolicy policy : ServicePolicy.values()) {
+            keys.remove(policy.name());
+            assertTrue(services.add(policy.service));
+            assertTrue(descriptors.add(policy.descriptor));
+            ServicePolicy.Mode expected = switch (policy) {
+                case APPWIDGET, SHORTCUT, AUTOFILL -> ServicePolicy.Mode.GUEST_ISOLATED;
+                case APPOPS, ALARM, JOB, WINDOW, IMM, STORAGE, CLIPBOARD, NOTIFY, CONNECTIVITY, NETSTATS ->
+                        ServicePolicy.Mode.SPECIALIZED;
+                default -> ServicePolicy.Mode.CALLER_REWRITE;
+            };
+            assertEquals(expected, policy.mode);
+            if (policy == ServicePolicy.LOCALE && android.os.Build.VERSION.SDK_INT < 33
+                    || policy == ServicePolicy.CREDENTIAL && android.os.Build.VERSION.SDK_INT < 34) continue;
+            Class<?> api = Class.forName(policy.descriptor);
+            assertTrue(android.os.IInterface.class.isAssignableFrom(api));
+            assertEquals(api, Class.forName(policy.descriptor + "$Stub")
+                    .getMethod("asInterface", android.os.IBinder.class).getReturnType());
+        }
+        assertTrue(keys.toString(), keys.isEmpty());
+    }
+
+    @Test public void absentOplusFrameworkIsOptional() {
+        assertFalse(OemExtProxies.install(rt));
+    }
+
+    @Test public void isolatedServicesKeepSlotCallsOffHostBinder() throws Throwable {
+        Class<?> widgets = Class.forName(ServicePolicy.APPWIDGET.descriptor);
+        assertArrayEquals(new int[0], (int[]) isolated(ServicePolicy.APPWIDGET,
+                widgets.getMethod("getAppWidgetIdsForHost", String.class, int.class), rt.pkg, 7));
+        assertEquals(0, isolated(ServicePolicy.APPWIDGET,
+                widgets.getMethod("allocateAppWidgetId", String.class, int.class), rt.hostPkg, 7));
+        assertNull(isolated(ServicePolicy.APPWIDGET, widgets.getMethod("deleteAllHosts")));
+
+        Class<?> shortcuts = Class.forName(ServicePolicy.SHORTCUT.descriptor);
+        Object slice = isolated(ServicePolicy.SHORTCUT, shortcuts.getMethod("getShortcuts",
+                String.class, int.class, int.class), rt.pkg, 0, 0);
+        if (slice instanceof java.util.concurrent.Future<?> future) slice = future.get(0, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(List.of(), slice.getClass().getMethod("getList").invoke(slice));
+        Method pin = java.util.Arrays.stream(shortcuts.getMethods())
+                .filter(m -> m.getName().equals("requestPinShortcut")).findFirst().orElseThrow();
+        Object[] args = new Object[pin.getParameterCount()];
+        args[0] = rt.pkg;
+        args[3] = 0;
+        if (args.length == 5) args[4] = pin.getParameterTypes()[4].getConstructor().newInstance();
+        Object result = isolated(ServicePolicy.SHORTCUT, pin, args);
+        if (args.length == 5) {
+            assertEquals("false", ((java.util.concurrent.Future<?>) args[4]).get(0, java.util.concurrent.TimeUnit.SECONDS));
+        } else if (result instanceof java.util.concurrent.Future<?> future) {
+            assertEquals(false, future.get(0, java.util.concurrent.TimeUnit.SECONDS));
+        } else {
+            assertEquals(false, result);
+        }
+
+        Class<?> autofill = Class.forName(ServicePolicy.AUTOFILL.descriptor);
+        assertNull(isolated(ServicePolicy.AUTOFILL, autofill.getMethod("disableOwnedAutofillServices", int.class), 0));
+        Class<?> replyType = Class.forName("com.android.internal.os.IResultReceiver");
+        Object reply = Class.forName("com.android.internal.util.SyncResultReceiver").getConstructor(int.class).newInstance(50);
+        isolated(ServicePolicy.AUTOFILL, autofill.getMethod("isServiceEnabled", int.class, String.class, replyType),
+                0, rt.pkg, reply);
+        assertEquals(0, reply.getClass().getMethod("getIntResult").invoke(reply));
+    }
+
+    private Object isolated(ServicePolicy policy, Method method, Object... args) throws Throwable {
+        Object base = java.lang.reflect.Proxy.newProxyInstance(rt.cl, new Class<?>[]{method.getDeclaringClass()},
+                (p, m, a) -> { throw new AssertionError("Unexpected system call: " + m); });
+        return SystemServiceProxies.invokeContextService(rt, policy, base, method, args);
     }
 
     @Test public void autofillCompletesActualFrameworkReplyOnlyForGuest() throws Exception {

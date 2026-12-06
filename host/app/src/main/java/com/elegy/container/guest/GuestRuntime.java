@@ -74,6 +74,9 @@ public final class GuestRuntime {
                     return size() > 1024;
                 }
             };
+    // Built before proxy installation. A declaration reserves the alias even while its
+    // local provider is starting or its remote slot has not yet been acquired.
+    private final Map<String, ProviderInfo> providerDeclarations = new HashMap<>();
     private final Map<String, android.content.ContentProvider> mProviders = new HashMap<>();
     private final AtomicInteger mSeq = new AtomicInteger();
 
@@ -88,6 +91,14 @@ public final class GuestRuntime {
         this.generation = generation;
         this.ai = ai;
         this.pi = pi;
+        if (pi != null && pi.providers != null) {
+            for (ProviderInfo info : pi.providers) {
+                if (info.authority == null) continue;
+                for (String authority : info.authority.split(";")) {
+                    providerDeclarations.putIfAbsent(authority, info);
+                }
+            }
+        }
         this.loadedApk = loadedApk;
         this.cl = cl;
         this.app = app;
@@ -500,21 +511,8 @@ public final class GuestRuntime {
                 RegistryProvider.M_ACQUIRE_GUEST_PROVIDER, info.authority, request);
     }
 
-    public android.content.pm.ProviderInfo providerInfoFor(String authority) {
-        if (pi == null || pi.providers == null || authority == null) {
-            return null;
-        }
-        for (android.content.pm.ProviderInfo p : pi.providers) {
-            if (p.authority == null) {
-                continue;
-            }
-            for (String a : p.authority.split(";")) {
-                if (a.equals(authority)) {
-                    return p;
-                }
-            }
-        }
-        return null;
+    public ProviderInfo providerInfoFor(String authority) {
+        return providerDeclarations.get(authority);
     }
 
     public static void log(String msg) {

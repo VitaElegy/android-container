@@ -56,10 +56,17 @@ public final class ActivityHooks {
                 + ((android.content.pm.ApplicationInfo) HiddenApi.getField(bind, "appInfo")).packageName);
     }
 
+    @SuppressWarnings("unchecked")
     static void putLoadedApk(Object at, GuestRuntime rt) throws Exception {
-        Object packages = HiddenApi.getField(at, "mPackages");
-        Method put = packages.getClass().getMethod("put", Object.class, Object.class);
-        put.invoke(packages, rt.pkg, new WeakReference<>(rt.loadedApk));
+        WeakReference<Object> ref = new WeakReference<>(rt.loadedApk);
+        // peekPackageInfo chooses between the two maps under this same framework lock.
+        synchronized (HiddenApi.getField(at, "mResourcesManager")) {
+            for (String field : new String[]{"mPackages", "mResourcePackages"}) {
+                java.util.Map<String, WeakReference<Object>> packages =
+                        (java.util.Map<String, WeakReference<Object>>) HiddenApi.getField(at, field);
+                packages.put(rt.pkg, ref);
+            }
+        }
     }
 
     /** API 33+ 有 sApplications 全局缓存；31/32 没有，靠 GuestInstrumentation 去重。 */

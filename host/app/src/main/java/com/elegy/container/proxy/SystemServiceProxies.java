@@ -58,7 +58,9 @@ final class SystemServiceProxies {
     }
 
     /** The framework creates per-context managers from this cache, including Activity contexts. */
-    static void installContextService(GuestRuntime rt, String proxyName, String name, String descriptor) {
+    static void installContextService(GuestRuntime rt, ServicePolicy policy) {
+        String name = policy.service;
+        String descriptor = policy.descriptor;
         try {
             Class<?> api = Class.forName(descriptor);
             Object binder = HiddenApi.callStatic("android.os.ServiceManager", "checkService",
@@ -72,29 +74,13 @@ final class SystemServiceProxies {
             Object base = Class.forName(descriptor + "$Stub", true, api.getClassLoader())
                     .getMethod("asInterface", android.os.IBinder.class).invoke(null, binder);
             Object local = Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
-                    (proxy, method, args) -> {
-                        if ("autofill".equals(name)
-                                && completeGuestAutofill(rt, method, args)) return null;
-                        if (android.content.Context.SHORTCUT_SERVICE.equals(name)) {
-                            Object handled = handleGuestShortcut(rt, method, args);
-                            if (handled != SHORTCUT_PASSTHROUGH) return handled;
-                        }
-                        if (android.content.Context.APPWIDGET_SERVICE.equals(name)) {
-                            Object handled = handleGuestAppWidget(rt, method, args);
-                            if (handled != SHORTCUT_PASSTHROUGH) return handled;
-                        }
-                        try {
-                            return method.invoke(base, serviceCallerArgs(rt, name, method, args));
-                        } catch (InvocationTargetException e) {
-                            throw e.getCause();
-                        }
-                    });
+                    (proxy, method, args) -> invokeContextService(rt, policy, base, method, args));
             ProxySupport.replaceRequiredCachedService(name, binder, local, descriptor);
             reconnectCachedManager(name, local);
-            DiagRecorder.recordProxyStatus(proxyName, true, "");
+            DiagRecorder.recordProxyStatus(policy.name(), true, "");
             GuestRuntime.log("PROXY_SERVICE installed service=" + name);
         } catch (Exception | LinkageError e) {
-            DiagRecorder.recordProxyStatus(proxyName, false, DiagRecorder.describe(e));
+            DiagRecorder.recordProxyStatus(policy.name(), false, DiagRecorder.describe(e));
             Log.w(TAG, "PROXY_SERVICE install failed service=" + name, e);
         }
     }
@@ -104,6 +90,14 @@ final class SystemServiceProxies {
         // Per-context managers created after this point resolve the wrapped binder.
         try {
             switch (service) {
+                case "appwidget":
+                    String host = "android.appwidget.AppWidgetHost";
+                    synchronized (HiddenApi.getStaticField(host, "sServiceLock")) {
+                        if (HiddenApi.getStaticField(host, "sService") != null) {
+                            HiddenApi.setStaticField(host, "sService", proxy);
+                        }
+                    }
+                    break;
                 case "audio":
                     HiddenApi.setStaticField("android.media.AudioManager", "sService", proxy);
                     break;
@@ -131,88 +125,78 @@ final class SystemServiceProxies {
         if (manager != null) HiddenApi.setField(manager, field, proxy);
     }
 
-    private static final Object SHORTCUT_PASSTHROUGH = new Object();
+    private static final Object PASSTHROUGH = new Object();
 
-    private static boolean isGenericPkgCheckedService(String service) {
-        switch (service) {
-            case android.content.Context.DEVICE_POLICY_SERVICE:
-            case "locale":
-            case android.content.Context.UI_MODE_SERVICE:
-            case android.content.Context.STORAGE_STATS_SERVICE:
-            case android.content.Context.MEDIA_ROUTER_SERVICE:
-            case android.content.Context.LAUNCHER_APPS_SERVICE:
-            case android.content.Context.WALLPAPER_SERVICE:
-            case "biometric":
-            case "auth":
-            case "credential":
-            case "crossprofileapps":
-            case android.content.Context.RESTRICTIONS_SERVICE:
-            case "game":
-            case android.content.Context.NSD_SERVICE:
-            case android.content.Context.NFC_SERVICE:
-                return true;
-            default:
-                return false;
+    static Object invokeContextService(GuestRuntime rt, ServicePolicy policy, Object base,
+                                       Method method, Object[] args) throws Throwable {
+        if (policy.isolation != null && method.getDeclaringClass() != Object.class
+                && !"asBinder".equals(method.getName())) {
+            Object result = policy.isolation.handle(rt, method, args);
+            if (result != PASSTHROUGH) return result;
         }
+        return ProxySupport.invoke(base, method, policy.callerArgs(rt, method, args));
     }
 
-    /** 客体未在系统登记 AppWidgetProvider，拦截其小组件查询与更新以免系统校验包名抛 SecurityException。 */
+    /** Widget IDs and callbacks are owned by the host UID, even on calls without a package. */
     static Object handleGuestAppWidget(GuestRuntime rt, Method method, Object[] args) {
-        if (args == null) return SHORTCUT_PASSTHROUGH;
-        boolean targetsGuest = false;
-        for (Object arg : args) {
-            if (arg instanceof String && rt.pkg.equals(arg)) {
-                targetsGuest = true;
-                break;
-            }
-            if (arg instanceof ComponentName && rt.pkg.equals(((ComponentName) arg).getPackageName())) {
-                targetsGuest = true;
-                break;
-            }
-        }
-        if (!targetsGuest) return SHORTCUT_PASSTHROUGH;
+        if ("getMaxBitmapMemory".equals(method.getName())) return PASSTHROUGH;
         Class<?> ret = method.getReturnType();
         if (ret == int[].class) return new int[0];
-        if (ret == boolean.class || ret == Boolean.class) return Boolean.FALSE;
-        if (ret == void.class) return null;
-        return SHORTCUT_PASSTHROUGH;
+        if (ret == int.class) return android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID;
+        if (ret == boolean.class) return false;
+        if (ret == Bundle.class) return new Bundle();
+        if (ret.getName().equals("android.content.pm.ParceledListSlice")) {
+            return ProxySupport.parceledSlice(java.util.Collections.emptyList(), ret);
+        }
+        return null;
     }
 
-    /**
-     * 拦截客体的 ShortcutManager 写/固定操作，避免：
-     * 1. Android 12–17 / ColorOS 上因客体包名不匹配抛 SecurityException: Calling package name mismatch；
-     * 2. 客体快捷方式污染宿主桌面启动器。
-     */
-    static Object handleGuestShortcut(GuestRuntime rt, Method method, Object[] args) {
+    static Object handleGuestShortcut(GuestRuntime rt, Method method, Object[] args) throws Exception {
         String name = method.getName();
         Class<?> ret = method.getReturnType();
-        switch (name) {
-            case "isRequestPinItemSupported":
-            case "requestPinShortcut":
-                if (ret == boolean.class || ret == Boolean.class) return Boolean.FALSE;
-                return SHORTCUT_PASSTHROUGH;
-            case "setDynamicShortcuts":
-            case "addDynamicShortcuts":
-            case "updateShortcuts":
-                if (ret == boolean.class || ret == Boolean.class) return Boolean.TRUE;
-                if (ret == void.class) return null;
-                return SHORTCUT_PASSTHROUGH;
-            case "removeDynamicShortcuts":
-            case "removeAllDynamicShortcuts":
-            case "disableShortcuts":
-            case "enableShortcuts":
-            case "reportShortcutUsed":
-            case "pushDynamicShortcut":
-            case "removeLongLivedShortcuts":
-                if (ret == void.class) return null;
-                if (ret == boolean.class || ret == Boolean.class) return Boolean.TRUE;
-                return SHORTCUT_PASSTHROUGH;
-            case "createShortcutResultIntent":
-                if (ret == android.content.Intent.class) return null;
-                return SHORTCUT_PASSTHROUGH;
-            default:
-                return SHORTCUT_PASSTHROUGH;
+        Object value = switch (name) {
+            case "setDynamicShortcuts", "addDynamicShortcuts", "updateShortcuts" -> true;
+            case "getShortcuts", "getShareTargets" -> ProxySupport.parceledSlice(
+                    java.util.Collections.emptyList(), Class.forName("android.content.pm.ParceledListSlice"));
+            case "getRemainingCallCount" -> 0;
+            case "getRateLimitResetTime" -> 0L;
+            case "getIconMaxDimensions", "getMaxShortcutCountPerActivity" -> PASSTHROUGH;
+            case "requestPinShortcut", "isRequestPinItemSupported", "hasShareTargets" -> false;
+            default -> null;
+        };
+        if ("com.android.internal.infra.AndroidFuture".equals(ret.getName())) {
+            return ret.getMethod("completedFuture", Object.class).invoke(null, value);
         }
+        // Android 13/14 pass the pin/result future as an out parameter.
+        if (ret == void.class && args != null && args.length > 0
+                && args[args.length - 1] instanceof java.util.concurrent.CompletableFuture<?> future) {
+            HiddenApi.call(future, null, "complete", new Class<?>[]{Object.class},
+                    "requestPinShortcut".equals(name) ? "false" : value);
+            return null;
+        }
+        return value;
+    }
+
+    static Object handleGuestAutofill(GuestRuntime rt, Method method, Object[] args) throws Exception {
+        if (completeGuestAutofill(rt, method, args)) return null;
+        // No guest session or client is registered. Preserve lifecycle calls for real
+        // framework clients, but never expose the host UID's service data to the slot.
+        switch (method.getName()) {
+            case "disableOwnedAutofillServices", "setUserData" -> { return null; }
+            case "isServiceEnabled", "getFillEventHistory", "getUserData", "getUserDataId",
+                 "isFieldClassificationEnabled", "getAutofillServiceComponentName",
+                 "getAvailableFieldClassificationAlgorithms", "getDefaultFieldClassificationAlgorithm",
+                 "setAugmentedAutofillWhitelist" -> { /* complete the one-way query below */ }
+            default -> { return PASSTHROUGH; }
+        }
+        Class<?>[] types = method.getParameterTypes();
+        for (int i = 0; i < types.length; i++) {
+            if (types[i].getName().equals("com.android.internal.os.IResultReceiver") && args[i] != null) {
+                int result = "setAugmentedAutofillWhitelist".equals(method.getName()) ? -1 : 0;
+                HiddenApi.call(args[i], null, "send", new Class<?>[]{int.class, Bundle.class}, result, null);
+            }
+        }
+        return null;
     }
 
     /** Autofill credentials are scoped to an installed Activity. Complete the framework's
@@ -243,50 +227,38 @@ final class SystemServiceProxies {
         return true;
     }
 
-    static Object[] serviceCallerArgs(GuestRuntime rt, String service, Method method, Object[] args) {
-        args = CallerArguments.rewrite(rt, method, args);
-        if (android.content.Context.POWER_SERVICE.equals(service)) {
-            switch (method.getName()) {
-                case "acquireWakeLock":
-                case "acquireWakeLockAsync":
-                case "acquireWakeLockWithUid":
-                    // token, flags, tag, caller package, then version-specific blame/callback data.
-                    return ProxySupport.callerPackageArgs(rt, method, args, 3);
-                default:
-                    return args;
-            }
+    static Object[] powerArgs(GuestRuntime rt, Method method, Object[] args) {
+        switch (method.getName()) {
+            case "acquireWakeLock":
+            case "acquireWakeLockAsync":
+            case "acquireWakeLockWithUid":
+                // token, flags, tag, caller package, then version-specific blame/callback data.
+                return ProxySupport.callerPackageArgs(rt, method, args, 3);
+            default:
+                return args;
         }
-        if (android.content.Context.VIBRATOR_MANAGER_SERVICE.equals(service)) {
-            if (!"vibrate".equals(method.getName()) || args == null || args.length < 3
-                    || !Integer.valueOf(android.os.Process.myUid()).equals(args[0])) return args;
-            // Android 12 has (uid, opPkg, effect). Newer versions insert a display/device ID.
-            int pkg = method.getParameterTypes()[1] == int.class ? 2 : 1;
-            return ProxySupport.callerPackageArgs(rt, method, args, pkg);
+    }
+
+    static Object[] vibratorArgs(GuestRuntime rt, Method method, Object[] args) {
+        if (!"vibrate".equals(method.getName()) || args == null || args.length < 3
+                || !Integer.valueOf(android.os.Process.myUid()).equals(args[0])) return args;
+        // Android 12 has (uid, opPkg, effect). Newer versions insert a display/device ID.
+        int pkg = method.getParameterTypes()[1] == int.class ? 2 : 1;
+        return ProxySupport.callerPackageArgs(rt, method, args, pkg);
+    }
+
+    static Object[] mediaSessionArgs(GuestRuntime rt, Method method, Object[] args) {
+        switch (method.getName()) {
+            case "createSession":
+            case "getMediaKeyEventSession":
+            case "getMediaKeyEventSessionPackageName":
+                return ProxySupport.callerPackageArgs(rt, method, args, 0);
+            default:
+                return args;
         }
-        if (android.content.Context.MEDIA_SESSION_SERVICE.equals(service)) {
-            switch (method.getName()) {
-                case "createSession":
-                case "getMediaKeyEventSession":
-                case "getMediaKeyEventSessionPackageName":
-                    return ProxySupport.callerPackageArgs(rt, method, args, 0);
-                default:
-                    return args;
-            }
-        }
-        if (!android.content.Context.CONNECTIVITY_SERVICE.equals(service)
-                && !android.content.Context.NETWORK_STATS_SERVICE.equals(service)) {
-            if (isGenericPkgCheckedService(service) && args != null) {
-                Object[] copy = null;
-                for (int i = 0; i < args.length; i++) {
-                    if (args[i] instanceof String && rt.pkg.equals(args[i])) {
-                        if (copy == null) copy = args.clone();
-                        copy[i] = rt.hostPkg;
-                    }
-                }
-                if (copy != null) return copy;
-            }
-            return args;
-        }
+    }
+
+    static Object[] networkArgs(GuestRuntime rt, Method method, Object[] args) {
         switch (method.getName()) {
             case "requestNetwork":
             case "listenForNetwork":
@@ -353,12 +325,18 @@ final class SystemServiceProxies {
     }
 
     static void installWindowSession(GuestRuntime rt) throws Exception {
+        if (com.elegy.container.core.DebugFlags.on("debug.container.nowin")) {
+            DiagRecorder.recordProxyStatus("WINDOW", false, "debug.container.nowin");
+            GuestRuntime.log("PROXY_WINDOW skipped by debug.container.nowin");
+            return;
+        }
         Object base = HiddenApi.callStatic("android.view.WindowManagerGlobal",
                 "getWindowSession", new Class<?>[0]);
         Object proxy = ProxySupport.newProxy("android.view.IWindowSession",
                 new WindowHandler(rt, base));
         HiddenApi.setStaticField("android.view.WindowManagerGlobal", "sWindowSession", proxy);
         GuestRuntime.log("PROXY_WINDOW installed base=" + base.getClass().getName());
+        DiagRecorder.recordProxyStatus("WINDOW", true, "");
     }
 
     /** 改写 InputMethodManager 的 EditorInfo.packageName 为宿主包名，确保容器内输入框能正常唤起键盘。 */

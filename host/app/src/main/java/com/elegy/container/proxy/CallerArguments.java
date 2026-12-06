@@ -67,7 +67,7 @@ final class CallerArguments {
             if (p.getType() != String.class) continue;
             switch (p.getName()) {
                 case "callingPackage": case "callingPackageName": case "callerPackage":
-                case "callerPackageName": case "callingPkg": case "opPackageName": case "opPkg":
+                case "callPkg": case "callerPkg": case "callerPackageName": case "callingPkg": case "opPackageName": case "opPkg":
                     mask |= 1L << i;
             }
         }

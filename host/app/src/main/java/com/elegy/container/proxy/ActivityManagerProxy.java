@@ -93,27 +93,7 @@ final class ActivityManagerProxy implements InvocationHandler {
         boolean regularProvider = "getContentProvider".equals(name) && args != null && args.length == 5;
         boolean externalProvider = "getContentProviderExternal".equals(name) && args != null && args.length == 4;
         if (regularProvider || externalProvider) {
-            String authority = (String) args[regularProvider ? 2 : 0];
-            int user = (Integer) args[regularProvider ? 3 : 1];
-            if (GuestRuntime.isHostAuthority(mRt.hostPkg, authority)) {
-                if (regularProvider && RegistryProvider.AUTHORITY.equals(authority)
-                        && mRt.isCurrentUser(user) && RegistryProvider.isSlotRegistryLookup()) {
-                    Object holder = ProxySupport.invoke(mBase, method, ProxySupport.callerPackageArgs(mRt, method, args, 1));
-                    if (holder != null) wrapHolderProvider(holder);
-                    return holder;
-                }
-                return null;
-            }
-            android.content.pm.ProviderInfo declared = mRt.providerInfoFor(authority);
-            if (declared != null) {
-                if (!mRt.isCurrentUser(user) || !mRt.components.enabled(declared.name)) return null;
-                return guestProviderHolder(authority, declared);
-            }
-            if (mRt.manifestProvider(authority) != null) return null;
-            Object holder = ProxySupport.invoke(mBase, method, regularProvider
-                    ? ProxySupport.callerPackageArgs(mRt, method, args, 1) : args);
-            if (regularProvider && holder != null) wrapHolderProvider(holder);
-            return holder;
+            return acquireProvider(method, args, regularProvider ? 2 : 0, regularProvider ? 1 : -1);
         }
         if (name.startsWith("getContentProvider")) return ProxySupport.invoke(mBase, method, args);
         if ("getHistoricalProcessExitReasons".equals(name) && args != null && args.length == 4
@@ -571,6 +551,27 @@ final class ActivityManagerProxy implements InvocationHandler {
         stub.putExtra("_c_svc_cls", cls);
         Log.i(TAG, "GUEST_SVC_STUB " + new ComponentName(mRt.pkg, cls).flattenToShortString());
         return stub;
+    }
+
+    /** Shared by AMS and OEM transports. A denied guest lookup must never reach the system. */
+    Object acquireProvider(Method method, Object[] args, int authorityIndex, int callerIndex) throws Throwable {
+        String authority = (String) args[authorityIndex];
+        int user = (int) args[authorityIndex + 1];
+        if (GuestRuntime.isHostAuthority(mRt.hostPkg, authority)) {
+            if (callerIndex < 0 || !RegistryProvider.AUTHORITY.equals(authority)
+                    || !mRt.isCurrentUser(user) || !RegistryProvider.isSlotRegistryLookup()) return null;
+        } else {
+            android.content.pm.ProviderInfo declared = mRt.providerInfoFor(authority);
+            if (declared != null) {
+                if (!mRt.isCurrentUser(user) || !mRt.components.enabled(declared.name)) return null;
+                return guestProviderHolder(authority, declared);
+            }
+            if (mRt.manifestProvider(authority) != null) return null;
+        }
+        Object holder = ProxySupport.invoke(mBase, method,
+                ProxySupport.callerPackageArgs(mRt, method, args, callerIndex));
+        if (callerIndex >= 0 && holder != null) wrapHolderProvider(holder);
+        return holder;
     }
 
     private Object guestProviderHolder(String authority, android.content.pm.ProviderInfo info) {
