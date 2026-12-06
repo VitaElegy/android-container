@@ -364,7 +364,7 @@ public final class GuestLoader {
             ActivityHooks.install(at, rt);
             stage = DiagStage.APP_CREATE;
             DiagRecorder.step(stage, "PROVIDER_CREATE", "创建内容提供程序", true);
-            int installed = installProviders(app, ai, pi, rt, pkg);
+            int installed = installProviders(at, app, ai, pi, rt, pkg);
             DiagRecorder.step(stage, "APP_ONCREATE", "调用 Application.onCreate", true);
             HiddenApi.call(instr, null, "callApplicationOnCreate",
                     new Class<?>[]{Application.class}, app);
@@ -1051,7 +1051,7 @@ public final class GuestLoader {
         return "slot" + new java.math.BigInteger(1, digest).toString();
     }
 
-    private static int installProviders(Application app, ApplicationInfo ai, PackageInfo pi,
+    private static int installProviders(Object at, Application app, ApplicationInfo ai, PackageInfo pi,
                                         GuestRuntime rt, String pkg)
             throws Exception {
         ProviderInfo[] providers = pi.providers;
@@ -1100,10 +1100,41 @@ public final class GuestLoader {
                     rt.putProvider(a, provider);
                 }
             }
+            registerLocalProviderInActivityThread(at, ctx, provider, norm);
             log("GUEST_PROVIDER_INSTALLED " + norm.name + " authority=" + norm.authority);
             n++;
         }
         return n;
+    }
+
+    /**
+     * 将已初始化的客体本地 ContentProvider 同步登记进 ActivityThread.mProviderMap：
+     * 这样在绕过 IActivityManager.getContentProvider 的厂商 ROM（如 ColorOS OplusActivityThreadExtImpl）
+     * 上，acquireProvider() 直接在进程内命中 mProviderMap，不再触发跨 UID 权限拒绝。
+     */
+    private static void registerLocalProviderInActivityThread(
+            Object at, Context ctx, ContentProvider provider, ProviderInfo norm) {
+        if (at == null || provider == null || norm == null || norm.authority == null) {
+            return;
+        }
+        try {
+            Object iProvider = HiddenApi.call(provider, null, "getIContentProvider", new Class<?>[0]);
+            if (iProvider == null) return;
+            Class<?> holderCls = Class.forName("android.app.ContentProviderHolder");
+            Object holder = holderCls.getConstructor(ProviderInfo.class).newInstance(norm);
+            HiddenApi.setField(holder, "provider", iProvider);
+            HiddenApi.setField(holder, "noReleaseNeeded", true);
+            HiddenApi.call(at, null, "installProvider",
+                    new Class<?>[]{Context.class, holderCls, ProviderInfo.class,
+                            boolean.class, boolean.class, boolean.class},
+                    ctx, holder, norm, false, true, true);
+            for (String a : norm.authority.split(";")) {
+                String trimmed = a.trim();
+                if (!trimmed.isEmpty()) log("GUEST_CP_LOCAL " + trimmed);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "GUEST_PROVIDER_MAP_REG_FAIL authority=" + norm.authority, t);
+        }
     }
 
     private static void log(String msg) {
