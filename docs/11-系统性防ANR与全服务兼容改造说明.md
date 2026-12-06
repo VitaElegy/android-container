@@ -68,3 +68,9 @@ sequenceDiagram
 | 设备验收 | 验证环境限制 ADB 建立本地监听。该构建未复测 Phase 1–2 的 103 项门禁、24 项定位门禁或 ColorOS 17 的输入延迟。 |
 
 Phase 12 的远端活动、GuestService、原生库及归属链日志门禁沿用原脚本。真机复测时，需在同一 PID 的日志和 ANR trace 中核对 WelcomeActivity 输入分发、远端 Service 的实际连接结果及冷、热两次抽取耗时。离线结果没有测量 ColorOS 的毫秒级延迟，也没有执行客体自身的 Application.onCreate。
+
+### 槽位死亡后的 Activity 恢复边界
+
+`:hs` 收到控制 Binder 死亡通知后撤销凭据并释放预留。`ApplicationExitInfo.REASON_EXIT_SELF` 记录上一进程的退出原因，记录中没有授权下一次启动的 Activity、调用者或一次性凭据。新进程也没有旧进程的 Intent 暂存表。当前协议无法将 Android 重新投递的旧壳与一次经过授权的新启动关联。因此冷壳继续记录 `STUB_ACTIVITY_REJECTED` 并仅结束自身。恢复入口是宿主重新装载并按新代次启动客体。旧 Intent 的包名、类名、代次和退出原因均不能触发装载。
+
+`verify_phase12.sh` 的相关门禁为 `G_SLOT_DEATH_RECYCLED`、`G_SLOT_REALLOCATED` 和 `G_P2_ALIVE_AFTER_P0_DEATH`。它们要求死亡回收、可信重载后代次恰好加一，以及同任务 P2 ActivityRecord 保持存活。脚本没有按 `STUB_ACTIVITY_REJECTED` 日志文字计数。

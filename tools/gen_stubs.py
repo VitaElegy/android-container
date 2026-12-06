@@ -16,7 +16,7 @@ MANIFEST = ROOT / "host/app/src/main/AndroidManifest.xml"
 PROBE_MANIFEST = ROOT / "host/app/src/probe/AndroidManifest.xml"
 DEBUG_MANIFEST = ROOT / "host/app/src/debug/AndroidManifest.xml"
 
-SLOTS = 4
+SLOTS = 8
 
 # (类名后缀, launchMode, theme, 备注)
 MODES = [

@@ -18,6 +18,7 @@ import android.os.IBinder;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.RegistryProvider;
 import com.elegy.container.guest.GuestBroadcast;
 import com.elegy.container.guest.GuestRuntime;
 import com.elegy.container.manifest.BinaryManifest;
@@ -89,31 +90,32 @@ final class ActivityManagerProxy implements InvocationHandler {
                 }
             }
         }
-        if ("getContentProvider".equals(name) && args != null && args.length == 5
-                && args[2] instanceof String && args[3] instanceof Integer) {
-            // A guest may use its package name as a provider authority. Only slot 1
-            // identifies the caller. Never resolve a caller package as an authority.
-            String authority = (String) args[2];
-            if (mRt.isCurrentUser((Integer) args[3])) {
-                android.content.pm.ProviderInfo declared = mRt.providerInfoFor(authority);
-                if (declared != null && !mRt.components.enabled(declared.name)) return null;
-                Object holder = localProviderHolder(authority, declared);
-                if (holder != null) {
-                    Log.i(TAG, "GUEST_CP_LOCAL " + authority);
+        boolean regularProvider = "getContentProvider".equals(name) && args != null && args.length == 5;
+        boolean externalProvider = "getContentProviderExternal".equals(name) && args != null && args.length == 4;
+        if (regularProvider || externalProvider) {
+            String authority = (String) args[regularProvider ? 2 : 0];
+            int user = (Integer) args[regularProvider ? 3 : 1];
+            if (GuestRuntime.isHostAuthority(mRt.hostPkg, authority)) {
+                if (regularProvider && RegistryProvider.AUTHORITY.equals(authority)
+                        && mRt.isCurrentUser(user) && RegistryProvider.isSlotRegistryLookup()) {
+                    Object holder = ProxySupport.invoke(mBase, method, ProxySupport.callerPackageArgs(mRt, method, args, 1));
+                    if (holder != null) wrapHolderProvider(holder);
                     return holder;
                 }
-                // A declared guest authority belongs to this installation. An AMS lookup
-                // could resolve a separate system-installed copy of the same application.
-                if (declared != null) return null;
+                return null;
             }
-            Object holder = ProxySupport.invoke(mBase, method,
-                    ProxySupport.callerPackageArgs(mRt, method, args, 1));
-            if (holder != null) wrapHolderProvider(holder);
+            android.content.pm.ProviderInfo declared = mRt.providerInfoFor(authority);
+            if (declared != null) {
+                if (!mRt.isCurrentUser(user) || !mRt.components.enabled(declared.name)) return null;
+                return guestProviderHolder(authority, declared);
+            }
+            if (mRt.manifestProvider(authority) != null) return null;
+            Object holder = ProxySupport.invoke(mBase, method, regularProvider
+                    ? ProxySupport.callerPackageArgs(mRt, method, args, 1) : args);
+            if (regularProvider && holder != null) wrapHolderProvider(holder);
             return holder;
         }
-        if (name.startsWith("getContentProvider")) {
-            return ProxySupport.invoke(mBase, method, args);
-        }
+        if (name.startsWith("getContentProvider")) return ProxySupport.invoke(mBase, method, args);
         if ("getHistoricalProcessExitReasons".equals(name) && args != null && args.length == 4
                 && (args[0] == null || mRt.pkg.equals(args[0])) && args[3] instanceof Integer && mRt.isCurrentUser((int) args[3])) {
             // System history belongs to the host UID and includes other guests. There is
@@ -571,30 +573,37 @@ final class ActivityManagerProxy implements InvocationHandler {
         return stub;
     }
 
-    /** 客体自建 Provider：返回本地 holder，避免向 AMS 查询未发布的 authority。 */
-    private Object localProviderHolder(String authority, android.content.pm.ProviderInfo info) {
-        android.content.ContentProvider cp = mRt.providerFor(authority);
-        if (cp == null || info == null) {
-            return null;
-        }
+    private Object guestProviderHolder(String authority, android.content.pm.ProviderInfo info) {
         try {
-            Object icp = HiddenApi.call(cp, null, "getIContentProvider", new Class<?>[0]);
-            if (icp == null) {
-                return null;
+            android.content.ContentProvider local = mRt.providerFor(authority);
+            Object transport;
+            if (local != null) {
+                transport = HiddenApi.call(local, null, "getIContentProvider", new Class<?>[0]);
+                Log.i(TAG, "GUEST_CP_LOCAL " + authority);
+            } else {
+                info = mRt.declaredProvider(authority);
+                if (info == null || info.processName.equals(mRt.ai.processName)) return null;
+                Bundle reply = mRt.acquireRemoteProvider(info);
+                if (reply == null || !reply.getBoolean("ok")) return null;
+                android.content.pm.ProviderInfo remote = reply.getParcelable("info");
+                IBinder binder = reply.getBinder("provider");
+                if (remote == null || !info.packageName.equals(remote.packageName)
+                        || !info.name.equals(remote.name) || !info.authority.equals(remote.authority)
+                        || !info.processName.equals(remote.processName) || binder == null || !binder.isBinderAlive()) {
+                    return null;
+                }
+                transport = HiddenApi.callStatic("android.content.ContentProviderNative", "asInterface",
+                        new Class<?>[]{IBinder.class}, binder);
             }
-            Class<?> holderCls = Class.forName("android.app.ContentProviderHolder");
-            java.lang.reflect.Constructor<?> ctor =
-                    holderCls.getConstructor(android.content.pm.ProviderInfo.class);
-            ctor.setAccessible(true);
-            Object holder = ctor.newInstance(info);
-            holderCls.getField("provider").set(holder, icp);
-            try {
-                holderCls.getField("noReleaseNeeded").setBoolean(holder, true);
-            } catch (Throwable ignored) {
-            }
+            if (transport == null) return null;
+            Class<?> type = Class.forName("android.app.ContentProviderHolder");
+            Object holder = type.getConstructor(android.content.pm.ProviderInfo.class).newInstance(info);
+            type.getField("provider").set(holder, transport);
+            type.getField("noReleaseNeeded").setBoolean(holder, true);
+            if (local == null) wrapHolderProvider(holder);
             return holder;
-        } catch (Throwable t) {
-            Log.w(TAG, "GUEST_CP_LOCAL_FAIL " + authority, t);
+        } catch (Exception e) {
+            Log.w(TAG, "GUEST_CP_ACQUIRE_FAIL", e);
             return null;
         }
     }

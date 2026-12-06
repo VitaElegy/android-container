@@ -112,6 +112,34 @@ public class GuestLifecycleTest {
         }
     }
 
+    @Test public void selfExitCannotAuthorizeAColdStubOrAnOldGeneration() throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        android.app.ActivityManager am = app.getSystemService(android.app.ActivityManager.class);
+        org.robolectric.Shadows.shadowOf(am).addApplicationExitInfo(
+                org.robolectric.shadows.ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder()
+                        .setPid(301).setProcessName(app.getPackageName() + ":p0")
+                        .setReason(android.app.ApplicationExitInfo.REASON_EXIT_SELF)
+                        .setTimestamp(System.currentTimeMillis()).build());
+        String cls = com.elegy.container.stub.slot.P0Standard.class.getName();
+        Intent stale = new Intent().setClassName(rt.hostPkg, cls)
+                .putExtra("_c_target_slot", 0).putExtra("_c_target_gen", 1)
+                .putExtra("_c_target_proc", rt.pkg).putExtra("_c_gen", 1);
+        GuestRuntime.set(null);
+        var cold = org.robolectric.Robolectric.buildActivity(
+                com.elegy.container.stub.slot.P0Standard.class, stale).create();
+        assertTrue(cold.get().isFinishing());
+        assertNull(org.robolectric.Shadows.shadowOf(cold.get()).getNextStartedActivity());
+        assertNull(GuestRuntime.get());
+        // Once a trusted reload has supplied a runtime, only its new generation can match.
+        rt.ai.processName = rt.pkg;
+        GuestRuntime replacement = new GuestRuntime(rt.hostPkg, null, 0, 2, rt.ai, null, null,
+                rt.cl, null, app, null);
+        var verify = ActivityHooks.class.getDeclaredMethod("verifyTarget", GuestRuntime.class, Intent.class);
+        verify.setAccessible(true);
+        assertEquals(false, verify.invoke(null, replacement, stale));
+        assertEquals(true, verify.invoke(null, replacement, new Intent(stale).putExtra("_c_target_gen", 2)));
+    }
+
     private enum Marker { VALUE }
 
     @Test public void asynchronousLocalReceiversReceiveIndependentResults() throws Exception {

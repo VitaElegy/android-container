@@ -686,8 +686,7 @@ public final class LocationProfileStore {
             }
             Bundle in = new Bundle();
             in.putString("pkg", mRt.pkg);
-            Bundle out = mRt.appContext.getContentResolver().call(
-                    RegistryProvider.URI, RegistryProvider.M_GET_LOCATION_PROFILE, null, in);
+            Bundle out = RegistryProvider.callFromSlot(mRt.appContext, RegistryProvider.M_GET_LOCATION_PROFILE, null, in);
             if (out == null || !out.getBoolean("ok")) {
                 // 查询失败（:hs 忙/异常）时保留已下发的 seed，绝不以失败当“已清除”。
                 Log.w(TAG, "LOC_PROFILE_REFRESH_UNAVAILABLE pkg=" + mRt.pkg);

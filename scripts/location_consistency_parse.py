@@ -1745,7 +1745,7 @@ def _parse_guest_raw(ev, name, t, tail, rd, errs):
             time=as_int(t, "locTimeMs", errs, where, lo=1),
             acc=as_float(t, "acc", errs, where, lo=0.0),
             seq=as_int(t, "seq", errs, where, lo=1),
-            slot=as_int(t, "slot", errs, where, lo=0, hi=3),
+            slot=as_int(t, "slot", errs, where, lo=0, hi=7),
             gen=as_int(t, "gen", errs, where, lo=1),
             source=t.get("source"),
         )
@@ -2059,7 +2059,7 @@ def parse_scene(scene, run_id, diag_events, log_events, crash_events,
         if role in host_roles:
             errs.append("host_role_dup:%s" % role)
         pid = as_int(t, "pid", errs, "host_role", lo=1)
-        slot = as_int(t, "slot", errs, "host_role", lo=0, hi=3)
+        slot = as_int(t, "slot", errs, "host_role", lo=0, hi=7)
         gen = as_int(t, "generation", errs, "host_role", lo=1)
         if t.get("pkg") != ROLE_PKG[role]:
             errs.append("host_role_pkg:%s" % role)
@@ -2086,7 +2086,7 @@ def parse_scene(scene, run_id, diag_events, log_events, crash_events,
         before = len(errs)
         hs = dict(
             pid=as_int(t, "pid", errs, "host_snapshot", lo=1),
-            slot=as_int(t, "slot", errs, "host_snapshot", lo=0, hi=3),
+            slot=as_int(t, "slot", errs, "host_snapshot", lo=0, hi=7),
             gen=as_int(t, "generation", errs, "host_snapshot", lo=1),
             elapsed=as_int(t, "elapsedNanos", errs, "host_snapshot", lo=1),
             lat=as_float(t, "lat", errs, "host_snapshot", lo=-90.0, hi=90.0),

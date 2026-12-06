@@ -245,7 +245,7 @@ public final class DiagStore {
                         || (slot >= 0 && slot != r.slot)
                         || (generation >= 0 && generation != r.generation)) continue;
                 if ((includeDecode && r.isAsyncLaunchFailure()) || r.stage == DiagStage.SLOT_DEATH ||
-                        (r.stage == DiagStage.RUNTIME_CRASH && r.processName.matches(".*:p[0-3]"))) {
+                        (r.stage == DiagStage.RUNTIME_CRASH && r.processName.matches(".*:p[0-7]"))) {
                     candidates.add(r);
                 }
             }

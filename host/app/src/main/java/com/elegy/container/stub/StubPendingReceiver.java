@@ -41,4 +41,8 @@ public abstract class StubPendingReceiver extends BroadcastReceiver {
     public static final class P1 extends StubPendingReceiver {}
     public static final class P2 extends StubPendingReceiver {}
     public static final class P3 extends StubPendingReceiver {}
+    public static final class P4 extends StubPendingReceiver {}
+    public static final class P5 extends StubPendingReceiver {}
+    public static final class P6 extends StubPendingReceiver {}
+    public static final class P7 extends StubPendingReceiver {}
 }

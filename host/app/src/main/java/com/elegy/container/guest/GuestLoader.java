@@ -1060,7 +1060,11 @@ public final class GuestLoader {
         }
         List<ProviderInfo> ordered = new ArrayList<>();
         for (ProviderInfo p : providers) {
-            ordered.add(p);
+            // ActivityThread caches all aliases together. A guest must never shadow a control provider.
+            if (p.authority != null && java.util.Arrays.stream(p.authority.split(";"))
+                    .noneMatch(a -> GuestRuntime.isHostAuthority(rt.hostPkg, a))) {
+                ordered.add(p);
+            }
         }
         // Android 语义：同进程内 initOrder 大的先初始化
         ordered.sort(Comparator.comparingInt(p -> -p.initOrder));
@@ -1093,6 +1097,7 @@ public final class GuestLoader {
             ProviderInfo norm = new ProviderInfo(info);
             norm.applicationInfo = ai;
             Class<?> c = Class.forName(norm.name, false, cl);
+            if (GuestRuntime.isHostProviderClass(c)) continue;
             ContentProvider provider = (ContentProvider) c.newInstance();
             provider.attachInfo(ctx, norm);
             if (rt != null && norm.authority != null) {

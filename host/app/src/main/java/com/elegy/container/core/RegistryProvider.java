@@ -40,12 +40,40 @@ public class RegistryProvider extends ContentProvider {
     public static final String AUTHORITY = "com.elegy.container.registry";
     public static final Uri URI = Uri.parse("content://" + AUTHORITY);
 
+    // Only the container's registry lookup may pass the guest AMS hook. Drop the marker
+    // before the RPC, including any nested calls made while handling that transaction.
+    private static final ThreadLocal<Boolean> registryLookup = new ThreadLocal<>();
+
+    public static boolean isSlotRegistryLookup() {
+        return Boolean.TRUE.equals(registryLookup.get());
+    }
+
+    public static Bundle callFromSlot(android.content.Context context, String method, String arg, Bundle extras)
+            throws android.os.RemoteException {
+        android.content.ContentResolver resolver = context.getContentResolver();
+        if (resolver.getClass().getClassLoader() != android.content.ContentResolver.class.getClassLoader()) {
+            throw new SecurityException("ERR_DENIED:registry");
+        }
+        android.content.ContentProviderClient client;
+        registryLookup.set(true);
+        try {
+            client = resolver.acquireContentProviderClient(URI);
+        } finally {
+            registryLookup.remove();
+        }
+        if (client == null) return null;
+        try (client) {
+            return client.call(method, arg, extras);
+        }
+    }
+
     public static final String M_PING = "ping";
     public static final String M_PACKAGE_META = "queryPackageMeta";
     public static final String M_LIST_PACKAGES = "listPackages";
     public static final String M_LOAD_GUEST_IN_SLOT = "loadGuestInSlot";
     public static final String M_LAUNCH_GUEST_IN_SLOT = "launchGuestInSlot";
     public static final String M_ENSURE_GUEST_PROCESS = "ensureGuestProcess";
+    public static final String M_ACQUIRE_GUEST_PROVIDER = "acquireGuestProvider";
     public static final String M_SET_LOCATION_PROFILE = "setLocationProfile";
     public static final String M_GET_LOCATION_PROFILE = "getLocationProfile";
     public static final String M_CLEAR_LOCATION_PROFILE = "clearLocationProfile";
@@ -78,7 +106,7 @@ public class RegistryProvider extends ContentProvider {
     public static final String EXTRA_SLOT_CONTROL = "slot_control";
 
     /** 槽位数量与 manifest 中 :p0..:pN 保持一致（tools/gen_stubs.py SLOTS）。 */
-    public static final int SLOT_COUNT = 4;
+    public static final int SLOT_COUNT = 8;
 
     private static final java.util.HashMap<String, String> sApk = new java.util.HashMap<>();
     private static final java.util.HashMap<String, String[]> sSplits = new java.util.HashMap<>();
@@ -182,6 +210,7 @@ public class RegistryProvider extends ContentProvider {
         final int slot;
         final int generation;
         int state;
+        boolean loadRedeemed;
         /** 槽位控制 Binder；所有活体校验都必须同时检查它与 isBinderAlive()。 */
         android.os.IBinder controlBinder;
         android.os.IBinder liveness;
@@ -213,7 +242,18 @@ public class RegistryProvider extends ContentProvider {
         final String pkg;
         final String contentDigest;
 
+        final int pid;
+        final android.os.IBinder control;
+        final boolean duringLoad;
+
         CallerReservation(SlotRecord rec) {
+            this(rec, false);
+        }
+
+        CallerReservation(SlotRecord rec, boolean allowInitializing) {
+            this.pid = rec.pid;
+            this.control = rec.controlBinder;
+            this.duringLoad = allowInitializing && rec.state == LOADING && rec.loadRedeemed;
             this.rec = rec;
             this.slot = rec.slot;
             this.generation = rec.generation;
@@ -395,9 +435,22 @@ public class RegistryProvider extends ContentProvider {
                     out.putBoolean("dispatchOk", true);
                     break;
                 case M_ENSURE_GUEST_PROCESS:
-                    out.putAll(ensureGuestProcess(extras));
-                    out.putBoolean("dispatchOk", true);
+                case M_ACQUIRE_GUEST_PROVIDER: {
+                    java.util.List<Object> owned = new java.util.ArrayList<>();
+                    try {
+                        collectAllDescriptors(extras, owned);
+                        if (!owned.isEmpty()) throw new IllegalArgumentException("ERR_UNEXPECTED_FIELD:descriptor");
+                        if (M_ENSURE_GUEST_PROCESS.equals(method)) {
+                            out.putAll(ensureGuestProcess(extras));
+                            out.putBoolean("dispatchOk", true);
+                        } else {
+                            out.putAll(acquireGuestProvider(arg, extras));
+                        }
+                    } finally {
+                        closeAllOwned(owned);
+                    }
                     break;
+                }
                 case M_SET_LOCATION_PROFILE:
                     out.putAll(setLocationProfile(extras));
                     break;
@@ -605,6 +658,9 @@ public class RegistryProvider extends ContentProvider {
             }
             // 全部校验通过后才原子消费（一次性）。
             sDispatch.remove(id);
+            if (com.elegy.container.stub.BaseStubProvider.M_LOAD_GUEST.equals(operation)) {
+                rec.loadRedeemed = true;
+            }
             out.putBoolean("ok", true);
             out.putInt("slot", t.slot);
             out.putInt("generation", t.generation);
@@ -1449,9 +1505,9 @@ public class RegistryProvider extends ContentProvider {
                 || r.generation != caller.generation
                 || !r.pkg.equals(caller.pkg)
                 || r.expired
-                || r.state != READY
-                || r.controlBinder == null
-                || !r.controlBinder.isBinderAlive()) {
+                || (r.state != READY && !(caller.duringLoad && r.state == LOADING && r.loadRedeemed))
+                || r.pid != caller.pid || r.controlBinder != caller.control
+                || !authenticatedSlotLocked(r)) {
             throw new SecurityException("ERR_DENIED:reservation");
         }
         ContentVersion current = sPublished.get(caller.pkg);
@@ -1916,16 +1972,21 @@ public class RegistryProvider extends ContentProvider {
         if (pkg == null || process == null) {
             throw new IllegalArgumentException("ERR_REQUIRED:pkg");
         }
-        CallerReservation caller = requireEnsureAllowed(pkg, process, null);
+        CallerReservation caller = requireProcessCaller(pkg, process, extras, true);
         String logical = normProcess(pkg, process);
         final ContentVersion version;
+        final String key;
         synchronized (sStateLock) {
             requireCallerReservationLocked(caller);
             version = sPublished.get(pkg);
             if (version == null) throw new IllegalStateException("ERR_STALE:apk");
+            key = slotId(pkg, logical) + "#" + version.digest;
+            // An initializer cannot wait for its own load, or for a peer waiting on it.
+            SlotRecord target = sRecords.get(key);
+            if (caller != null && caller.rec.state == LOADING && target != null && target.state != READY) {
+                throw new IllegalStateException("ERR_BUSY:process");
+            }
         }
-
-        String key = slotId(pkg, logical) + "#" + version.digest;
         FutureTask<Bundle> mine = new FutureTask<>(() -> {
             Bundle in = new Bundle();
             in.putString("pkg", pkg);
@@ -1936,6 +1997,9 @@ public class RegistryProvider extends ContentProvider {
         });
         FutureTask<Bundle> flight = sEnsures.putIfAbsent(key, mine);
         if (flight == null) flight = mine;
+        else if (caller != null && caller.duringLoad && !flight.isDone()) {
+            throw new IllegalStateException("ERR_BUSY:process");
+        }
         try {
             if (flight == mine) mine.run(); // Keep the authenticated Binder caller on this thread.
             Bundle result = flight.get();
@@ -2181,20 +2245,12 @@ public class RegistryProvider extends ContentProvider {
     }
 
     /** 从 AMS 进程名 {@code pkg:p0} 解析槽位号；非槽位进程返回 -1。 */
-    private static int slotFromProcessName(String proc) {
-        if (proc == null) {
-            return -1;
+    private int slotFromProcessName(String proc) {
+        String prefix = getContext().getPackageName() + ":p";
+        for (int slot = 0; slot < SLOT_COUNT; slot++) {
+            if ((prefix + slot).equals(proc)) return slot;
         }
-        int idx = proc.lastIndexOf(":p");
-        if (idx < 0) {
-            return -1;
-        }
-        try {
-            int n = Integer.parseInt(proc.substring(idx + 2));
-            return n >= 0 && n < SLOT_COUNT ? n : -1;
-        } catch (Throwable t) {
-            return -1;
-        }
+        return -1;
     }
 
     /** 经 AMS RunningAppProcessInfo 精确取进程名；无结果/异常返回 null。 */
@@ -2491,29 +2547,89 @@ public class RegistryProvider extends ContentProvider {
      * M_ENSURE_GUEST_PROCESS：宿主主进程可直接调度；槽位进程只能确保**自己 pkg**
      * 的子进程，且绝不发布/改写包路径（ensure 路径本身只读已发布版本）。
      */
-    private CallerReservation requireEnsureAllowed(String pkg, String process, String apk) {
-        if (isTrustedHostMainCaller()) {
-            return null;
+    private CallerReservation requireProcessCaller(String pkg, String process, Bundle extras,
+                                                    boolean allowHost) {
+        int pid = Binder.getCallingPid();
+        if (pid <= 0 || pid == Process.myPid() || Binder.getCallingUid() != Process.myUid()) {
+            throw new SecurityException("ERR_DENIED:pid");
         }
-        SlotRecord rec;
         synchronized (sStateLock) {
-            rec = slotForCallerLocked();
-            if (rec == null) {
-                throw new SecurityException(
-                        "ensureGuestProcess denied: caller not bound to a live slot");
+            for (SlotRecord rec : sSlots.values()) {
+                if (rec.pid != pid) continue;
+                if (!rec.pkg.equals(pkg)) throw new SecurityException("ERR_DENIED:pkg");
+                if (process == null || !(process.equals(pkg)
+                        || (process.startsWith(pkg + ":") && process.length() > pkg.length() + 1))) {
+                    throw new SecurityException("ERR_DENIED:process");
+                }
+                // The original READY-only ensure protocol sent just pkg/process. Its kernel
+                // PID still has to own the exact live, authenticated, published reservation.
+                boolean legacyEnsure = allowHost && rec.state == READY
+                        && !extras.containsKey("callerSlot") && !extras.containsKey("callerGeneration");
+                if (!legacyEnsure && (extras.getInt("callerSlot", -1) != rec.slot
+                        || extras.getInt("callerGeneration", -1) != rec.generation)) {
+                    throw new SecurityException("ERR_DENIED:reservation");
+                }
+                CallerReservation caller = new CallerReservation(rec, true);
+                requireCallerReservationLocked(caller);
+                return caller;
             }
-            if (!rec.pkg.equals(pkg)) {
-                throw new SecurityException("ERR_DENIED:pkg");
+        }
+        if (allowHost && !extras.containsKey("callerSlot") && isTrustedHostMainCaller()) return null;
+        throw new SecurityException("ERR_DENIED:reservation");
+    }
+
+    private static boolean authenticatedSlotLocked(SlotRecord rec) {
+        synchronized (sSlotAuthLock) {
+            SlotAuth auth = sSlotAuth.get(rec.pid);
+            return auth != null && auth.slot == rec.slot && auth.generation == rec.generation
+                    && auth.controlBinder == rec.controlBinder && binderAlive(rec);
+        }
+    }
+
+    private Bundle acquireGuestProvider(String authority, Bundle extras) {
+        if (extras == null || authority == null || authority.isEmpty()
+                || com.elegy.container.guest.GuestRuntime.isHostAuthority(getContext().getPackageName(), authority)) {
+            throw new SecurityException("ERR_DENIED:authority");
+        }
+        String pkg = extras.getString("pkg");
+        String process = extras.getString("process");
+        CallerReservation caller = requireProcessCaller(pkg, process, extras, false);
+        SlotRecord target;
+        CallerReservation targetReservation;
+        Bundle request = new Bundle();
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            target = sSlots.get(extras.getInt("slot", -1));
+            if (target == null || target == caller.rec || target.state != READY || !pkg.equals(target.pkg)
+                    || !process.equals(target.process) || !caller.contentDigest.equals(target.digest)
+                    || target.generation != extras.getInt("generation", -1)
+                    || target.pid != extras.getInt("pid", -1)) {
+                throw new SecurityException("ERR_DENIED:target");
             }
-            if (process != null && !process.equals(pkg)
-                    && !process.startsWith(pkg + ":")) {
-                throw new SecurityException("ERR_DENIED:process");
+            targetReservation = new CallerReservation(target);
+            requireCallerReservationLocked(targetReservation);
+            request.putString(EXTRA_SLOT_TOKEN, slotTokenForPid(target.pid));
+            request.putString(EXTRA_DISPATCH_ID, issueDispatchLocked(M_ACQUIRE_GUEST_PROVIDER, target, caller));
+            request.putString("pkg", target.pkg);
+            request.putString("process", target.process);
+            request.putString("contentDigest", target.digest);
+            request.putInt("slot", target.slot);
+            request.putInt("generation", target.generation);
+        }
+        Bundle reply = getContext().getContentResolver().call(
+                Uri.parse("content://com.elegy.container.slot.p" + target.slot),
+                M_ACQUIRE_GUEST_PROVIDER, authority, request);
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            requireCallerReservationLocked(targetReservation);
+            if (reply == null || !reply.getBoolean("ok") || !binderAlive(reply.getBinder("provider"))) {
+                throw new IllegalStateException("ERR_UNAVAILABLE:provider");
             }
-            if (apk != null && !apk.isEmpty()) {
-                // ensure 路径绝不能由客体重发 apk 路径覆盖已发布版本。
-                throw new SecurityException("ERR_DENIED:apk");
-            }
-            return new CallerReservation(rec);
+            Bundle out = new Bundle();
+            out.putBoolean("ok", true);
+            out.putBinder("provider", reply.getBinder("provider"));
+            out.putParcelable("info", (ProviderInfo) reply.getParcelable("info"));
+            return out;
         }
     }
 
@@ -3335,6 +3451,7 @@ public class RegistryProvider extends ContentProvider {
             case M_LOAD_GUEST_IN_SLOT:
             case M_LAUNCH_GUEST_IN_SLOT:
             case M_ENSURE_GUEST_PROCESS:
+            case M_ACQUIRE_GUEST_PROVIDER:
             case M_SET_LOCATION_PROFILE:
             case M_GET_LOCATION_PROFILE:
             case M_CLEAR_LOCATION_PROFILE:
@@ -3431,12 +3548,13 @@ public class RegistryProvider extends ContentProvider {
                 "slot", "pkg", "apk", "dispatch", "reservation", "registryVersion");
         allow(m, "ERR_DENIED",
                 "pid", "uid", "process", "pkg", "apk", "slot", "slotPid",
-                "reservation", "bootstrap", "state", "security",
+                "reservation", "bootstrap", "state", "security", "target", "authority",
                 "host_main_pid", "host_main_process",
                 "host_token_missing", "host_token_invalid");
+        allow(m, "ERR_BUSY", "process");
         allow(m, "ERR_AUTH", "slot");
         allow(m, "ERR_RECEIPT", "slot", "load", "appliedVersion", "probe");
-        allow(m, "ERR_UNAVAILABLE", "control", "slot", "sha256", "engine", "cancellation");
+        allow(m, "ERR_UNAVAILABLE", "control", "slot", "sha256", "engine", "cancellation", "provider");
         allow(m, "ERR_TIMEOUT", "load");
         allow(m, "ERR_INTERRUPTED", "load");
         allow(m, "ERR_NO_FREE_SLOT", "slot");
@@ -3448,7 +3566,7 @@ public class RegistryProvider extends ContentProvider {
         allow(m, "ERR_INTERNAL", "call", "load", "slot", "profile_push");
         allow(m, "ERR_BUDGET", "location");
         allow(m, "ERR_MISSING", "slot");
-        allow(m, "ERR_UNEXPECTED_FIELD", "apk_pfd");
+        allow(m, "ERR_UNEXPECTED_FIELD", "apk_pfd", "descriptor");
         allow(m, "ERR_CAPACITY", "diag");
         return java.util.Collections.unmodifiableMap(m);
     }

@@ -1,0 +1,296 @@
+package com.elegy.container.proxy;
+
+import static org.junit.Assert.*;
+
+import android.app.ActivityManager;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.ProviderInfo;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.IInterface;
+import android.os.Process;
+
+import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.RegistryProvider;
+import com.elegy.container.guest.GuestRuntime;
+import com.elegy.container.manifest.BinaryManifest;
+import com.elegy.container.stub.BaseStubProvider;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBinder;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicReference;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest = Config.NONE, sdk = 34)
+public class SlotCollaborationTest {
+    private static final String PKG = "guest.example";
+    private static final String AUTH = "guest.prefs";
+    private static final int SOURCE = 201, TARGET = 202;
+    private Context context;
+    private TestRegistry registry;
+    private GuestRuntime source, target;
+    private Object sourceRecord;
+    private Bundle request;
+    private final CompatibilityTest.Endpoint am = new CompatibilityTest.Endpoint();
+
+    // The resolver transports are in-process in this fixture. Supply the kernel PID
+    // at each Binder boundary while running the real authorization and dispatch methods.
+    public static class TestRegistry extends RegistryProvider {
+        @Override public Bundle call(String method, String arg, Bundle extras) {
+            int previous = Binder.getCallingPid();
+            if (M_REDEEM_DISPATCH.equals(method)) ShadowBinder.setCallingPid(TARGET);
+            try { return super.call(method, arg, extras); }
+            finally { ShadowBinder.setCallingPid(previous); }
+        }
+    }
+
+    public static class P0Provider extends BaseStubProvider {
+        @Override public boolean onCreate() { return true; }
+        @Override public Bundle call(String method, String arg, Bundle extras) {
+            int previous = Binder.getCallingPid();
+            ShadowBinder.setCallingPid(Process.myPid());
+            try { return super.call(method, arg, extras); }
+            finally { ShadowBinder.setCallingPid(previous); }
+        }
+    }
+
+    public static class Prefs extends ContentProvider {
+        @Override public boolean onCreate() { return true; }
+        @Override public Bundle call(String method, String arg, Bundle extras) {
+            Bundle result = new Bundle();
+            if ("read".equals(method)) result.putString("value", "stored in main");
+            return result;
+        }
+        @Override public String getType(Uri uri) { return "text/plain"; }
+        @Override public Cursor query(Uri uri, String[] p, String s, String[] a, String o) { return null; }
+        @Override public Uri insert(Uri uri, ContentValues v) { return null; }
+        @Override public int update(Uri uri, ContentValues v, String s, String[] a) { return 0; }
+        @Override public int delete(Uri uri, String s, String[] a) { return 0; }
+    }
+
+    private static Object construct(String type, Object... args) throws Exception {
+        Constructor<?> ctor = Class.forName(RegistryProvider.class.getName() + "$" + type)
+                .getDeclaredConstructors()[0];
+        ctor.setAccessible(true);
+        return ctor.newInstance(args);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<Object, Object> table(String name) throws Exception {
+        return (Map<Object, Object>) HiddenApi.getStaticField(RegistryProvider.class.getName(), name);
+    }
+
+    private GuestRuntime runtime(String process, int slot) {
+        ApplicationInfo ai = new ApplicationInfo();
+        ai.packageName = PKG;
+        ai.processName = process;
+        ai.dataDir = context.getCacheDir().toString();
+        ai.enabled = true;
+        ProviderInfo info = new ProviderInfo();
+        info.packageName = PKG;
+        info.applicationInfo = ai;
+        info.processName = PKG;
+        info.name = Prefs.class.getName();
+        info.enabled = true;
+        info.authority = AUTH + ";guest.alias";
+        PackageInfo pi = new PackageInfo();
+        pi.providers = new ProviderInfo[]{info};
+        BinaryManifest.Manifest manifest = new BinaryManifest.Manifest();
+        manifest.packageName = PKG;
+        BinaryManifest.Component c = new BinaryManifest.Component();
+        c.type = "provider";
+        c.name = info.name;
+        c.authorities = info.authority;
+        manifest.components.add(c);
+        return new GuestRuntime(context.getPackageName(), null, slot, 1, ai, pi, null,
+                getClass().getClassLoader(), null, context, manifest);
+    }
+
+    private static class Control extends Binder {
+        boolean alive = true;
+        @Override public boolean isBinderAlive() { return alive; }
+    }
+
+    private Object register(int pid, GuestRuntime rt) throws Exception {
+        String id = PKG + "@" + rt.ai.processName;
+        String key = id + "#digest";
+        Object record = construct("SlotRecord", key, id, PKG, rt.ai.processName, "digest", rt.slot, rt.generation);
+        table("sRecords").put(key, record);
+        table("sSlots").put(rt.slot, record);
+        ShadowBinder.setCallingPid(pid);
+        Bundle bootstrap = new Bundle();
+        bootstrap.putBinder(RegistryProvider.EXTRA_SLOT_CONTROL, new Control());
+        Bundle auth = registry.call(RegistryProvider.M_BOOTSTRAP_SLOT_AUTH, null, bootstrap);
+        assertTrue(auth.toString(), auth.getBoolean("ok"));
+        HiddenApi.setField(record, "state", 2); // READY, as after load and profile reconciliation
+        HiddenApi.setField(record, "liveness", new Binder());
+        if (pid == TARGET) {
+            String stub = BaseStubProvider.class.getName();
+            @SuppressWarnings("unchecked")
+            AtomicReference<byte[]> hash = (AtomicReference<byte[]>) HiddenApi.getStaticField(stub, "sSlotTokenHash");
+            hash.set(java.util.HexFormat.of().parseHex(auth.getString(RegistryProvider.EXTRA_SLOT_HASH)));
+            HiddenApi.setStaticField(stub, "sRegistryPid", Process.myPid());
+            HiddenApi.setStaticField(stub, "sBootstrapped", true);
+        }
+        return record;
+    }
+
+    @Before public void setup() throws Exception {
+        context = RuntimeEnvironment.getApplication();
+        registry = Robolectric.buildContentProvider(TestRegistry.class).create(RegistryProvider.AUTHORITY).get();
+        Robolectric.buildContentProvider(P0Provider.class).create("com.elegy.container.slot.p0");
+        source = runtime(PKG + ":support", 2);
+        target = runtime(PKG, 0);
+        ActivityManager.RunningAppProcessInfo a = new ActivityManager.RunningAppProcessInfo(
+                context.getPackageName() + ":p2", SOURCE, null);
+        ActivityManager.RunningAppProcessInfo b = new ActivityManager.RunningAppProcessInfo(
+                context.getPackageName() + ":p0", TARGET, null);
+        a.uid = b.uid = Process.myUid();
+        Shadows.shadowOf(context.getSystemService(ActivityManager.class)).setProcesses(List.of(a, b));
+        ShadowBinder.setCallingUid(Process.myUid());
+        sourceRecord = register(SOURCE, source);
+        register(TARGET, target);
+        table("sPublished").put(PKG, construct("ContentVersion", "/unused", null, "digest"));
+        // A completed load shared by concurrent ensure callers. No APK or native loader in this test.
+        Bundle ready = new Bundle();
+        ready.putBoolean("ok", true);
+        ready.putString("contentDigest", "digest");
+        ready.putString("process", PKG);
+        ready.putInt("slot", 0);
+        ready.putInt("pid", TARGET);
+        ready.putInt("generation", 1);
+        FutureTask<Bundle> flight = new FutureTask<>(() -> ready);
+        flight.run();
+        table("sEnsures").put(PKG + "@" + PKG + "#digest", flight);
+        target.contentDigest = "digest";
+        HiddenApi.setStaticField(GuestRuntime.class.getName(), "sInstance", target);
+        ShadowBinder.setCallingPid(SOURCE);
+        request = new Bundle(ready);
+        request.putString("pkg", PKG);
+        request.putInt("callerSlot", source.slot);
+        request.putInt("callerGeneration", source.generation);
+    }
+
+    @org.junit.After public void reset() throws Exception {
+        for (String name : List.of("sRecords", "sSlots", "sSlotAuth", "sPublished", "sEnsures", "sDispatch")) {
+            table(name).clear();
+        }
+        HiddenApi.setStaticField(GuestRuntime.class.getName(), "sInstance", null);
+        HiddenApi.setStaticField(BaseStubProvider.class.getName(), "sBootstrapped", false);
+        ShadowBinder.reset();
+    }
+
+    private void checkEnsure(boolean allowed) {
+        Bundle out = registry.call(RegistryProvider.M_ENSURE_GUEST_PROCESS, null, request);
+        assertEquals(out.toString(), allowed, out.getBoolean("ok"));
+        if (allowed) assertEquals(TARGET, out.getInt("pid"));
+        else assertTrue(out.toString(), out.getString("error").startsWith("ERR_DENIED:"));
+    }
+
+    @Test public void authenticatedSlotCanEnsurePeerDuringInitializationAndAfterReady() throws Exception {
+        checkEnsure(true);
+        request.remove("callerSlot");
+        request.remove("callerGeneration");
+        checkEnsure(true);
+        request.putInt("callerSlot", source.slot);
+        request.putInt("callerGeneration", source.generation);
+        HiddenApi.setField(sourceRecord, "state", 1); // LOADING
+        checkEnsure(false);
+        HiddenApi.setField(sourceRecord, "loadRedeemed", true);
+        checkEnsure(true);
+        HiddenApi.setField(sourceRecord, "expired", true);
+        checkEnsure(false);
+    }
+
+    @Test public void packageGenerationKernelIdentityAndRevokedCredentialAreEnforced() throws Exception {
+        request.putString("pkg", "foreign.guest");
+        checkEnsure(false);
+        request.putString("pkg", PKG);
+        request.putString("process", "foreign.guest:push");
+        checkEnsure(false);
+        request.putString("process", PKG);
+        request.putInt("callerGeneration", 2);
+        checkEnsure(false);
+        request.putInt("callerGeneration", 1);
+        ShadowBinder.setCallingPid(TARGET + 1);
+        checkEnsure(false);
+        ShadowBinder.setCallingPid(SOURCE);
+        ShadowBinder.setCallingUid(Process.myUid() + 1);
+        checkEnsure(false);
+        ShadowBinder.setCallingUid(Process.myUid());
+        Control original = (Control) HiddenApi.getField(sourceRecord, "controlBinder");
+        original.alive = false;
+        checkEnsure(false);
+        original.alive = true;
+        HiddenApi.setField(sourceRecord, "controlBinder", new Binder());
+        checkEnsure(false);
+        HiddenApi.setField(sourceRecord, "controlBinder", original);
+        table("sSlotAuth").remove(SOURCE);
+        checkEnsure(false);
+    }
+
+    private Object lookup(String authority) throws Throwable {
+        Method op = am.getClass().getMethod("getContentProvider", Object.class, String.class,
+                String.class, int.class, boolean.class);
+        return new ActivityManagerProxy(source, am).invoke(null, op, new Object[]{null, PKG, authority, 0, true});
+    }
+
+    @Test public void remoteAliasReturnsOnlyInstalledGuestTransportAndNormalizedInfo() throws Throwable {
+        Prefs prefs = new Prefs();
+        prefs.attachInfo(context, target.pi.providers[0]);
+        target.putProvider("guest.alias", prefs);
+        Object holder = lookup("guest.alias");
+        assertNotNull(holder);
+        assertTrue((Boolean) HiddenApi.getField(holder, "noReleaseNeeded"));
+        IInterface returned = (IInterface) HiddenApi.getField(holder, "provider");
+        IInterface installed = (IInterface) HiddenApi.call(prefs, null, "getIContentProvider", new Class<?>[0]);
+        assertEquals(installed.asBinder(), returned.asBinder());
+        Method call = Class.forName("android.content.IContentProvider").getMethod("call",
+                android.content.AttributionSource.class, String.class, String.class, String.class, Bundle.class);
+        Bundle value = (Bundle) call.invoke(returned, context.getAttributionSource(), "guest.alias", "read", null, null);
+        assertEquals("stored in main", value.getString("value"));
+        ProviderInfo info = (ProviderInfo) HiddenApi.getField(holder, "info");
+        assertEquals(PKG, info.processName);
+        assertEquals("guest.alias", info.authority);
+        assertNull(am.call);
+        target.manifest.components.clear();
+        assertNull(lookup("guest.alias"));
+        assertNull(am.call);
+    }
+
+    @Test public void hostProvidersAndStaleTargetCannotBeAcquired() throws Throwable {
+        for (String authority : List.of(RegistryProvider.AUTHORITY, context.getPackageName() + ".diag",
+                context.getPackageName() + ".update.fileprovider", context.getPackageName() + ".slot.p7")) {
+            assertNull(lookup(authority));
+            assertFalse(registry.call(RegistryProvider.M_ACQUIRE_GUEST_PROVIDER, authority, request).getBoolean("ok"));
+        }
+        for (ContentProvider host : List.of(registry, new P0Provider(), new com.elegy.container.debug.DiagGateProvider(),
+                new com.elegy.container.update.UpdateFileProvider())) {
+            target.putProvider(AUTH, host);
+            assertNull(target.providerFor(AUTH));
+            assertNull(lookup(AUTH));
+        }
+        request.putInt("generation", 2);
+        assertFalse(registry.call(RegistryProvider.M_ACQUIRE_GUEST_PROVIDER, AUTH, request).getBoolean("ok"));
+        assertNull(am.call);
+    }
+}

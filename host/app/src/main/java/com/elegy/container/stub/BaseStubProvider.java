@@ -129,8 +129,7 @@ public class BaseStubProvider extends ContentProvider {
             // linkToDeath 成功后才签发凭据，凭据因此与一个可观测生死的活体进程绑定。
             Bundle req = new Bundle();
             req.putBinder(RegistryProvider.EXTRA_SLOT_CONTROL, sControl);
-            Bundle out = getContext().getContentResolver().call(
-                    Uri.parse("content://com.elegy.container.registry"),
+            Bundle out = RegistryProvider.callFromSlot(getContext(),
                     RegistryProvider.M_BOOTSTRAP_SLOT_AUTH, null, req);
             String hashHex = out != null
                     ? out.getString(RegistryProvider.EXTRA_SLOT_HASH) : null;
@@ -264,6 +263,9 @@ public class BaseStubProvider extends ContentProvider {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
+        if (RegistryProvider.M_ACQUIRE_GUEST_PROVIDER.equals(method)) {
+            return acquireGuestProvider(arg, extras);
+        }
         Log.i("Container", "STUB_PROVIDER_CALL class=" + getClass().getName()
                 + " method=" + method + " arg=" + arg);
         if (M_REBOOTSTRAP_AUTH.equals(method)) {
@@ -312,6 +314,43 @@ public class BaseStubProvider extends ContentProvider {
         out.putBoolean("ok", M_HANDSHAKE.equals(method));
         out.putInt("slot", mySlot());
         return out;
+    }
+
+    private Bundle acquireGuestProvider(String authority, Bundle extras) {
+        java.util.List<Object> owned = new java.util.ArrayList<>();
+        try {
+            collectAllDescriptors(extras, owned);
+            requireSlotAuth(extras);
+            if (!owned.isEmpty()) return reject("ERR_DENIED:descriptor");
+            redeemDispatch(extras, RegistryProvider.M_ACQUIRE_GUEST_PROVIDER);
+            com.elegy.container.guest.GuestRuntime rt = com.elegy.container.guest.GuestRuntime.get();
+            if (rt == null || rt.slot != mySlot() || rt.slot != extras.getInt("slot", -1)
+                    || rt.generation != extras.getInt("generation", -1)
+                    || !rt.pkg.equals(extras.getString("pkg"))
+                    || !rt.ai.processName.equals(extras.getString("process"))
+                    || rt.contentDigest == null || !rt.contentDigest.equals(extras.getString("contentDigest"))) {
+                return reject("ERR_DENIED:reservation");
+            }
+            android.content.pm.ProviderInfo info = rt.declaredProvider(authority);
+            if (info == null || !rt.ai.processName.equals(info.processName)) return reject("ERR_DENIED:authority");
+            ContentProvider provider = rt.providerFor(authority);
+            if (provider == null || !provider.getClass().getName().equals(info.name)) {
+                return reject("ERR_UNAVAILABLE:provider");
+            }
+            android.os.IInterface transport = (android.os.IInterface) com.elegy.container.core.HiddenApi.call(
+                    provider, null, "getIContentProvider", new Class<?>[0]);
+            Bundle out = new Bundle();
+            out.putBinder("provider", transport.asBinder());
+            out.putParcelable("info", info);
+            out.putBoolean("ok", true);
+            return out;
+        } catch (SecurityException e) {
+            return reject("ERR_DENIED:provider");
+        } catch (Exception e) {
+            return reject("ERR_UNAVAILABLE:provider");
+        } finally {
+            closeAllDescriptors(owned);
+        }
     }
 
     /**
@@ -1218,8 +1257,7 @@ public class BaseStubProvider extends ContentProvider {
         // 与 Binder.getCallingUid() 判定。
         Bundle out;
         try {
-            out = getContext().getContentResolver().call(
-                    Uri.parse("content://com.elegy.container.registry"),
+            out = RegistryProvider.callFromSlot(getContext(),
                     RegistryProvider.M_REDEEM_DISPATCH, null, req);
         } catch (Throwable t) {
             throw new SecurityException("dispatch denied: redeem unavailable", t);

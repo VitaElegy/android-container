@@ -16,6 +16,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.ProviderInfo;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
@@ -24,6 +25,8 @@ import android.os.Parcelable;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.RegistryProvider;
+import com.elegy.container.manifest.BinaryManifest;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -280,12 +283,9 @@ public final class GuestRuntime {
 
     private Bundle requestProcessInfo(String process) {
         try {
-            android.os.Bundle in = new android.os.Bundle();
-            in.putString("pkg", pkg);
-            in.putString("process", process);
-            android.os.Bundle out = appContext.getContentResolver().call(
-                    android.net.Uri.parse("content://com.elegy.container.registry"),
-                    "ensureGuestProcess", null, in);
+            Bundle in = processRequest(process);
+            Bundle out = RegistryProvider.callFromSlot(appContext,
+                    RegistryProvider.M_ENSURE_GUEST_PROCESS, null, in);
             if (out != null && out.getBoolean("ok")) {
                 Log.i(TAG, "REMOTE_ENSURE pkg=" + pkg + " process=" + process
                         + " slot=" + out.getInt("slot") + " gen="
@@ -411,7 +411,8 @@ public final class GuestRuntime {
     }
 
     public void putProvider(String authority, android.content.ContentProvider provider) {
-        if (authority != null) {
+        if (authority != null && provider != null && !isHostAuthority(hostPkg, authority)
+                && !isHostProviderClass(provider.getClass())) {
             synchronized (mProviders) {
                 mProviders.put(authority, provider);
             }
@@ -424,8 +425,83 @@ public final class GuestRuntime {
         }
     }
 
+    private Bundle processRequest(String process) {
+        Bundle in = new Bundle();
+        in.putString("pkg", pkg);
+        in.putString("process", process);
+        in.putInt("callerSlot", slot);
+        in.putInt("callerGeneration", generation);
+        return in;
+    }
+
+    static boolean isHostProviderClass(Class<?> type) {
+        return RegistryProvider.class.isAssignableFrom(type)
+                || com.elegy.container.stub.BaseStubProvider.class.isAssignableFrom(type)
+                || com.elegy.container.debug.DiagGateProvider.class.isAssignableFrom(type)
+                || com.elegy.container.update.UpdateFileProvider.class.isAssignableFrom(type);
+    }
+
+    public static boolean isHostAuthority(String host, String authority) {
+        if (authority == null) return false;
+        if (RegistryProvider.AUTHORITY.equals(authority) || (host + ".diag").equals(authority)
+                || (host + ".update.fileprovider").equals(authority)) return true;
+        String prefix = host + ".slot.p";
+        if (!authority.startsWith(prefix)) return false;
+        for (int slot = 0; slot < RegistryProvider.SLOT_COUNT; slot++) {
+            if ((prefix + slot).equals(authority)) return true;
+        }
+        return false;
+    }
+
+    public BinaryManifest.Component manifestProvider(String authority) {
+        if (authority == null || manifest == null || !pkg.equals(manifest.packageName)) return null;
+        for (BinaryManifest.Component c : manifest.components) {
+            if ("provider".equals(c.type) && c.authorities != null
+                    && java.util.Arrays.asList(c.authorities.split(";")).contains(authority)) return c;
+        }
+        return null;
+    }
+
+    /** Cross-process resolution requires agreement between the pinned AXML and package metadata. */
+    public ProviderInfo declaredProvider(String authority) {
+        if (authority == null || manifest == null || !pkg.equals(manifest.packageName)
+                || isHostAuthority(hostPkg, authority)) return null;
+        ProviderInfo info = providerInfoFor(authority);
+        if (info == null || !pkg.equals(info.packageName) || !components.enabled(info.name)) return null;
+        BinaryManifest.Component provider = manifestProvider(authority);
+        if (provider == null || !info.name.equals(provider.name)) return null;
+        String process = provider.process;
+        if (process == null || process.isEmpty()) process = manifest.process;
+        if (process == null || process.isEmpty()) process = pkg;
+        if (process.startsWith(":")) process = pkg + process;
+        String parsed = info.processName;
+        if (parsed == null || parsed.isEmpty()) parsed = pkg;
+        if (parsed.startsWith(":")) parsed = pkg + parsed;
+        if (!process.equals(parsed)) return null;
+        ProviderInfo normalized = new ProviderInfo(info);
+        normalized.applicationInfo = new ApplicationInfo(ai);
+        normalized.applicationInfo.processName = process;
+        normalized.processName = process;
+        // ActivityThread indexes every alias on the holder. Authorize one alias per acquisition.
+        normalized.authority = authority;
+        return normalized;
+    }
+
+    public Bundle acquireRemoteProvider(ProviderInfo info) throws RemoteException {
+        Bundle ready = ensureProcessInfo(info.processName);
+        if (ready == null || !ready.getBoolean("ok") || !info.processName.equals(ready.getString("process"))) {
+            return null;
+        }
+        Bundle request = processRequest(info.processName);
+        request.putInt("slot", ready.getInt("slot", -1));
+        request.putInt("pid", ready.getInt("pid", -1));
+        request.putInt("generation", ready.getInt("generation", -1));
+        return RegistryProvider.callFromSlot(appContext,
+                RegistryProvider.M_ACQUIRE_GUEST_PROVIDER, info.authority, request);
+    }
+
     public android.content.pm.ProviderInfo providerInfoFor(String authority) {
-        if (pi.providers == null || authority == null) {
+        if (pi == null || pi.providers == null || authority == null) {
             return null;
         }
         for (android.content.pm.ProviderInfo p : pi.providers) {
