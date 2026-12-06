@@ -2811,7 +2811,7 @@ public final class LocationBinderProxy {
             synchronized (mLock) {
                 regs = new ArrayList<>(mRegs.values());
             }
-            long now = mStore.nowNanos();
+            VirtualLocationEngine.Fix fix = engine.fixAt(mStore.nowNanos());
             int delivered = 0;
             for (Reg reg : regs) {
                 // P5-PROXY-5：派发、预算过期、自动注销与迁移共用 reg.fence；
@@ -2830,7 +2830,7 @@ public final class LocationBinderProxy {
                         continue;
                     }
                     try {
-                        if (deliver(engine, reg, now, snap.generation)) {
+                        if (deliver(engine, reg, fix, snap.generation)) {
                             delivered++;
                         }
                     } catch (CallbackDead dead) {
@@ -2851,19 +2851,19 @@ public final class LocationBinderProxy {
             }
         }
 
-        private boolean deliver(VirtualLocationEngine engine, Reg reg, long now,
+        private boolean deliver(VirtualLocationEngine engine, Reg reg, VirtualLocationEngine.Fix fix,
                                 long expectedGen) {
             switch (reg.kind) {
                 case "location":
-                    return pushLocation(engine, reg, now, expectedGen);
+                    return pushLocation(engine, reg, fix, expectedGen);
                 case "gnss":
-                    return pushGnss(engine, reg, now, expectedGen);
+                    return pushGnss(engine, reg, fix.nowNanos, expectedGen);
                 default:
-                    return pushNmea(engine, reg, now, expectedGen);
+                    return pushNmea(engine, reg, fix, expectedGen);
             }
         }
 
-        private boolean pushLocation(VirtualLocationEngine engine, Reg reg, long now,
+        private boolean pushLocation(VirtualLocationEngine engine, Reg reg, VirtualLocationEngine.Fix fix,
                                      long expectedGen) {
             final long sample;
             synchronized (mLock) {
@@ -2872,7 +2872,7 @@ public final class LocationBinderProxy {
                 }
                 sample = ++reg.samples;
             }
-            Location loc = engine.locationForPush(reg.provider, now, sample);
+            Location loc = engine.locationForPush(reg.provider, fix, sample);
             if (!isLive(reg, expectedGen)) {
                 return false;
             }
@@ -2964,11 +2964,11 @@ public final class LocationBinderProxy {
             return ok;
         }
 
-        private boolean pushNmea(VirtualLocationEngine engine, Reg reg, long now,
+        private boolean pushNmea(VirtualLocationEngine engine, Reg reg, VirtualLocationEngine.Fix fix,
                                  long expectedGen) {
-            List<String> lines = engine.nmea(now);
+            List<String> lines = engine.nmea(fix);
             // NMEA-0183 回调时间戳是 Unix 纪元毫秒，与 Location.getTime() 同源。
-            long wallMs = engine.wallTimeMs(now);
+            long wallMs = fix.timeMs;
             int sent = 0;
             for (String line : lines) {
                 if (!isLive(reg, expectedGen)) {

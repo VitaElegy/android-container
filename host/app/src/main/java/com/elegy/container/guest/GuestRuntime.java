@@ -449,13 +449,14 @@ public final class GuestRuntime {
         return RegistryProvider.class.isAssignableFrom(type)
                 || com.elegy.container.stub.BaseStubProvider.class.isAssignableFrom(type)
                 || com.elegy.container.debug.DiagGateProvider.class.isAssignableFrom(type)
+                || com.elegy.container.provider.GuestFileProvider.class.isAssignableFrom(type)
                 || com.elegy.container.update.UpdateFileProvider.class.isAssignableFrom(type);
     }
 
     public static boolean isHostAuthority(String host, String authority) {
         if (authority == null) return false;
         if (RegistryProvider.AUTHORITY.equals(authority) || (host + ".diag").equals(authority)
-                || (host + ".update.fileprovider").equals(authority)) return true;
+                || (host + ".guestfile").equals(authority) || (host + ".update.fileprovider").equals(authority)) return true;
         String prefix = host + ".slot.p";
         if (!authority.startsWith(prefix)) return false;
         for (int slot = 0; slot < RegistryProvider.SLOT_COUNT; slot++) {

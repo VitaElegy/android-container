@@ -167,6 +167,11 @@ final class NotificationProxy implements InvocationHandler {
 
     @SuppressWarnings("deprecation") // Clear legacy custom views on the copy as well.
     private static void sanitizeNotificationCopy(GuestRuntime rt, Notification copy, String id) throws Exception {
+        try {
+            copy.contentIntent = NotificationActivityIntents.forNotification(rt, copy.contentIntent);
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Notification recovery registration unavailable");
+        }
         if (id != null) HiddenApi.setField(copy, "mChannelId", id);
         Icon icon = copy.getSmallIcon();
         if (icon == null || unrenderableIcon(rt, icon)) {

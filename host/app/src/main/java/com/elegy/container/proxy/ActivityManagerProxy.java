@@ -23,6 +23,7 @@ import com.elegy.container.guest.GuestBroadcast;
 import com.elegy.container.guest.GuestRuntime;
 import com.elegy.container.manifest.BinaryManifest;
 import com.elegy.container.stub.BaseStubService;
+import com.elegy.container.provider.GuestFileGrants;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
@@ -102,10 +103,12 @@ final class ActivityManagerProxy implements InvocationHandler {
             // no persistent guest-generation mapping for historical AMS records.
             return ProxySupport.parceledSlice(java.util.Collections.emptyList(), method.getReturnType());
         }
+        args = GuestFileGrants.grantArguments(mRt, method, args);
         args = CallerArguments.rewrite(mRt, method, args);
         ComponentName logicalService = rewriteServiceRecord(name, args);
         boolean rewritten = logicalService != null;
-        rewritten |= rewritePendingIntents(name, args);
+        boolean pending = rewritePendingIntents(name, args);
+        rewritten |= pending;
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
                 Object a = args[i];
@@ -163,6 +166,7 @@ final class ActivityManagerProxy implements InvocationHandler {
         if (rewritten) ProxySupport.logRewrite(mRt, name, args);
         applyReceiverFlags(method, args);
         Object result = ProxySupport.invoke(mBase, method, args);
+        if (pending) NotificationActivityIntents.remember(mRt, name, args, result);
         if (logicalService != null && "setServiceForeground".equals(name)) {
             BaseStubService.foregroundChanged(logicalService, (IBinder) args[1],
                     args[3] instanceof Notification && (Integer) args[2] != 0);
@@ -241,6 +245,11 @@ final class ActivityManagerProxy implements InvocationHandler {
                 Intent stub;
                 switch (type) {
                     case PI_ACTIVITY:
+                        if (!isGuestActivity(real)) {
+                            Intent external = GuestFileGrants.outbound(mRt, real, this::keepGuestUris);
+                            stub = external == real ? null : external;
+                            break;
+                        }
                         ComponentName activity = real.getComponent();
                         if (activity == null) {
                             BinaryManifest.Component target = resolveGuestComponent(real, "activity");
@@ -652,7 +661,33 @@ final class ActivityManagerProxy implements InvocationHandler {
 
     /** 出站换壳：客体 Activity -> 宿主 StubActivity，真实 Intent 暂存 token。 */
     private Intent assetStub(Intent real) {
-        return assetStub(real, false);
+        if (real == null) return null;
+        Intent guest = assetStub(real, false);
+        if (guest != null) return guest;
+        Intent mapped = GuestFileGrants.outbound(mRt, real, this::keepGuestUris);
+        return mapped == real ? null : mapped;
+    }
+
+    private boolean keepGuestUris(Intent intent) {
+        if (isGuestActivity(intent)) return true;
+        Intent target = intent.getSelector() == null ? intent : intent.getSelector();
+        String pkg = target.getComponent() == null ? target.getPackage() : target.getComponent().getPackageName();
+        if (pkg == null) return false;
+        try {
+            // A virtual-only package has no external recipient in system PMS.
+            mRt.appContext.getPackageManager().getApplicationInfo(pkg, 0);
+            return false;
+        } catch (android.content.pm.PackageManager.NameNotFoundException unavailable) {
+            return true;
+        }
+    }
+
+    private boolean isGuestActivity(Intent intent) {
+        Intent target = intent.getSelector() == null ? intent : intent.getSelector();
+        ComponentName component = target.getComponent();
+        String pkg = component == null ? target.getPackage() : component.getPackageName();
+        if (pkg != null) return mRt.pkg.equals(pkg) || mRt.hostPkg.equals(pkg);
+        return resolveGuestActivity(target) != null;
     }
 
     private Intent assetStub(Intent real, boolean pending) {

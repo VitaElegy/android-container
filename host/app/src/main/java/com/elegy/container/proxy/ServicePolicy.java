@@ -47,6 +47,8 @@ enum ServicePolicy {
     USAGESTATS("usagestats", "android.app.usage.IUsageStatsManager", CALLER_REWRITE),
     ALARM("alarm", "android.app.IAlarmManager", SPECIALIZED, SystemServiceProxies::installAlarm),
     NOTIFY("notification", "android.app.INotificationManager", SPECIALIZED, NotificationProxy::installNotification),
+    URI_GRANTS("uri_grants", "android.app.IUriGrantsManager", CALLER_REWRITE,
+            com.elegy.container.provider.GuestFileGrants::grantArguments),
     JOB("jobscheduler", "android.app.job.IJobScheduler", SPECIALIZED, SystemServiceProxies::installJobScheduler),
     WINDOW("window", "android.view.IWindowSession", SPECIALIZED, SystemServiceProxies::installWindowSession),
     IMM("input_method", "com.android.internal.view.IInputMethodManager", SPECIALIZED, SystemServiceProxies::installInputMethodManager),

@@ -153,7 +153,7 @@ public final class VirtualLocationEngine {
 
     // ------------------------------------------------------------ 运动学与同源 Fix
 
-    private static final class Fix {
+    static final class Fix {
         final long nowNanos;
         final long timeMs;
         final double lat;
@@ -257,14 +257,13 @@ public final class VirtualLocationEngine {
      * 速度与航向由实际输出轨迹的 ECEF 中心差分求出，并投影到采样点局部 ENU。
      * NMEA 使用 GPS 轨迹的同一个速度/航向。
      */
-    private Fix fix(long nowNanos) {
+    Fix fixAt(long nowNanos) {
         long anchor = mProfile.anchorElapsedNanos();
         long elapsedNanos = Math.max(0L, nowNanos - anchor);
         double dtSec = elapsedNanos / 1_000_000_000.0;
         double[] ecef = outputEcef(PROVIDER_GPS, elapsedNanos, false, 0L, false);
         double[] pos = GeoMath.ecefToGeodetic(ecef[0], ecef[1], ecef[2]);
-        long timeMs = GeoMath.addExactOr(
-                mProfile.anchorWallMs(), elapsedNanos / 1_000_000L, mProfile.anchorWallMs());
+        long timeMs = wallTimeMs(nowNanos);
 
         TrajectoryModel.Velocity v = velocityFor(PROVIDER_GPS, nowNanos, false, 0L);
 
@@ -290,7 +289,7 @@ public final class VirtualLocationEngine {
      * @throws IllegalArgumentException provider 不在本引擎支持的 4 个之内（绝不回落 GPS）。
      */
     public Location location(String provider, long nowNanos) {
-        return locationInternal(provider, nowNanos, false, 0L);
+        return locationInternal(provider, fixAt(nowNanos), false, 0L);
     }
 
     /**
@@ -299,21 +298,25 @@ public final class VirtualLocationEngine {
      * getLastKnownLocation/getCurrentLocation 的一次性采样不受污染。
      */
     public Location locationForPush(String provider, long nowNanos, long sampleIndex) {
-        return locationInternal(provider, nowNanos, true, sampleIndex);
+        return locationInternal(provider, fixAt(nowNanos), true, sampleIndex);
     }
 
     /** 兼容入口：不参与 jump 计数（一次性采样语义）。 */
     public Location locationForPush(String provider, long nowNanos) {
-        return locationInternal(provider, nowNanos, false, 0L);
+        return locationInternal(provider, fixAt(nowNanos), false, 0L);
     }
 
-    private Location locationInternal(String provider, long nowNanos, boolean periodic,
+    Location locationForPush(String provider, Fix tick, long sampleIndex) {
+        return locationInternal(provider, tick, true, sampleIndex);
+    }
+
+    private Location locationInternal(String provider, Fix f, boolean periodic,
                                       long sampleIndex) {
         if (provider == null || !hasProvider(provider)) {
             throw new IllegalArgumentException("invalid provider: " + provider);
         }
         final String p = provider;
-        Fix f = fix(nowNanos);
+        long nowNanos = f.nowNanos;
         synchronized (mSeqLock) {
             ++mLocationSeq;
         }
@@ -553,7 +556,10 @@ public final class VirtualLocationEngine {
      * {@code h = H + N} 与 {@link Location#getAltitude()} 精确同源。</p>
      */
     public List<String> nmea(long nowNanos) {
-        Fix f = fix(nowNanos);
+        return nmea(fixAt(nowNanos));
+    }
+
+    List<String> nmea(Fix f) {
         boolean corrupt = mProfile.hasFault(VirtualLocationProfile.FAULT_BAD_NMEA_CHECKSUM);
 
         int usedSats = mUsedInFix;

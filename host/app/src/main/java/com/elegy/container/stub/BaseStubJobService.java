@@ -12,7 +12,7 @@ import com.elegy.container.guest.GuestRuntime;
 import java.lang.reflect.Method;
 
 /**
- * 占坑 JobService：JobInfo.service 被换成宿主壳，真实客体类名放在 transientExtras。
+ * 占坑 JobService：JobInfo.service 被换成宿主壳，真实客体类名放在持久 extras。
  * 这里按槽位进程里的 GuestRuntime 还原并调用客体 JobService。
  */
 public class BaseStubJobService extends JobService {
@@ -27,6 +27,12 @@ public class BaseStubJobService extends JobService {
         GuestRuntime rt = GuestRuntime.get();
         String pkg = cls != null ? rt.pkg : null;
         Log.i("Container", "STUB_JOB_START pkg=" + pkg + " cls=" + cls);
+        if (awaitingRuntime(rt, params)) {
+            // The scheduler may bind before the guest is loaded after boot. Returning
+            // false here would complete and discard a persisted one-off job.
+            getMainExecutor().execute(() -> jobFinished(params, true));
+            return true;
+        }
         if (cls == null || !rt.components.enabled(cls)) {
             Log.w("Container", "STUB_JOB_NO_RUNTIME");
             return false;
@@ -61,6 +67,7 @@ public class BaseStubJobService extends JobService {
     public boolean onStopJob(JobParameters params) {
         Log.i("Container", "GUEST_JOB_STOP jobId=" + params.getJobId()
                 + " reason=" + params.getStopReason());
+        if (awaitingRuntime(GuestRuntime.get(), params)) return true;
         JobService guest = active.get(guestClass(params));
         if (guest == null) return false;
         try {
@@ -84,10 +91,25 @@ public class BaseStubJobService extends JobService {
         super.onDestroy();
     }
 
+    private static boolean awaitingRuntime(GuestRuntime rt, JobParameters params) {
+        android.os.PersistableBundle route = params.getExtras();
+        return route != null && route.getBoolean("_c_job_persisted")
+                && route.getInt("_c_job_id", -1) == params.getJobId()
+                && route.getString("_c_job_pkg") != null && route.getString("_c_job_cls") != null
+                && (rt == null || !rt.pkg.equals(route.getString("_c_job_pkg")));
+    }
+
     private static String guestClass(JobParameters params) {
         GuestRuntime rt = GuestRuntime.get();
+        if (rt == null) return null;
+        android.os.PersistableBundle route = params.getExtras();
+        if (route != null && route.containsKey("_c_job_pkg")) {
+            return rt.pkg.equals(route.getString("_c_job_pkg"))
+                    && params.getJobId() == route.getInt("_c_job_id", -1)
+                    ? route.getString("_c_job_cls") : null;
+        }
         Bundle t = params.getTransientExtras();
-        if (rt == null || t == null) return null;
+        if (t == null) return null;
         try {
             t.setClassLoader(rt.cl);
             return rt.pkg.equals(t.getString("_c_job_pkg")) ? t.getString("_c_job_cls") : null;

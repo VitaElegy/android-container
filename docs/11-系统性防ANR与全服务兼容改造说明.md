@@ -2,6 +2,21 @@
 
 Android 17 / ColorOS 17 实机的 v0.2.2 报告中，第三方客体应用 8.0.80 已经进入 WelcomeActivity。等待焦点事件的五秒内，主线程与三个工作线程都停在跨进程的 ensureGuestProcess，目标槽位正在准备 209 个原生库和 21 个 DEX。这次改动同时处理发起方的等待、注册进程的重复校验和目标槽位的主线程占用。Android 的输入超时诊断也要求沿同步 Binder 调用检查对端线程。[Android 输入分发超时诊断](https://developer.android.com/topic/performance/anrs/diagnose-and-fix-anrs)
 
+## 四层兼容架构
+
+| 层 | 已接入的路径 |
+| --- | --- |
+| 槽位与装载 | 八个槽位按客体包、逻辑进程和内容摘要分配。固定 FD 快照、后台准备和 READY 回执共同约束装载与复用。 |
+| 槽内服务与 Provider | 同一客体的不同进程按声明的 authority 转发 Provider 调用。注册进程验证来源和目标槽。存在 OEM Ext 服务时复用同一权限检查，缺失时保留平台入口。 |
+| Binder 适配 | `ServicePolicy` 声明服务与接口，`CallerArguments` 区分调用包和业务参数。AM 和 `uri_grants` 的授权、撤销路径复用文件 URI 映射。 |
+| 外部交付与恢复（Layer 3） | 系统相机和分享目标获得宿主文件 URI。通知点击按当前槽重新派发，JobScheduler 持久化路由字段，GPS 和 NMEA 使用同一个定位历元。 |
+
+`GuestFileProvider` 仅通过 URI grant 对外开放。文件路径在签发和访问时均按包和共享目录校验。实际打开时逐级固定目录 FD，禁止跟随符号链接。客体外部存储的 files/cache 对应 I/O 层的 `guests/<pkg>/ext/`，系统无需解析客体 authority。
+
+JobInfo 将包、服务类和原 jobId 放入 `PersistableBundle`。系统可以将这三个字段随任务写盘。只有非空的瞬态业务数据才触发持久任务降级。JobService 优先读取持久字段，旧任务仍可通过 transient extras 分发。系统在客体装载前投递持久任务时，壳服务请求调度器按退避策略重试；实际执行仍需要相应物理槽已装载该客体。
+
+定位分发在每轮捕获一个 Fix。GPS 的 wall time、elapsed realtime、GGA/RMC 厘秒字段和 NMEA 回调毫秒值均取自该 Fix。探针先订阅 GPS，再订阅 NMEA，使首个被记录的句子也有对应的 GPS 观测。
+
 ## 一次冷绑定如何完成
 
 ```mermaid
@@ -60,10 +75,10 @@ sequenceDiagram
 
 | 检查 | 本次结果 |
 | --- | --- |
-| Java 17 和 D8 | 宿主源码按项目 SDK 36 编译，D8 最低 API 31。另用 SDK 37 桩编译检查。 |
+| Java 17 和 D8 | 宿主和两个客体变体按项目 SDK 36 编译，D8 最低 API 31。宿主另用 SDK 37 桩编译检查。 |
 | 原生库缓存 | 四个独立 JVM 竞争同一目录，一次写入。另覆盖二次命中、split 顺序、ABI、失败重试和等长库换版。 |
 | 远端服务与 Binder 参数 | 在 Robolectric API 32、33、34、36 上，阻塞注册回执时，主线程的启动和绑定均已返回；解除阻塞后，真实端点收到带正确代次与 PID 的壳。另校验新服务的调用包、标签、查询目标、外部 UID 和 WorkSource。 |
-| 全量 JUnit | 113 项中 112 项通过。诊断上传测试 gzipPostToLoopbackServer 在绑定本地监听套接字时被沙箱拒绝。更新器测试使用项目默认的 versionCode 1，以匹配其版本 2 升级夹具。 |
+| 全量 JUnit | 152 项中 151 项通过。诊断上传测试 gzipPostToLoopbackServer 在绑定本地监听套接字时被沙箱拒绝。更新器测试使用项目默认的 versionCode 1，以匹配其版本 2 升级夹具。 |
 | 位置离线自测 | `verify_location_consistency.sh --selftest` 通过 227 项解析器用例、120 项 shell 用例。 |
 | 设备验收 | 验证环境限制 ADB 建立本地监听。该构建未复测 Phase 1–2 的 103 项门禁、24 项定位门禁或 ColorOS 17 的输入延迟。 |
 
@@ -71,6 +86,6 @@ Phase 12 的远端活动、GuestService、原生库及归属链日志门禁沿�
 
 ### 槽位死亡后的 Activity 恢复边界
 
-`:hs` 收到控制 Binder 死亡通知后撤销凭据并释放预留。`ApplicationExitInfo.REASON_EXIT_SELF` 记录上一进程的退出原因，记录中没有授权下一次启动的 Activity、调用者或一次性凭据。新进程也没有旧进程的 Intent 暂存表。当前协议无法将 Android 重新投递的旧壳与一次经过授权的新启动关联。因此冷壳继续记录 `STUB_ACTIVITY_REJECTED` 并仅结束自身。恢复入口是宿主重新装载并按新代次启动客体。旧 Intent 的包名、类名、代次和退出原因均不能触发装载。
+`:hs` 收到控制 Binder 死亡通知后撤销槽位凭据。普通冷壳继续记录 `STUB_ACTIVITY_REJECTED` 并结束自身。注册进程从已校验的 APK 文件描述符建立 Activity 索引，只有活体客体槽能为自身已声明的组件申请通知票据。客体 Activity 通知点击进入未导出的 `GuestPendingActivity`。它核对原系统 PendingIntent 仍有效，再由宿主主进程向 `:hs` 兑换票据。注册进程复核包、类和摘要，返回当前 READY 槽或执行 ensure。客体返回栈中的各 Activity 按序绑定新槽号、代次、PID 和摘要。换版或注册进程丢失票据后，旧通知无法触发装载。
 
 `verify_phase12.sh` 的相关门禁为 `G_SLOT_DEATH_RECYCLED`、`G_SLOT_REALLOCATED` 和 `G_P2_ALIVE_AFTER_P0_DEATH`。它们要求死亡回收、可信重载后代次恰好加一，以及同任务 P2 ActivityRecord 保持存活。脚本没有按 `STUB_ACTIVITY_REJECTED` 日志文字计数。

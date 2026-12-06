@@ -39,6 +39,7 @@ HEADER = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -80,6 +81,14 @@ HEADER = """<?xml version="1.0" encoding="utf-8"?>
             android:authorities="${applicationId}.update.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <provider
+            android:name=".provider.GuestFileProvider"
+            android:authorities="${applicationId}.guestfile"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <activity android:name=".core.GuestPendingActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- :hs 台账进程 -->
         <provider

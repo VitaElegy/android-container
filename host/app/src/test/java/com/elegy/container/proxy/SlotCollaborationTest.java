@@ -169,7 +169,11 @@ public class SlotCollaborationTest {
         ShadowBinder.setCallingUid(Process.myUid());
         sourceRecord = register(SOURCE, source);
         register(TARGET, target);
-        table("sPublished").put(PKG, construct("ContentVersion", "/unused", null, "digest"));
+        android.content.pm.ActivityInfo activity = new android.content.pm.ActivityInfo();
+        activity.name = PKG + ".Chat";
+        activity.processName = PKG;
+        table("sPublished").put(PKG, construct("ContentVersion", "/unused", null, "digest",
+                Map.of(activity.name, activity)));
         // A completed load shared by concurrent ensure callers. No APK or native loader in this test.
         Bundle ready = new Bundle();
         ready.putBoolean("ok", true);
@@ -196,6 +200,9 @@ public class SlotCollaborationTest {
         }
         HiddenApi.setStaticField(GuestRuntime.class.getName(), "sInstance", null);
         HiddenApi.setStaticField(BaseStubProvider.class.getName(), "sBootstrapped", false);
+        HiddenApi.setStaticField(RegistryProvider.class.getName(), "sHostMainPid", 0);
+        HiddenApi.setStaticField(RegistryProvider.class.getName(), "sHostTokenHash", null);
+        HiddenApi.setStaticField(RegistryProvider.class.getName(), "sHostControlBinder", null);
         ShadowBinder.reset();
     }
 
@@ -219,6 +226,67 @@ public class SlotCollaborationTest {
         checkEnsure(true);
         HiddenApi.setField(sourceRecord, "expired", true);
         checkEnsure(false);
+    }
+
+    @Test public void notificationTicketSurvivesSourceDeathAndIsBoundToPublishedComponent() throws Exception {
+        request.putString("cls", PKG + ".Missing");
+        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_TICKET, null, request).getBoolean("ok"));
+        request.putString("cls", PKG + ".Chat");
+        Bundle minted = registry.call(RegistryProvider.M_NOTIFICATION_TICKET, null, request);
+        assertNotNull(minted.toString(), minted.getString("ticket"));
+        request.putString("ticket", minted.getString("ticket"));
+        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, request).getBoolean("ok"));
+
+        // A different slot is READY for Chat. Remove the issuing reservation before the click.
+        table("sSlots").remove(source.slot);
+        var host = new ActivityManager.RunningAppProcessInfo(context.getPackageName(), TARGET + 1, null);
+        host.uid = Process.myUid();
+        Shadows.shadowOf(context.getSystemService(ActivityManager.class)).setProcesses(List.of(host));
+        ShadowBinder.setCallingPid(host.pid);
+        Bundle args = new Bundle();
+        args.putBinder(RegistryProvider.EXTRA_HOST_CONTROL, new Binder());
+        Bundle auth = registry.call(RegistryProvider.M_AUTH_HOST_CONTROL, null, args);
+        request.putString(RegistryProvider.EXTRA_HOST_TOKEN, auth.getString(RegistryProvider.EXTRA_HOST_TOKEN));
+        // The target has also died. The shared load completes in a new slot. Exercise the real ensure path and its post-load checks.
+        String targetKey = PKG + "@" + PKG + "#digest";
+        table("sSlots").remove(target.slot);
+        table("sRecords").remove(targetKey);
+        GuestRuntime replacement = runtime(PKG, 5);
+        int newPid = TARGET + 10;
+        FutureTask<Bundle> load = new FutureTask<>(() -> {
+            var worker = new ActivityManager.RunningAppProcessInfo(context.getPackageName() + ":p5", newPid, null);
+            worker.uid = Process.myUid();
+            Shadows.shadowOf(context.getSystemService(ActivityManager.class)).setProcesses(List.of(host, worker));
+            register(newPid, replacement);
+            ShadowBinder.setCallingPid(host.pid);
+            Bundle result = new Bundle();
+            result.putBoolean("ok", true);
+            result.putString("process", PKG);
+            result.putString("contentDigest", "digest");
+            result.putInt("slot", replacement.slot);
+            result.putInt("generation", replacement.generation);
+            result.putInt("pid", newPid);
+            return result;
+        }) {
+            @Override public Bundle get() throws InterruptedException, java.util.concurrent.ExecutionException {
+                run();
+                return super.get();
+            }
+        };
+        table("sEnsures").put(targetKey, load);
+        Bundle click = registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, request);
+        assertTrue(click.toString(), click.getBoolean("ok"));
+        assertEquals(newPid, click.getInt("pid"));
+        assertEquals(replacement.slot, click.getInt("slot"));
+
+        Bundle foreign = new Bundle(request);
+        foreign.putString("pkg", "example.unregistered");
+        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, foreign).getBoolean("ok"));
+        request.putString("ticket", "forged");
+        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, request).getBoolean("ok"));
+        request.putString("ticket", minted.getString("ticket"));
+        request.putString("contentDigest", "different");
+        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, request).getBoolean("ok"));
     }
 
     @Test public void packageGenerationKernelIdentityAndRevokedCredentialAreEnforced() throws Exception {

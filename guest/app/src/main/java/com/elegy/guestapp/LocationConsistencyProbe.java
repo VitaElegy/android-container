@@ -385,12 +385,7 @@ public final class LocationConsistencyProbe {
             } catch (Throwable t) {
                 Log.w(TAG, "LOC_COLLECT_GNSS_REG_FAIL " + t);
             }
-            try {
-                lm.addNmeaListener(cbDispatch, nmea);
-                nmeaRegistered = true;
-            } catch (Throwable t) {
-                Log.w(TAG, "LOC_COLLECT_NMEA_REG_FAIL " + t);
-            }
+            // Observe GPS before subscribing to sentences that require a matching fix.
             try {
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f,
                         cbDispatch, listener);
@@ -398,19 +393,32 @@ public final class LocationConsistencyProbe {
             } catch (Throwable t) {
                 Log.w(TAG, "LOC_COLLECT_LOC_REG_FAIL " + t);
             }
+            try {
+                lm.addNmeaListener(cbDispatch, nmea);
+                nmeaRegistered = true;
+            } catch (Throwable t) {
+                Log.w(TAG, "LOC_COLLECT_NMEA_REG_FAIL " + t);
+            }
             // P5-PROBE-3：所有使用该执行器的调用（含一次性 current 请求）都必须在
             // 同一个 try/finally drain 作用域内，异常中断时也必定 awaitTermination。
             getCurrent(lm, LocationManager.GPS_PROVIDER, cbDispatch);
             getCurrent(lm, "fused", cbDispatch);
             long deadline = System.currentTimeMillis() + COLLECT_MS;
+            final int needGnss = "neg_gnss_cell_mismatch".equals(mScene)
+                    ? REQUIRED_GNSS_CYCLES : 1;
             while (System.currentTimeMillis() < deadline) {
                 int nmeaCount;
                 int updateCount;
+                int gnssCount;
                 synchronized (mCollectLock) {
                     nmeaCount = mRawNmea.size();
                     updateCount = mUpdates.size();
                 }
-                if (updateCount >= 3 && nmeaCount >= 12 && gnssLatch.getCount() == 0) {
+                synchronized (mGnssCycles) {
+                    gnssCount = mGnssCycles.size();
+                }
+                if (updateCount >= 3 && nmeaCount >= 12
+                        && gnssLatch.getCount() == 0 && gnssCount >= needGnss) {
                     break;
                 }
                 Thread.sleep(100L);

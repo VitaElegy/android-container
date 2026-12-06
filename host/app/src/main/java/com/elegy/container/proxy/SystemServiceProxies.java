@@ -98,6 +98,11 @@ final class SystemServiceProxies {
                         }
                     }
                     break;
+                case "uri_grants":
+                    Object singleton = HiddenApi.getStaticField("android.app.UriGrantsManager",
+                            "IUriGrantsManagerSingleton");
+                    HiddenApi.setField(singleton, "mInstance", proxy);
+                    break;
                 case "audio":
                     HiddenApi.setStaticField("android.media.AudioManager", "sService", proxy);
                     break;
@@ -526,18 +531,22 @@ final class SystemServiceProxies {
             return result;
         }
 
-        /** JobInfo.service 换成宿主槽位壳，真实类名放 transientExtras 供回站分发。 */
+        /** JobInfo.service 换成宿主槽位壳，路由放 PersistableBundle 供回站分发。 */
         private JobInfo rewriteJobInfo(JobInfo original) {
             ComponentName cn = original.getService();
             if (cn == null || !mRt.pkg.equals(cn.getPackageName())) return null;
             try {
                 JobInfo job = ProxySupport.copyParcelable(original, JobInfo.CREATOR);
-                Bundle t = job.getTransientExtras();
-                Bundle nb = t != null ? new Bundle(t) : new Bundle();
-                nb.setClassLoader(mRt.cl);
-                nb.putString("_c_job_pkg", mRt.pkg);
-                nb.putString("_c_job_cls", cn.getClassName());
-                HiddenApi.setField(job, "transientExtras", nb);
+                android.os.PersistableBundle route = new android.os.PersistableBundle(job.getExtras());
+                route.putString("_c_job_pkg", mRt.pkg);
+                route.putString("_c_job_cls", cn.getClassName());
+                route.putInt("_c_job_id", original.getId());
+                Bundle transientExtras = job.getTransientExtras();
+                if (job.isPersisted() && transientExtras != null && !transientExtras.isEmpty()) {
+                    HiddenApi.setField(job, "isPersisted", false);
+                }
+                route.putBoolean("_c_job_persisted", job.isPersisted());
+                HiddenApi.setField(job, "extras", route);
                 HiddenApi.setField(job, "service", new ComponentName(mRt.hostPkg,
                         mRt.hostPkg + ".stub.slot.P" + mRt.slot + "JobService"));
                 Log.i(TAG, "JOB_STUB " + cn.flattenToShortString() + " slot=" + mRt.slot);

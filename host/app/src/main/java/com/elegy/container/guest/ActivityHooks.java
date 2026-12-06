@@ -193,6 +193,10 @@ public final class ActivityHooks {
         boolean ok = targetSlot == mySlot && targetProc != null
                 && targetProc.equals(rt.ai.processName)
                 && targetGen > 0 && targetGen == rt.generation;
+        if (ok && si.getBooleanExtra("_c_notification", false)) {
+            ok = si.getIntExtra("_c_target_pid", -1) == android.os.Process.myPid()
+                    && rt.contentDigest != null && rt.contentDigest.equals(si.getStringExtra("_c_target_digest"));
+        }
         if (!ok) {
             Log.w(TAG, "ACTIVITY_TARGET_REJECT slot=" + targetSlot + "/" + mySlot
                     + " clsSlot=" + clsSlot

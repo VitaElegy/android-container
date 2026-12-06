@@ -67,6 +67,8 @@ public class RegistryProvider extends ContentProvider {
         }
     }
 
+    public static final String M_NOTIFICATION_TICKET = "notificationTicket";
+    public static final String M_NOTIFICATION_ROUTE = "notificationRoute";
     public static final String M_PING = "ping";
     public static final String M_PACKAGE_META = "queryPackageMeta";
     public static final String M_LIST_PACKAGES = "listPackages";
@@ -117,7 +119,11 @@ public class RegistryProvider extends ContentProvider {
         final String[] splits;
         final String digest;
 
-        ContentVersion(String apk, String[] splits, String digest) {
+        final java.util.Map<String, ActivityInfo> activities;
+        final java.util.Map<String, String> tickets = new java.util.HashMap<>();
+
+        ContentVersion(String apk, String[] splits, String digest, java.util.Map<String, ActivityInfo> activities) {
+            this.activities = activities;
             this.apk = apk;
             this.splits = splits == null ? null : splits.clone();
             this.digest = digest;
@@ -434,13 +440,17 @@ public class RegistryProvider extends ContentProvider {
                     out.putAll(launchGuestInSlot(extras));
                     out.putBoolean("dispatchOk", true);
                     break;
+                case M_NOTIFICATION_TICKET:
+                case M_NOTIFICATION_ROUTE:
                 case M_ENSURE_GUEST_PROCESS:
                 case M_ACQUIRE_GUEST_PROVIDER: {
                     java.util.List<Object> owned = new java.util.ArrayList<>();
                     try {
                         collectAllDescriptors(extras, owned);
                         if (!owned.isEmpty()) throw new IllegalArgumentException("ERR_UNEXPECTED_FIELD:descriptor");
-                        if (M_ENSURE_GUEST_PROCESS.equals(method)) {
+                        if (M_NOTIFICATION_TICKET.equals(method) || M_NOTIFICATION_ROUTE.equals(method)) {
+                            out.putAll(notificationRoute(method, extras));
+                        } else if (M_ENSURE_GUEST_PROCESS.equals(method)) {
                             out.putAll(ensureGuestProcess(extras));
                             out.putBoolean("dispatchOk", true);
                         } else {
@@ -1143,6 +1153,16 @@ public class RegistryProvider extends ContentProvider {
         // 只有显式装载的主进程版本才允许发布；ensure 路径只读不写。
         final boolean publishVersion = explicitLoad && process.equals(pkg);
         final boolean verifyPublished = !explicitLoad;
+        java.util.Map<String, ActivityInfo> activities = new java.util.HashMap<>();
+        if (publishVersion) {
+            // Parse the same pinned inode that supplied the verified digest.
+            PackageInfo info = getContext().getPackageManager().getPackageArchiveInfo(
+                    "/proc/self/fd/" + apkPfd.getFd(), PackageManager.GET_ACTIVITIES
+                            | PackageManager.MATCH_DISABLED_COMPONENTS);
+            if (info != null && pkg.equals(info.packageName) && info.activities != null) {
+                for (ActivityInfo activity : info.activities) activities.put(activity.name, activity);
+            }
+        }
         SlotRecord stale = null;
         java.util.List<SlotRecord> versionStale = new java.util.ArrayList<>();
         synchronized (sStateLock) {
@@ -1156,7 +1176,9 @@ public class RegistryProvider extends ContentProvider {
             ContentVersion prev = sPublished.get(pkg);
             boolean changed = publishVersion && (prev == null || !prev.digest.equals(digest));
             if (publishVersion) {
-                sPublished.put(pkg, new ContentVersion(apk, splits, digest));
+                ContentVersion version = new ContentVersion(apk, splits, digest, activities);
+                if (!changed) version.tickets.putAll(prev.tickets);
+                sPublished.put(pkg, version);
             }
             for (SlotRecord r : sRecords.values()) {
                 // Mark old in-flight reservations before another version may replace the
@@ -1966,7 +1988,62 @@ public class RegistryProvider extends ContentProvider {
     private static final ConcurrentMap<String, FutureTask<Bundle>>
             sEnsures = new ConcurrentHashMap<>();
 
+    private Bundle notificationRoute(String method, Bundle args) throws Exception {
+        String pkg = args.getString("pkg");
+        String cls = args.getString("cls");
+        boolean mint = M_NOTIFICATION_TICKET.equals(method);
+        CallerReservation caller = null;
+        if (mint) caller = requireProcessCaller(pkg, args.getString("process"), args, false);
+        else requireHostWrite(method, args);
+        String process;
+        String digest;
+        Bundle out = new Bundle();
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            ContentVersion version = sPublished.get(pkg);
+            ActivityInfo activity = version == null ? null : version.activities.get(cls);
+            if (activity == null) throw new SecurityException("ERR_DENIED:pkg");
+            if (mint) {
+                out.putString("contentDigest", version.digest);
+                out.putString("ticket", version.tickets.computeIfAbsent(cls,
+                        unused -> java.util.UUID.randomUUID().toString()));
+                out.putBoolean("ok", true);
+                return out;
+            }
+            String ticket = version.tickets.get(cls);
+            if (ticket == null || !ticket.equals(args.getString("ticket"))
+                    || !version.digest.equals(args.getString("contentDigest"))) {
+                throw new SecurityException("ERR_DENIED:reservation");
+            }
+            process = normProcess(pkg, activity.processName);
+            digest = version.digest;
+            out.putInt("launchMode", activity.launchMode);
+            SlotRecord rec = sRecords.get(slotId(pkg, process) + "#" + digest);
+            if (rec != null && sSlots.get(rec.slot) == rec && rec.state == READY && !rec.expired
+                    && authenticatedSlotLocked(rec)) {
+                out.putString("process", process);
+                out.putString("contentDigest", digest);
+                out.putInt("slot", rec.slot);
+                out.putInt("generation", rec.generation);
+                out.putInt("pid", rec.pid);
+                out.putBoolean("ok", true);
+                return out;
+            }
+        }
+        Bundle in = new Bundle();
+        in.putString("pkg", pkg);
+        in.putString("process", process);
+        Bundle ready = ensureGuestProcess(in, digest);
+        if (!digest.equals(ready.getString("contentDigest"))) throw new SecurityException("ERR_STALE:apk");
+        out.putAll(ready);
+        return out;
+    }
+
     private Bundle ensureGuestProcess(Bundle extras) throws Exception {
+        return ensureGuestProcess(extras, null);
+    }
+
+    private Bundle ensureGuestProcess(Bundle extras, String expectedDigest) throws Exception {
         String pkg = extras != null ? extras.getString("pkg") : null;
         String process = extras != null ? extras.getString("process") : null;
         if (pkg == null || process == null) {
@@ -1979,7 +2056,9 @@ public class RegistryProvider extends ContentProvider {
         synchronized (sStateLock) {
             requireCallerReservationLocked(caller);
             version = sPublished.get(pkg);
-            if (version == null) throw new IllegalStateException("ERR_STALE:apk");
+            if (version == null || expectedDigest != null && !expectedDigest.equals(version.digest)) {
+                throw new IllegalStateException("ERR_STALE:apk");
+            }
             key = slotId(pkg, logical) + "#" + version.digest;
             // An initializer cannot wait for its own load, or for a peer waiting on it.
             SlotRecord target = sRecords.get(key);
@@ -3401,7 +3480,7 @@ public class RegistryProvider extends ContentProvider {
     /** P5-REG-4：控制入口的固定 op 名（回执里的规范拒绝串只能由这些 op 拼出）。 */
     private static final String[] CONTROL_OPS = {
             "setLocationProfile", "clearLocationProfile", "loadGuestInSlot",
-            "launchGuestInSlot", "ensureGuestProcess", "authHostControl",
+            "launchGuestInSlot", "ensureGuestProcess", "authHostControl", M_NOTIFICATION_ROUTE,
             "bootstrapSlotAuth", "forwardLocationSnapshot", "forwardLocationProbe",
     };
 
@@ -3446,6 +3525,8 @@ public class RegistryProvider extends ContentProvider {
         }
         switch (method) {
             case M_PING:
+            case M_NOTIFICATION_TICKET:
+            case M_NOTIFICATION_ROUTE:
             case M_PACKAGE_META:
             case M_LIST_PACKAGES:
             case M_LOAD_GUEST_IN_SLOT:
