@@ -152,6 +152,41 @@ final class SystemServiceProxies {
     }
 
     /** Widget IDs and callbacks are owned by the host UID, even on calls without a package. */
+    private static final java.util.concurrent.ConcurrentHashMap<String, android.os.LocaleList> sGuestLocales =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static Object handleGuestLocale(GuestRuntime rt, Method method, Object[] args) {
+        String name = method.getName();
+        if (args == null || args.length == 0 || !(args[0] instanceof String) || !rt.pkg.equals(args[0])) {
+            return PASSTHROUGH;
+        }
+        switch (name) {
+            case "getApplicationLocales": {
+                android.os.LocaleList stored = sGuestLocales.get(rt.pkg);
+                return stored != null ? stored : android.os.LocaleList.getEmptyLocaleList();
+            }
+            case "setApplicationLocales": {
+                for (Object arg : args) {
+                    if (arg instanceof android.os.LocaleList) {
+                        android.os.LocaleList list = (android.os.LocaleList) arg;
+                        if (list.isEmpty()) {
+                            sGuestLocales.remove(rt.pkg);
+                        } else {
+                            sGuestLocales.put(rt.pkg, list);
+                        }
+                        break;
+                    }
+                }
+                return null;
+            }
+            case "getOverrideLocaleConfig":
+            case "setOverrideLocaleConfig":
+                return null;
+            default:
+                return PASSTHROUGH;
+        }
+    }
+
     static Object handleGuestAppWidget(GuestRuntime rt, Method method, Object[] args) {
         if ("getMaxBitmapMemory".equals(method.getName())) return PASSTHROUGH;
         Class<?> ret = method.getReturnType();

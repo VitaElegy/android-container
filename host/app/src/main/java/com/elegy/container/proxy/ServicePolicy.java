@@ -20,7 +20,7 @@ enum ServicePolicy {
     SHORTCUT(Context.SHORTCUT_SERVICE, "android.content.pm.IShortcutService", SystemServiceProxies::handleGuestShortcut),
     APPWIDGET(Context.APPWIDGET_SERVICE, "com.android.internal.appwidget.IAppWidgetService", SystemServiceProxies::handleGuestAppWidget),
     DEVICE_POLICY(Context.DEVICE_POLICY_SERVICE, "android.app.admin.IDevicePolicyManager", CALLER_REWRITE),
-    LOCALE("locale", "android.app.ILocaleManager", CALLER_REWRITE),
+    LOCALE("locale", "android.app.ILocaleManager", SystemServiceProxies::handleGuestLocale),
     UIMODE(Context.UI_MODE_SERVICE, "android.app.IUiModeManager", CALLER_REWRITE),
     STORAGESTATS(Context.STORAGE_STATS_SERVICE, "android.app.usage.IStorageStatsManager", CALLER_REWRITE),
     MEDIA_ROUTER(Context.MEDIA_ROUTER_SERVICE, "android.media.IMediaRouterService", CALLER_REWRITE),
