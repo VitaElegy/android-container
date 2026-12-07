@@ -2,14 +2,16 @@ package com.elegy.container.core;
 
 import android.app.Activity;
 import android.app.Application;
-import android.content.ContentResolver;
+import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.Process;
+import android.os.RemoteException;
 import android.util.Log;
 
 import com.elegy.container.BuildConfig;
@@ -23,15 +25,15 @@ import com.elegy.container.debug.DiagGateProvider;
  * 一次性随机令牌；令牌只通过主进程发起的 Binder 同步回执返回，槽位进程（客体）
  * 无法读取或伪造。</p>
  *
- * <p>令牌只保存在本进程静态字段，绝不落盘、绝不写日志。若 :hs 重启导致令牌失效，
- * 管理调用会失败一次，本类自动重新登记并重试一次。</p>
+ * <p>The token stays in memory. Refresh it on the same provider Binder that receives the
+ * management call so a new :hs never receives a mutation carrying an old token.</p>
  */
 public final class HostControl {
 
     private static final String TAG = "Container";
 
     private static final Object sLock = new Object();
-    private static volatile String sToken;
+    private static String sToken;
     /** host-main 的控制 Binder：:hs 据此判断旧主进程是否真的死亡，再允许重新登记。 */
     private static final IBinder sHostControl = new Binder();
 
@@ -58,90 +60,50 @@ public final class HostControl {
         }
     }
 
-    public static String token(Context ctx) {
-        String cached = sToken;
-        if (cached != null) {
-            return cached;
+    /** Authenticate before dispatch. Never replay a mutation after an ambiguous Binder failure. */
+    public static Bundle call(Context ctx, String method, Bundle extras) {
+        if (!isHostMainProcess(ctx)) {
+            throw new SecurityException("host control call denied: not host main process");
         }
+        for (int attempt = 0; ; attempt++) {
+            try (ContentProviderClient client =
+                         ctx.getContentResolver().acquireUnstableContentProviderClient(RegistryProvider.URI)) {
+                if (client == null) {
+                    throw new IllegalStateException("host control registry unavailable");
+                }
+                final String token;
+                try {
+                    token = register(client);
+                } catch (DeadObjectException e) {
+                    // Registration is safe to retry on a new provider; no mutation was sent.
+                    if (attempt == 0) continue;
+                    throw e;
+                }
+                Bundle in = extras != null ? new Bundle(extras) : new Bundle();
+                in.putString(RegistryProvider.EXTRA_HOST_TOKEN, token);
+                in.putBinder(RegistryProvider.EXTRA_HOST_CONTROL, sHostControl);
+                Bundle out = client.call(method, null, in);
+                return out != null ? out : new Bundle();
+            } catch (RemoteException e) {
+                throw new IllegalStateException("host control registry unavailable", e);
+            }
+        }
+    }
+
+    private static String register(ContentProviderClient client) throws RemoteException {
         synchronized (sLock) {
-            if (sToken != null) {
-                return sToken;
-            }
-            if (!isHostMainProcess(ctx)) {
-                throw new SecurityException("host control only available in host main process");
-            }
             Bundle in = new Bundle();
             in.putBinder(RegistryProvider.EXTRA_HOST_CONTROL, sHostControl);
-            Bundle out = ctx.getContentResolver().call(RegistryProvider.URI,
-                    RegistryProvider.M_AUTH_HOST_CONTROL, null, in);
-            String token = out != null ? out.getString(RegistryProvider.EXTRA_HOST_TOKEN) : null;
+            in.putString(RegistryProvider.EXTRA_HOST_TOKEN, sToken);
+            Bundle out = client.call(RegistryProvider.M_AUTH_HOST_CONTROL, null, in);
+            String token = out != null && out.getBoolean("ok")
+                    ? out.getString(RegistryProvider.EXTRA_HOST_TOKEN) : null;
             if (token == null || token.isEmpty()) {
                 throw new SecurityException("host control auth failed: no token");
             }
             sToken = token;
             return token;
         }
-    }
-
-    /**
-     * 把宿主主进程的管理令牌附加到出站 Bundle（不发起调用）。
-     * 非主进程直接抛 SecurityException，绝不静默降级。
-     */
-    public static Bundle attachHostAuth(Context ctx, Bundle extras) {
-        if (!isHostMainProcess(ctx)) {
-            throw new SecurityException("host control auth denied: not host main process");
-        }
-        Bundle in = extras != null ? new Bundle(extras) : new Bundle();
-        in.putString(RegistryProvider.EXTRA_HOST_TOKEN, token(ctx));
-        return in;
-    }
-
-    /**
-     * 以宿主主进程身份调用 :hs 管理方法。令牌失效（:hs 重启）时重新登记并重试一次。
-     * 其它进程调用会直接抛出 SecurityException，绝不静默降级。
-     */
-    public static Bundle call(Context ctx, String method, Bundle extras) {
-        if (!isHostMainProcess(ctx)) {
-            throw new SecurityException("host control call denied: not host main process");
-        }
-        Bundle first = callOnce(ctx, method, extras, token(ctx));
-        if (first != null && first.getBoolean("ok")) {
-            return first;
-        }
-        String err = first != null ? first.getString("error") : null;
-        // P5-REG-4：:hs 回执只含固定错误码或本文件已知的“规范拒绝串”（逐字常量）。
-        // 这里按这些固定串判定 :hs 重启后的重新登记，绝不再匹配任何自由文本。
-        if (err != null && (err.contains("ERR_DENIED:host_token_missing")
-                || err.contains("ERR_DENIED:host_token_invalid")
-                || err.contains("ERR_DENIED:host_main_pid")
-                || err.contains("ERR_DENIED:host_main_process")
-                || err.contains("denied: invalid host token")
-                || err.contains("denied: host token not registered")
-                || err.contains("denied: not pinned host main pid")
-                || err.contains("denied: caller is not host main process"))) {
-            invalidate();
-            Bundle retry = callOnce(ctx, method, extras, token(ctx));
-            if (retry != null && retry.getBoolean("ok")) {
-                return retry;
-            }
-            if (retry != null && retry.containsKey("err_report_id") && first != null
-                    && (RegistryProvider.M_LOAD_GUEST_IN_SLOT.equals(method)
-                    || RegistryProvider.M_LAUNCH_GUEST_IN_SLOT.equals(method))) {
-                // Keep the original protocol receipt, but show the actual failure after re-authentication.
-                for (String key : new String[]{"err_report_id", "err_stage", "err_summary"}) {
-                    first.putString(key, retry.getString(key));
-                }
-            }
-        }
-        return first != null ? first : new Bundle();
-    }
-
-    private static Bundle callOnce(Context ctx, String method, Bundle extras, String token) {
-        Bundle in = extras != null ? new Bundle(extras) : new Bundle();
-        in.putString(RegistryProvider.EXTRA_HOST_TOKEN, token);
-        in.putBinder(RegistryProvider.EXTRA_HOST_CONTROL, sHostControl);
-        ContentResolver cr = ctx.getContentResolver();
-        return cr.call(RegistryProvider.URI, method, null, in);
     }
 
     // ------------------------------------------------------------ P5-REG-1：可信启动源

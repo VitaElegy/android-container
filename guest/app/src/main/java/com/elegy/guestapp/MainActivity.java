@@ -10,6 +10,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        DirectoryProbe.run(this);
         String marker;
         try {
             marker = getString(R.string.guest_marker);

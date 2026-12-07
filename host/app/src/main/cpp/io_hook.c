@@ -88,7 +88,8 @@ static char g_prefix_user0[CONTAINER_PATH_MAX];  /* /data/user/0/<guest> */
 static char g_prefix_userde[CONTAINER_PATH_MAX]; /* /data/user_de/0/<guest> */
 static char g_guest_canonical[CONTAINER_PATH_MAX];
 static char g_prefix_de_current[CONTAINER_PATH_MAX];
-static char g_external[6][CONTAINER_PATH_MAX];
+enum { EXT_DATA, EXT_OBB, EXT_MEDIA, EXT_KIND_COUNT, EXT_ALIAS_COUNT = 5 };
+static char g_external[EXT_KIND_COUNT][EXT_ALIAS_COUNT][CONTAINER_PATH_MAX];
 static char g_host_root[CONTAINER_PATH_MAX];
 static char g_host_root_alias[CONTAINER_PATH_MAX]; /* /data/data 形式（内核 canonical） */
 static char g_host_de_root[CONTAINER_PATH_MAX];
@@ -118,6 +119,19 @@ static int has_prefix(const char *path, const char *prefix) {
     return path[n] == '/' || path[n] == '\0';
 }
 
+/* Keep these aliases in sync with GuestExternalStorage.rules(). */
+static void configure_external_paths(const char *pkg, unsigned user) {
+    const char *dirs[] = {"data", "obb", "media"};
+    for (size_t i = 0; i < EXT_KIND_COUNT; ++i) {
+        char (*paths)[CONTAINER_PATH_MAX] = g_external[i];
+        snprintf(paths[0], sizeof(paths[0]), "/storage/emulated/%u/Android/%s/%s", user, dirs[i], pkg);
+        snprintf(paths[1], sizeof(paths[1]), "/storage/emulated/0/Android/%s/%s", dirs[i], pkg);
+        snprintf(paths[2], sizeof(paths[2]), "/sdcard/Android/%s/%s", dirs[i], pkg);
+        snprintf(paths[3], sizeof(paths[3]), "/storage/self/primary/Android/%s/%s", dirs[i], pkg);
+        snprintf(paths[4], sizeof(paths[4]), "/mnt/user/%u/primary/Android/%s/%s", user, dirs[i], pkg);
+    }
+}
+
 /* Resolves guest prefixes only, not the synthetic /proc cmdline file.
  * Returns 1 on success, 0 if unmatched, -1 if the host path will not fit.
  * preserved_tail is the number of trailing bytes copied from the input path. */
@@ -132,11 +146,13 @@ static int map_guest_path(const char *path, char *out, size_t out_size,
     const char *suffix = NULL;
     const char *root = g_host_root;
     const char *subdir = "";
-    for (size_t i = 0; i < sizeof(g_external) / sizeof(g_external[0]); ++i) {
-        if (has_prefix(path, g_external[i])) {
-            suffix = path + strlen(g_external[i]);
-            subdir = "/ext";
-            break;
+    for (size_t i = 0; i < EXT_KIND_COUNT && suffix == NULL; ++i) {
+        for (size_t j = 0; j < EXT_ALIAS_COUNT; ++j) {
+            if (has_prefix(path, g_external[i][j])) {
+                suffix = path + strlen(g_external[i][j]);
+                subdir = i == EXT_MEDIA ? "/ext_media" : "/ext";
+                break;
+            }
         }
     }
     if (suffix == NULL) {
@@ -547,6 +563,11 @@ static int resolve_dyn_ptr_checked(uintptr_t base, uintptr_t end, uintptr_t valu
 
 /* 默认只 hook 应用/客体自带的 .so；系统库（libEGL/libhwui 等）默认跳过，
    避免与渲染/图形栈互相干扰。debug.container.hooksystem=1 可放开。 */
+static int is_openjdk_module(const char *name) {
+    const char *basename = strrchr(name, '/');
+    return strcmp(basename == NULL ? name : basename + 1, "libopenjdk.so") == 0;
+}
+
 static int should_patch_module(const char *name) {
     if (strstr(name, "/data/app/") || strstr(name, "/data/user/")
             || strstr(name, "/data/data/") || strstr(name, "!/lib/")) {
@@ -559,6 +580,10 @@ static int should_patch_module(const char *name) {
     /* System.loadLibrary 走 libnativeloader 的 android_dlopen_ext；
        只有 patch 它，新加载的客体 .so 才会被补 patch。 */
     if (strstr(name, "libnativeloader.so")) {
+        return 1;
+    }
+    // File.mkdir/isDirectory/list use UnixFileSystem JNI, not Libcore.os.
+    if (is_openjdk_module(name)) {
         return 1;
     }
     static int include_system = -1;
@@ -747,6 +772,7 @@ typedef struct {
     HookCand *cands;
     int *nc;
     int *invalid;
+    int openjdk;
 } RelocCtx;
 
 static int consider_reloc(RelocCtx *c, uintptr_t r_offset, unsigned type,
@@ -792,6 +818,13 @@ static int consider_reloc(RelocCtx *c, uintptr_t r_offset, unsigned type,
         return 0;
     }
     if (sym_index == 0) {
+        return 0;
+    }
+    // Keep Java canonicalization in the visible namespace. StorageManager uses canonical
+    // paths for volume lookup and fixupAppDir; mapping them back to a data dir is incorrect.
+    if (c->openjdk && (strcmp(sym_name, "realpath") == 0 || strcmp(sym_name, "__realpath_chk") == 0
+            || strcmp(sym_name, "dlopen") == 0 || strcmp(sym_name, "android_dlopen_ext") == 0
+            || strcmp(sym_name, "execve") == 0)) {
         return 0;
     }
     for (size_t k = 0; k < sizeof(kHooks) / sizeof(kHooks[0]); k++) {
@@ -1474,6 +1507,7 @@ static int patch_module(uintptr_t base, uintptr_t end, ElfW(Dyn) *dyn, uintptr_t
     ctx.cands = cands;
     ctx.nc = &nc;
     ctx.invalid = &invalid;
+    ctx.openjdk = is_openjdk_module(name);
 
     if (jmprel_addr != 0 && pltrelsz != 0) {
         size_t count = pltrelsz / sizeof(ElfW(Rela));
@@ -2691,13 +2725,7 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
         unsigned user = (unsigned)getuid() / 100000U;
         snprintf(g_guest_canonical, sizeof(g_guest_canonical), "/data/user/%u/%s", user, pkg);
         snprintf(g_prefix_de_current, sizeof(g_prefix_de_current), "/data/user_de/%u/%s", user, pkg);
-        const char *dirs[] = {"data", "obb"};
-        for (size_t i = 0; i < 2; ++i) {
-            char (*paths)[CONTAINER_PATH_MAX] = &g_external[i * 3];
-            snprintf(paths[0], sizeof(paths[0]), "/storage/emulated/%u/Android/%s/%s", user, dirs[i], pkg);
-            snprintf(paths[1], sizeof(paths[1]), "/storage/emulated/0/Android/%s/%s", dirs[i], pkg);
-            snprintf(paths[2], sizeof(paths[2]), "/sdcard/Android/%s/%s", dirs[i], pkg);
-        }
+        configure_external_paths(pkg, user);
         memcpy(g_host_root, root, sizeof(g_host_root));
         copy_jstring(env, de_root, g_host_de_root, sizeof(g_host_de_root));
         if (g_host_de_root[0] == '\0') {

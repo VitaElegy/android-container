@@ -5,6 +5,7 @@ import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.location.LocationRequest;
 import android.location.OnNmeaMessageListener;
 import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
@@ -68,6 +69,7 @@ public final class LocationConsistencyProbe {
     private static final int MAX_GNSS_CYCLES = 8;
     /** P5-PROBE-6：负例必须覆盖的 GNSS snapshot 数（采集窗口约 4 个 1 Hz 周期）。 */
     private static final int REQUIRED_GNSS_CYCLES = 4;
+    private static final int REQUIRED_GPS_UPDATES = 3;
     private static final int MAX_UPDATES = 8;
     private static final int MAX_WIFI_APS = 64;
     /** 采集窗口：最多 4.5 s，随后再留一拍。 */
@@ -375,6 +377,9 @@ public final class LocationConsistencyProbe {
         boolean gnssRegistered = false;
         boolean nmeaRegistered = false;
         boolean locRegistered = false;
+        final boolean fourCycleScene = "neg_gnss_cell_mismatch".equals(mScene);
+        final int needGnss = fourCycleScene ? REQUIRED_GNSS_CYCLES : 1;
+        final int needGps = fourCycleScene ? REQUIRED_GNSS_CYCLES : REQUIRED_GPS_UPDATES;
         // P5-PROBE-3：GNSS / NMEA / location-update 三个注册与一次性 current 请求
         // 全部使用 cbDispatch，必须和 drain teardown 处于同一个 try/finally 作用域；
         // 任一注册抛异常也不会绕过 awaitTermination。
@@ -387,8 +392,11 @@ public final class LocationConsistencyProbe {
             }
             // Observe GPS before subscribing to sentences that require a matching fix.
             try {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f,
-                        cbDispatch, listener);
+                // Bound the request to the scene's exact sample budget. The four-cycle
+                // scene needs an independent GPS fix for the fourth NMEA cycle as well.
+                LocationRequest request = new LocationRequest.Builder(500L)
+                        .setMaxUpdates(needGps).build();
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, request, cbDispatch, listener);
                 locRegistered = true;
             } catch (Throwable t) {
                 Log.w(TAG, "LOC_COLLECT_LOC_REG_FAIL " + t);
@@ -404,8 +412,6 @@ public final class LocationConsistencyProbe {
             getCurrent(lm, LocationManager.GPS_PROVIDER, cbDispatch);
             getCurrent(lm, "fused", cbDispatch);
             long deadline = System.currentTimeMillis() + COLLECT_MS;
-            final int needGnss = "neg_gnss_cell_mismatch".equals(mScene)
-                    ? REQUIRED_GNSS_CYCLES : 1;
             while (System.currentTimeMillis() < deadline) {
                 int nmeaCount;
                 int updateCount;
@@ -417,7 +423,7 @@ public final class LocationConsistencyProbe {
                 synchronized (mGnssCycles) {
                     gnssCount = mGnssCycles.size();
                 }
-                if (updateCount >= 3 && nmeaCount >= 12
+                if (updateCount >= needGps && nmeaCount >= 12
                         && gnssLatch.getCount() == 0 && gnssCount >= needGnss) {
                     break;
                 }

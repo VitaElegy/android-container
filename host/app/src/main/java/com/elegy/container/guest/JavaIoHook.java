@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 1) Redirecting guest internal data paths ({@code /data/user/<u|0>/<pkg>},
  *    {@code /data/data/<pkg>}, {@code /data/user_de/<u|0>/<pkg>}) and scoped
  *    external storage paths into the guest sandbox ({@code <guestDataDir>},
- *    {@code <deDataDir>}, {@code <guestDataDir>/ext});
+ *    {@code <deDataDir>}, {@code <guestDataDir>/ext} and {@code <guestDataDir>/ext_media});
  * 2) Redirecting {@code /proc/self/cmdline} and {@code /proc/<pid>/cmdline} to
  *    a slot-private cmdline file without mutating kernel argv0;
  * 3) Sealing guest dynamic code on write-close and rename, never on metadata reads.
@@ -328,14 +328,7 @@ public final class JavaIoHook {
         if (userId != 0) {
             list.add(new PathRule("/data/user_de/0/" + guestPkg, effectiveDe));
         }
-        list.add(new PathRule("/storage/emulated/" + userId + "/Android/data/" + guestPkg, extRoot));
-        list.add(new PathRule("/storage/emulated/" + userId + "/Android/obb/" + guestPkg, extRoot));
-        if (userId != 0) {
-            list.add(new PathRule("/storage/emulated/0/Android/data/" + guestPkg, extRoot));
-            list.add(new PathRule("/storage/emulated/0/Android/obb/" + guestPkg, extRoot));
-        }
-        list.add(new PathRule("/sdcard/Android/data/" + guestPkg, extRoot));
-        list.add(new PathRule("/sdcard/Android/obb/" + guestPkg, extRoot));
+        java.util.Collections.addAll(list, GuestExternalStorage.rules(guestPkg, userId, extRoot));
         return list.toArray(new PathRule[0]);
     }
 
@@ -350,7 +343,7 @@ public final class JavaIoHook {
         return null;
     }
 
-    private static String matchPrefix(String path, String prefix) {
+    static String matchPrefix(String path, String prefix) {
         if (!path.startsWith(prefix)) return null;
         int len = prefix.length();
         if (path.length() == len) return "";

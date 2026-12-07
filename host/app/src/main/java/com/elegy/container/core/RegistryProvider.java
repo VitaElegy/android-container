@@ -1172,7 +1172,6 @@ public class RegistryProvider extends ContentProvider {
         }
         final String process = normProcess(pkg, extras.getString("process"));
         final long loadRegistryVersion = extras.getLong("registryVersion", 0L);
-        final String pk = pkgKey(pkg, process);
         DiagRecorder.step(DiagStage.REGISTRY_ALLOC, "ALLOC_START", pkg, true);
         String[] splits = extras.getStringArray("splits");
         final int splitCount = splits == null ? 0 : splits.length;
@@ -1306,6 +1305,45 @@ public class RegistryProvider extends ContentProvider {
                 }
             }
         }
+        SlotLoadRequest request = new SlotLoadRequest(apk, pkg, process, digest, splits,
+                apkPfd, splitPfds, snapshotExpectations, caller, explicitLoad, publishVersion,
+                loadRegistryVersion);
+        try {
+            return loadReservedSlot(request, verifyPublished);
+        } catch (SlotAuthUnavailable e) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw e;
+            }
+            // A surviving slot retains the dead registry's credentials and must not be
+            // reauthenticated in place. Its failed attempt already initiated recycling.
+            // No load ticket or FD has been sent. Reserve again after death, using the
+            // same pinned snapshot without republishing over a concurrent version change.
+            Log.i(TAG, "SLOT_LOAD_RETRY reason=auth_before_dispatch");
+            return loadReservedSlot(request, publishVersion || verifyPublished);
+        }
+    }
+
+    private static final class SlotAuthUnavailable extends IllegalStateException {
+        SlotAuthUnavailable() {
+            super("ERR_AUTH:slot");
+        }
+    }
+
+    private record SlotLoadRequest(String apk, String pkg, String process, String digest,
+                                   String[] splits, android.os.ParcelFileDescriptor apkPfd,
+                                   android.os.ParcelFileDescriptor[] splitPfds,
+                                   Bundle snapshotExpectations, CallerReservation caller,
+                                   boolean explicitLoad, boolean publishVersion,
+                                   long loadRegistryVersion) {}
+
+    private Bundle loadReservedSlot(SlotLoadRequest request, boolean verifyPublished)
+            throws Exception {
+        String pkg = request.pkg;
+        String process = request.process;
+        String digest = request.digest;
+        String id = slotId(pkg, process);
+        String key = id + "#" + digest;
+        CallerReservation caller = request.caller;
         SlotRecord rec;
         final Object mon = monitorFor(id);
         int waitMs = 0;
@@ -1408,17 +1446,17 @@ public class RegistryProvider extends ContentProvider {
                 rec.controlBinder = binder;
             }
             Bundle in = new Bundle();
-            in.putString("apk", apk);
+            in.putString("apk", request.apk);
             in.putString("pkg", pkg);
             in.putInt("slot", slot);
             in.putInt("generation", gen);
             in.putString("contentDigest", digest);
             in.putString(GuestRestart.PROOF, rec.restartProof);
-            in.putBoolean("explicitLoad", explicitLoad);
+            in.putBoolean("explicitLoad", request.explicitLoad);
             // P5-REG-2：期望元数据已在任何发布/回收之前完成校验，这里只下发。
-            in.putAll(snapshotExpectations);
-            if (splits != null) {
-                in.putStringArray("splits", splits);
+            in.putAll(request.snapshotExpectations);
+            if (request.splits != null) {
+                in.putStringArray("splits", request.splits);
             }
             if (process != null && !process.isEmpty()) {
                 in.putString("process", process);
@@ -1452,7 +1490,7 @@ public class RegistryProvider extends ContentProvider {
                 // P5-REG P1：绝不向槽位发起未鉴权的强制重登记。能力令牌是唯一凭据，
                 // 缺失即 fail-closed；上层回收槽位进程后由 onCreate 的 bootstrap 重建。
                 Log.w(TAG, "REGISTRY_SLOT_TOKEN_MISSING slot=" + slot + " pid=" + rec.pid);
-                throw new IllegalStateException("ERR_AUTH:slot");
+                throw new SlotAuthUnavailable();
             }
             in.putString(EXTRA_SLOT_TOKEN, slotToken);
             // P5-REG-3：等待槽位授权恢复后必须重新在锁内复核调用者预留，并在同一
@@ -1468,11 +1506,11 @@ public class RegistryProvider extends ContentProvider {
                         com.elegy.container.stub.BaseStubProvider.M_LOAD_GUEST, rec, caller));
             }
             // 只读 FD 原样下传：装载端拿到的副本必须与校验时是同一个 inode。
-            if (apkPfd != null) {
-                in.putParcelable("apk_pfd", apkPfd);
+            if (request.apkPfd != null) {
+                in.putParcelable("apk_pfd", request.apkPfd);
             }
-            if (splitPfds != null && splitPfds.length > 0) {
-                in.putParcelableArray("split_pfds", splitPfds);
+            if (request.splitPfds.length > 0) {
+                in.putParcelableArray("split_pfds", request.splitPfds);
             }
             long t0 = System.currentTimeMillis();
             Bundle res = callSlot(slotUri,
@@ -1517,7 +1555,7 @@ public class RegistryProvider extends ContentProvider {
                 // 在途握手期间主包可能已换版：提交 READY 前必须在锁内
                 // 复核 digest 仍等于该包当前发布版本，旧版本一律拒绝并回收。
                 // 显式装载（刚发布自身版本）与 ensure（只读已发布版本）都必须过这一关。
-                if (publishVersion || verifyPublished) {
+                if (request.publishVersion || verifyPublished) {
                     ContentVersion current = sPublished.get(pkg);
                     if (current == null || !current.digest.equals(rec.digest)) {
                         rec.expired = true;
@@ -1542,18 +1580,19 @@ public class RegistryProvider extends ContentProvider {
                     throw new IllegalStateException("ERR_STALE:registryVersion");
                 }
                 out.putLong("registryVersion", readyProfile.version);
-                if (readyProfile.version > loadRegistryVersion) {
+                if (readyProfile.version > request.loadRegistryVersion) {
                     Log.i(TAG, "SLOT_READY_REGISTRY_RECONCILE pkg=" + pkg
-                            + " slot=" + slot + " loaded=" + loadRegistryVersion
+                            + " slot=" + slot + " loaded=" + request.loadRegistryVersion
                             + " current=" + readyProfile.version);
                 }
                 rec.state = READY;
                 rec.pid = loadedPid;
                 rec.result = new Bundle(out);
                 synchronized (sApk) {
-                    sApk.put(pk, apk);
-                    if (splits != null) {
-                        sSplits.put(pk, splits);
+                    String pk = pkgKey(pkg, process);
+                    sApk.put(pk, request.apk);
+                    if (request.splits != null) {
+                        sSplits.put(pk, request.splits);
                     } else {
                         sSplits.remove(pk);
                     }
@@ -2839,6 +2878,7 @@ public class RegistryProvider extends ContentProvider {
             throw new SecurityException("host control auth denied: caller is not host main process");
         }
         final int callerPid = Binder.getCallingPid();
+        final String previousToken = extras.getString(EXTRA_HOST_TOKEN);
         synchronized (sAuthLock) {
             if (sHostMainPid != 0 && sHostMainPid != callerPid) {
                 // 旧主进程仍活着时绝不允许第二个 PID 抢注；只有控制 Binder
@@ -2850,6 +2890,13 @@ public class RegistryProvider extends ContentProvider {
                 sHostMainPid = 0;
                 sHostTokenHash = null;
                 sHostControlBinder = null;
+            }
+            // Idempotent preflight for an already authenticated host. On a new :hs instance
+            // there is no hash, so the normal PID pinning and death-link registration run below.
+            if (sHostMainPid == callerPid && sHostControlBinder == control
+                    && sHostTokenHash != null && previousToken != null && !previousToken.isEmpty()
+                    && java.security.MessageDigest.isEqual(sha256(previousToken), sHostTokenHash)) {
+                return hostAuthReceipt(callerPid, previousToken);
             }
             sHostMainPid = callerPid;
             sHostControlBinder = control;
@@ -2874,13 +2921,17 @@ public class RegistryProvider extends ContentProvider {
                 sHostControlBinder = null;
                 throw new SecurityException("host control auth denied: death link failed", t);
             }
-            Bundle out = new Bundle();
-            out.putString(EXTRA_HOST_TOKEN, token);
-            out.putBoolean("registered", true);
-            out.putInt("hostMainPid", callerPid);
             Log.i(TAG, "REGISTRY_HOST_AUTH pid=" + callerPid + " tokenSet=true");
-            return out;
+            return hostAuthReceipt(callerPid, token);
         }
+    }
+
+    private static Bundle hostAuthReceipt(int callerPid, String token) {
+        Bundle out = new Bundle();
+        out.putString(EXTRA_HOST_TOKEN, token);
+        out.putBoolean("registered", true);
+        out.putInt("hostMainPid", callerPid);
+        return out;
     }
 
     // ------------------------------------------------------------ 特权调度门禁

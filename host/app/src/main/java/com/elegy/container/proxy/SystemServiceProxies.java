@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.guest.GuestExternalStorage;
 import com.elegy.container.guest.GuestRuntime;
 
 import java.lang.reflect.InvocationHandler;
@@ -464,7 +465,7 @@ final class SystemServiceProxies {
         GuestRuntime.log("PROXY_IMM installed base=" + base.getClass().getName());
     }
 
-    /** 代理 IStorageManager（mount）：本地处理客体外置目录 mkdirs，避免 Scoped Storage 包名校验失败。 */
+    /** ContextImpl must not send app-specific guest paths to vold under the host UID. */
     static void installStorageManager(GuestRuntime rt) throws Exception {
         Class<?> binderCls = Class.forName("android.os.IBinder");
         Object binder = HiddenApi.callStatic("android.os.ServiceManager", "getService",
@@ -475,42 +476,42 @@ final class SystemServiceProxies {
         }
         Class<?> stub = Class.forName("android.os.storage.IStorageManager$Stub");
         Object base = stub.getMethod("asInterface", binderCls).invoke(null, binder);
-        final String extRoot = new java.io.File(rt.ai.dataDir, "ext").getAbsolutePath();
-        final String p1 = "/storage/emulated/0/Android/data/" + rt.pkg;
-        final String p2 = "/sdcard/Android/data/" + rt.pkg;
+        var external = new GuestExternalStorage(
+                rt.pkg, android.os.Process.myUid() / 100000, rt.ai.dataDir);
         Object proxy = ProxySupport.newProxy("android.os.storage.IStorageManager",
                 (p, method, args) -> {
-                    String mName = method.getName();
-                    if ("mkdirs".equals(mName) && args != null && args.length >= 2
-                            && args[0] instanceof String && args[1] instanceof String) {
-                        String callPkg = (String) args[0];
-                        String appPath = (String) args[1];
-                        if (rt.pkg.equals(callPkg)) {
-                            String suffix = null;
-                            if (appPath.equals(p1) || appPath.startsWith(p1 + "/")) {
-                                suffix = appPath.substring(p1.length());
-                            } else if (appPath.equals(p2) || appPath.startsWith(p2 + "/")) {
-                                suffix = appPath.substring(p2.length());
-                            }
-                            if (suffix != null) {
-                                java.io.File target = new java.io.File(extRoot + suffix);
-                                //noinspection ResultOfMethodCallIgnored
-                                target.mkdirs();
-                                if (target.isDirectory()) {
-                                    return null;
-                                }
-                            }
-                        }
+                    if (handleGuestStorageDirectory(external, rt.pkg, rt.hostPkg, method, args)) {
+                        return null;
                     }
-                    try {
-                        return method.invoke(base, CallerArguments.rewrite(rt, method, args));
-                    } catch (InvocationTargetException ite) {
-                        throw ite.getTargetException();
-                    }
+                    return ProxySupport.invoke(base, method, CallerArguments.rewrite(rt, method, args));
                 });
         boolean cached = ProxySupport.replaceCachedService("mount", binder, proxy, "android.os.storage.IStorageManager");
+        // The app Context may have acquired the manager before ServiceManager's cache was replaced.
+        android.os.storage.StorageManager manager =
+                rt.appContext.getSystemService(android.os.storage.StorageManager.class);
+        if (manager != null) {
+            HiddenApi.setField(manager, "mStorageManager", proxy);
+        }
         DiagRecorder.recordProxyStatus("STORAGE", cached, "ServiceManager.sCache unavailable");
         GuestRuntime.log("PROXY_STORAGE installed base=" + base.getClass().getName());
+    }
+
+    static boolean handleGuestStorageDirectory(GuestExternalStorage external,
+                                               String guest, String host, Method method,
+                                               Object[] args) {
+        if (args == null || method.getReturnType() != void.class) return false;
+        // StorageManager uses Context.getOpPackageName(), which is normally the host package.
+        // fixupAppDir has no caller slot. Match the guest's path before servicing either RPC.
+        if ("mkdirs".equals(method.getName()) && args.length == 2
+                && (guest.equals(args[0]) || host.equals(args[0]))
+                && args[1] instanceof String path) {
+            return external.ensureDirectory(path);
+        }
+        if ("fixupAppDir".equals(method.getName()) && args.length == 1
+                && args[0] instanceof String path) {
+            return external.ensureDirectory(path);
+        }
+        return false;
     }
 
     /** 代理 IClipboard（clipboard）：将调用方包名改写为宿主，保障容器内复制/粘贴可用。 */

@@ -2369,7 +2369,7 @@ def parse_scene(scene, run_id, diag_events, log_events, crash_events,
 
 
 def _prepare_role(scene, role, rd, log_date, hs, tz_off, errs):
-    _check_samples(rd, errs, log_date, tz_off)
+    _check_samples(rd, scene, errs, log_date, tz_off)
     _check_radio_identity(scene, role, rd, errs)
     cycles = _build_nmea_cycles(rd, errs)
     rd.cycles = cycles
@@ -2759,7 +2759,13 @@ def _bind_snapshots(roles_data, hs, host_roles, errs):
 
 # ---------------------------------------------------------------- 采样 / 时钟
 
-def _check_samples(rd, errs, log_date, tz_off):
+def _listener_sample_count(scene):
+    # The four-cycle GNSS fault scene still requires an independent GPS timestamp
+    # for each complete NMEA cycle. Keep exact cardinality in every scene.
+    return 4 if scene == "neg_gnss_cell_mismatch" else 3
+
+
+def _check_samples(rd, scene, errs, log_date, tz_off):
     seqs = [s.seq for s in rd.samples]
     if seqs != list(range(1, len(seqs) + 1)):
         errs.append("sample_seq:%s" % seqs)
@@ -2769,7 +2775,7 @@ def _check_samples(rd, errs, log_date, tz_off):
     expected = {("last", "gps"): 1, ("last", "fused"): 1,
                 ("last", "network"): 1, ("last", "passive"): 1,
                 ("current", "gps"): 1, ("current", "fused"): 1,
-                ("listener", "gps"): 3}
+                ("listener", "gps"): _listener_sample_count(scene)}
     if counts != expected:
         errs.append("sample_cardinality:%s" % counts)
     walls = [s.wall for s in rd.samples]
@@ -4945,7 +4951,7 @@ class Synth(object):
                      ("last", "passive", 30, 0.000002, 0.000003, 4.4),
                      ("current", "gps", 1000, 0.000001, 0.000001, 4.2),
                      ("current", "fused", 1010, 0.000003, 0.000004, 4.3)]
-            for k in range(1, 4):
+            for k in range(1, _listener_sample_count(self.scene) + 1):
                 specs.append(("listener", "gps", 1000 + k * 1000,
                               0.00001 * k, 0.000013 * k, 4.2))
             for source, req, off, dlat, dlon, acc in specs:
@@ -4991,8 +4997,9 @@ class Synth(object):
         for s in self.samples[role]:
             self._d(s["line"])
         bad = sc == "neg_bad_nmea_checksum"
+        updates = _listener_sample_count(sc)
         nseq = 0
-        for k in range(1, 4):
+        for k in range(1, updates + 1):
             wall = self._wall(1000 + k * 1000)
             base = BASE[role]
             gga = _gga_line(wall, base["lat"] + 0.00001 * k,
@@ -5010,7 +5017,7 @@ class Synth(object):
                 self._d("LOC_NMEA_RAW %s seq=%d cbTimeMs=%d sentence=%s"
                         % (common, nseq, wall, sent))
         for k in range(1, 5):
-            wall = self._wall(1000 * k)
+            wall = self._wall(1000 * (k + (1 if updates == 4 else 0)))
             boot = self._boot(wall, 9) + 5_000_000
             self._d("LOC_GNSS_CYCLE %s cbSeq=%d recvWallMs=%d recvBootNs=%d "
                     "count=12 gps=8 used=8" % (common, k, wall, boot))
@@ -5073,12 +5080,14 @@ class Synth(object):
                     % (marker, common, dist, dt, note, g["lat"], g["lon"],
                        own_el, peer["lat"], peer["lon"], peer["elapsed"]))
             self._l("%s %s diag=true" % (marker, common), role)
-        invalid = 18 if bad else 0
-        self._l("LOC_COLLECT %s samples=9 updates=3 nmea=18 gnssCycles=4 "
-                "diag=true" % common, role)
-        self._l("LOC_NMEA %s types=5 lines=18 invalid=%d"
-                % (common, invalid), role)
-        elig = dict(L01=9, L02=9, L03=6, L04=3, L05=2, L06=3, L07=18, L08=13)
+        samples = len(self.samples[role])
+        invalid = nseq if bad else 0
+        self._l("LOC_COLLECT %s samples=%d updates=%d nmea=%d gnssCycles=4 "
+                "diag=true" % (common, samples, updates, nseq), role)
+        self._l("LOC_NMEA %s types=5 lines=%d invalid=%d"
+                % (common, nseq, invalid), role)
+        elig = dict(L01=samples, L02=samples, L03=6, L04=3, L05=updates - 1,
+                    L06=updates, L07=nseq, L08=3 * updates + 4)
         target = NEG_TARGET.get(sc)
         for rule in RULES:
             st = "HIT" if (target == rule and role == "main") else "CLEAR"
@@ -5959,6 +5968,7 @@ SELFTEST_CASE_IDS = (
     "glonass_grid_bad",
     "mismatch_bds_unshifted",
     "mismatch_glo_unshifted",
+    "mismatch_missing_fourth_gps_fix",
     "gnss_empty_cycle",
     "cell_dup",
     "wifi_conn_dup",
@@ -6519,6 +6529,10 @@ def run_selftest():
             _replace_all(ls, "constellation=3 svid=8", "constellation=3 svid=3"),
             "constellation=3 svid=9", "constellation=3 svid=4"),
         expect=("gnss_svid_injection",))
+    add("mismatch_missing_fourth_gps_fix", "neg_gnss_cell_mismatch",
+        mutate_diag=lambda ls: _drop(
+            ls, "source=listener reqProvider=gps retProvider=gps seq=10 "),
+        expect=("nmea_utc_misaligned", "seq19"))
     add("gnss_empty_cycle", "coherent",
         mutate_diag=lambda ls: [x for x in ls
                                 if not ("LOC_GNSS_SAT" in x

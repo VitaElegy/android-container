@@ -323,6 +323,25 @@ static void test_dcl(int dirfd) {
     assert(hook_rmdir(GUEST "/code_cache") == 0);
 }
 
+static void test_external_aliases(void) {
+    char mapped[PATH_MAX], expected[PATH_MAX];
+    configure_external_paths("example.guest", 12);
+    join(expected, "ext/files/data");
+    assert(map_guest_path("/storage/emulated/12/Android/data/example.guest/files/data",
+                          mapped, sizeof(mapped), NULL) == 1 && strcmp(mapped, expected) == 0);
+    assert(map_guest_path("/sdcard/Android/obb/example.guest/files/data",
+                          mapped, sizeof(mapped), NULL) == 1 && strcmp(mapped, expected) == 0);
+    join(expected, "ext_media");
+    assert(map_guest_path("/mnt/user/12/primary/Android/media/example.guest",
+                          mapped, sizeof(mapped), NULL) == 1 && strcmp(mapped, expected) == 0);
+    assert(map_guest_path("/storage/self/primary/Android/media/example.guest",
+                          mapped, sizeof(mapped), NULL) == 1 && strcmp(mapped, expected) == 0);
+    assert(map_guest_path("/storage/emulated/13/Android/data/example.guest",
+                          mapped, sizeof(mapped), NULL) == 0);
+    assert(map_guest_path("/storage/emulated/12/Android/data/example.guest.other",
+                          mapped, sizeof(mapped), NULL) == 0);
+}
+
 int main(int argc, char **argv) {
     char host[PATH_MAX];
     assert(argc == 2 && realpath(argv[1], host) != NULL);
@@ -340,6 +359,7 @@ int main(int argc, char **argv) {
     test_other_path_calls();
     test_temp();
     test_dcl(dirfd);
+    test_external_aliases();
     assert(hook_remove(GUEST "/file") == 0 && close(dirfd) == 0);
     puts("PASS io_hook stdio/remove, links/stat/time/truncate, temp canaries, DCL");
     return 0;
