@@ -81,11 +81,13 @@ extern int __system_property_get(const char *name, char *value);
 static char g_prefix_data[CONTAINER_PATH_MAX];   /* /data/data/<guest> */
 static char g_prefix_user0[CONTAINER_PATH_MAX];  /* /data/user/0/<guest> */
 static char g_prefix_userde[CONTAINER_PATH_MAX]; /* /data/user_de/0/<guest> */
+static char g_guest_canonical[CONTAINER_PATH_MAX];
+static char g_prefix_de_current[CONTAINER_PATH_MAX];
+static char g_external[6][CONTAINER_PATH_MAX];
 static char g_host_root[CONTAINER_PATH_MAX];
 static char g_host_root_alias[CONTAINER_PATH_MAX]; /* /data/data 形式（内核 canonical） */
 static char g_host_de_root[CONTAINER_PATH_MAX];
 static char g_cmdline_path[CONTAINER_PATH_MAX];
-static char g_guest_canonical[CONTAINER_PATH_MAX]; /* /data/user/0/<pkg> */
 static volatile int g_enabled = 0;
 static size_t g_page_size = 0;
 
@@ -131,39 +133,26 @@ static const char *redirect_path(const char *path, char *out, size_t out_size) {
         }
         return NULL;
     }
-    if (path[0] == '/' && strncmp(g_prefix_data, "/data/data/", 11) == 0 && g_prefix_data[11] != '\0') {
-        const char *gpkg = g_prefix_data + 11;
-        char ext1[256];
-        char ext2[256];
-        snprintf(ext1, sizeof(ext1), "/storage/emulated/0/Android/data/%s", gpkg);
-        snprintf(ext2, sizeof(ext2), "/sdcard/Android/data/%s", gpkg);
-        const char *ext_suffix = NULL;
-        if (has_prefix(path, ext1)) {
-            ext_suffix = path + strlen(ext1);
-        } else if (has_prefix(path, ext2)) {
-            ext_suffix = path + strlen(ext2);
-        }
-        if (ext_suffix != NULL) {
-            int n = snprintf(out, out_size, "%s/ext%s", g_host_root, ext_suffix);
-            if (n > 0 && (size_t) n < out_size) {
-                return out;
-            }
-            return NULL;
+    for (size_t i = 0; i < sizeof(g_external) / sizeof(g_external[0]); ++i) {
+        if (has_prefix(path, g_external[i])) {
+            const char *suffix = path + strlen(g_external[i]);
+            int n = snprintf(out, out_size, "%s/ext%s", g_host_root, suffix);
+            return n > 0 && (size_t)n < out_size ? out : NULL;
         }
     }
-    if (!has_prefix(path, g_prefix_data) && !has_prefix(path, g_prefix_user0)
-            && !has_prefix(path, g_prefix_userde)) {
-        return NULL;
-    }
+    const char *prefixes[] = {g_prefix_data, g_prefix_user0, g_guest_canonical,
+                              g_prefix_userde, g_prefix_de_current};
     const char *suffix = NULL;
-    if (has_prefix(path, g_prefix_data)) {
-        suffix = path + strlen(g_prefix_data);
-    } else if (has_prefix(path, g_prefix_user0)) {
-        suffix = path + strlen(g_prefix_user0);
-    } else {
-        suffix = path + strlen(g_prefix_userde);
+    const char *host_root = g_host_root;
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+        if (has_prefix(path, prefixes[i])) {
+            suffix = path + strlen(prefixes[i]);
+            if (prefixes[i] == g_prefix_userde || prefixes[i] == g_prefix_de_current)
+                host_root = g_host_de_root;
+            break;
+        }
     }
-    const char *host_root = has_prefix(path, g_prefix_userde) ? g_host_de_root : g_host_root;
+    if (suffix == NULL) return NULL;
     size_t root = strlen(host_root);
     size_t rest = strlen(suffix);
     if (root == 0 || root + rest + 1 > out_size) {
@@ -200,7 +189,7 @@ static int reverse_path(const char *path, char *out, size_t out_size) {
     }
     return reverse_from_root(path, g_host_root, g_guest_canonical, out, out_size)
             || reverse_from_root(path, g_host_root_alias, g_guest_canonical, out, out_size)
-            || reverse_from_root(path, g_host_de_root, g_prefix_userde, out, out_size);
+            || reverse_from_root(path, g_host_de_root, g_prefix_de_current, out, out_size);
 }
 
 /* ------------------------------------------------------------------ GOT patch */
@@ -2369,9 +2358,21 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
         snprintf(g_prefix_user0, sizeof(g_prefix_user0), "/data/user/0/%s", pkg);
         snprintf(g_prefix_userde, sizeof(g_prefix_userde), "/data/user_de/0/%s", pkg);
 
-        snprintf(g_guest_canonical, sizeof(g_guest_canonical), "/data/user/0/%s", pkg);
+        unsigned user = (unsigned)getuid() / 100000U;
+        snprintf(g_guest_canonical, sizeof(g_guest_canonical), "/data/user/%u/%s", user, pkg);
+        snprintf(g_prefix_de_current, sizeof(g_prefix_de_current), "/data/user_de/%u/%s", user, pkg);
+        const char *dirs[] = {"data", "obb"};
+        for (size_t i = 0; i < 2; ++i) {
+            char (*paths)[CONTAINER_PATH_MAX] = &g_external[i * 3];
+            snprintf(paths[0], sizeof(paths[0]), "/storage/emulated/%u/Android/%s/%s", user, dirs[i], pkg);
+            snprintf(paths[1], sizeof(paths[1]), "/storage/emulated/0/Android/%s/%s", dirs[i], pkg);
+            snprintf(paths[2], sizeof(paths[2]), "/sdcard/Android/%s/%s", dirs[i], pkg);
+        }
         memcpy(g_host_root, root, sizeof(g_host_root));
         copy_jstring(env, de_root, g_host_de_root, sizeof(g_host_de_root));
+        if (g_host_de_root[0] == '\0') {
+            snprintf(g_host_de_root, sizeof(g_host_de_root), "%s", root);
+        }
         copy_jstring(env, cmdline_path, g_cmdline_path, sizeof(g_cmdline_path));
         g_host_root_alias[0] = '\0';
         if (strncmp(root, "/data/user/0/", 13) == 0) {

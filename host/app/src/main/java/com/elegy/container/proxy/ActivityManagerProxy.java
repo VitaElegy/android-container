@@ -18,6 +18,7 @@ import android.os.IBinder;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.SystemRecordLock;
 import com.elegy.container.core.RegistryProvider;
 import com.elegy.container.guest.GuestBroadcast;
 import com.elegy.container.guest.GuestRuntime;
@@ -105,6 +106,28 @@ final class ActivityManagerProxy implements InvocationHandler {
         }
         args = GuestFileGrants.grantArguments(mRt, method, args);
         args = CallerArguments.rewrite(mRt, method, args);
+        if ("cancelIntentSender".equals(name) && args != null && args.length == 1
+                && args[0] instanceof android.os.IInterface sender) {
+            Object[] call = args;
+            try {
+                return SystemRecordLock.BROADCASTS.run(() -> {
+                    Object result = method.invoke(mBase, call);
+                    revokeBroadcast(sender.asBinder());
+                    return result;
+                });
+            } catch (java.lang.reflect.InvocationTargetException ex) {
+                throw ex.getCause();
+            }
+        }
+        if (name.startsWith("getIntentSender") && args != null && args.length > 0
+                && Integer.valueOf(PI_BROADCAST).equals(args[0])) {
+            for (int i = 1; i + 2 < args.length; i++) {
+                if (!(args[i] instanceof Intent[] intents) || intents.length != 1 || intents[0] == null
+                        || intents[0].getSelector() != null) continue;
+                BinaryManifest.Component receiver = resolveGuestComponent(intents[0], "receiver");
+                if (receiver != null) return broadcastSender(method, args, i, receiver);
+            }
+        }
         ComponentName logicalService = rewriteServiceRecord(name, args);
         boolean rewritten = logicalService != null;
         boolean pending = rewritePendingIntents(name, args);
@@ -271,9 +294,6 @@ final class ActivityManagerProxy implements InvocationHandler {
                     case PI_FOREGROUND_SERVICE:
                         stub = pendingService(real);
                         break;
-                    case PI_BROADCAST:
-                        stub = pendingBroadcast(real);
-                        break;
                     default:
                         continue; // Includes activity result; its token already identifies the target.
                 }
@@ -366,23 +386,103 @@ final class ActivityManagerProxy implements InvocationHandler {
         return stub;
     }
 
-    private Intent pendingBroadcast(Intent real) {
-        BinaryManifest.Component target = resolveGuestComponent(real, "receiver");
-        // Private receiver dispatch requires the target runtime's sender capability.
-        // Never guess or impersonate another process's capability for a broadcast PI.
-        if (target == null || !processOf(target).equals(mRt.ai.processName)) return null;
+    private Object broadcastSender(Method method, Object[] args, int index, BinaryManifest.Component target)
+            throws Throwable {
+        Intent real = ((Intent[]) args[index])[0];
+        boolean implicit = real.getComponent() == null;
+        int flags = (int) args[index + 2]
+                & ~(Intent.FILL_IN_COMPONENT | Intent.FILL_IN_PACKAGE | Intent.FILL_IN_SELECTOR);
+        int requestCode = (int) args[index - 1];
+        int identityFlags = flags & ~(android.app.PendingIntent.FLAG_NO_CREATE
+                | android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_CANCEL_CURRENT);
+        String nonce = java.util.UUID.randomUUID().toString();
         Intent stub = ProxySupport.copyGuestIntent(real);
-        int slot = targetSlot(stub, processOf(target));
-        if (slot < 0) return null;
-        String cls = real.getComponent() == null ? null : target.name;
+        // Keep guest Parcelables lazy while the cold router reads its SDK-only header.
+        Bundle payload = stub.getExtras();
+        stub.replaceExtras((Bundle) null);
+        if (payload != null) stub.putExtra("_c_pi_payload", payload);
+        if (args[index + 1] instanceof String[] types && types.length == 1 && types[0] != null
+                && !types[0].equals(real.getType())) {
+            stub.putExtra("_c_pi_restore_type", true);
+            stub.putExtra("_c_pi_type", real.getType());
+            stub.setDataAndType(stub.getData(), types[0]);
+        }
         stub.setPackage(mRt.hostPkg);
-        stub.setClassName(mRt.hostPkg, mRt.hostPkg + ".stub.StubPendingReceiver$P" + slot);
-        stub.setIdentifier(pendingIdentifier("broadcast", cls, mRt.generation, real));
+        stub.setClassName(mRt.hostPkg, com.elegy.container.stub.StubPendingReceiver.Router.class.getName());
+        // Independent of physical slot/generation, including FLAG_NO_CREATE lookups after recycling.
+        stub.setIdentifier("pi:broadcast:" + mRt.pkg + ":" + (implicit ? "filter" : target.name)
+                + ":" + (real.getIdentifier() == null ? "" : "id:" + real.getIdentifier()));
         stub.putExtra("_c_pi_pkg", mRt.pkg);
-        stub.putExtra("_c_pi_sender", mRt.pendingBroadcastToken);
-        stub.putExtra("_c_pi_receiver", cls); // null: keep local IntentFilter fan-out.
+        stub.putExtra("_c_pi_receiver", target.name);
+        stub.putExtra("_c_pi_implicit", implicit);
+        stub.putExtra("_c_pi_ticket", nonce);
+        stub.putExtra("_c_pi_request", requestCode);
+        stub.putExtra("_c_pi_flags", identityFlags);
+        stub.putExtra("_c_pi_filter", stub.cloneFilter());
+        if (method.getName().equals("getIntentSenderWithFeature"))
+            stub.putExtra("_c_pi_feature", (String) args[2]);
         stub.putExtra("_c_pi_orig_id", real.getIdentifier());
-        return stub;
+        Object[] call = args.clone();
+        call[index] = new Intent[]{stub};
+        call[index + 2] = flags;
+        try {
+            return SystemRecordLock.BROADCASTS.run(() -> {
+                boolean cancel = (flags & android.app.PendingIntent.FLAG_CANCEL_CURRENT) != 0;
+                boolean update = (flags & android.app.PendingIntent.FLAG_UPDATE_CURRENT) != 0;
+                if (cancel || !update) {
+                    Object[] lookup = call.clone();
+                    lookup[index + 2] = identityFlags | android.app.PendingIntent.FLAG_NO_CREATE;
+                    Object old = method.invoke(mBase, lookup);
+                    if (cancel && old instanceof android.os.IInterface sender) {
+                        revokeBroadcast(sender.asBinder());
+                    } else if (!cancel && (old != null || (flags & android.app.PendingIntent.FLAG_NO_CREATE) != 0)) {
+                        return old;
+                    }
+                }
+                Object result = method.invoke(mBase, call);
+                if (result instanceof android.os.IInterface sender) {
+                    Bundle in = broadcastCaller();
+                    in.putString("cls", target.name);
+                    in.putBoolean("implicit", implicit);
+                    in.putString("ticket", nonce);
+                    in.putBinder("sender", sender.asBinder());
+                    in.putInt("flags", flags);
+                    try {
+                        Bundle reply = RegistryProvider.callFromSlot(mRt.appContext,
+                                RegistryProvider.M_BROADCAST_TICKET, null, in);
+                        if (reply == null || !reply.getBoolean("ok")) throw new SecurityException("Unregistered broadcast");
+                    } catch (Exception failure) {
+                        // The system record contains the new nonce. Retire it if registration
+                        // failed, so a later get cannot reuse a sender with unverifiable extras.
+                        try {
+                            method.getDeclaringClass().getMethod("cancelIntentSender", method.getReturnType())
+                                    .invoke(mBase, sender);
+                        } catch (Exception rollback) {
+                            failure.addSuppressed(rollback);
+                        }
+                        throw failure;
+                    }
+                }
+                return result;
+            });
+        } catch (java.lang.reflect.InvocationTargetException ex) {
+            throw ex.getCause();
+        }
+    }
+
+    private Bundle broadcastCaller() {
+        Bundle in = new Bundle();
+        in.putString("pkg", mRt.pkg);
+        in.putString("process", mRt.ai.processName);
+        in.putInt("callerSlot", mRt.slot);
+        in.putInt("callerGeneration", mRt.generation);
+        return in;
+    }
+
+    private void revokeBroadcast(IBinder sender) throws android.os.RemoteException {
+        Bundle in = broadcastCaller();
+        in.putBinder("sender", sender);
+        RegistryProvider.callFromSlot(mRt.appContext, RegistryProvider.M_BROADCAST_REVOKE, null, in);
     }
 
     private String pendingIdentifier(String kind, String cls, int generation, Intent real) {

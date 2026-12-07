@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
+import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.PersistableBundle;
@@ -55,6 +56,7 @@ public class GuestGrantAndJobTest {
         public void grantUriPermission(Object caller, String pkg, Uri uri, int mode, int user) { grant = uri; }
         public void revokeUriPermission(Object caller, String pkg, Uri uri, int mode, int user) { grant = uri; }
         public void grantUriPermissionFromOwner(Object owner, int uid, String pkg, Uri uri, int flags, int src, int dst) {}
+        public List<JobInfo> getAllPendingJobs() { return scheduled == null ? List.of() : List.of(scheduled); }
         public int schedule(JobInfo job) { scheduled = job; return 1; }
     }
 
@@ -228,10 +230,7 @@ public class GuestGrantAndJobTest {
         var builder = new JobInfo.Builder(27, new ComponentName(pkg, pkg + ".Sync"))
                 .setRequiresCharging(true).setExtras(appData).setPersisted(true);
         JobInfo original = builder.build();
-        var handler = Class.forName(SystemServiceProxies.class.getName() + "$ServiceHandler")
-                .getDeclaredConstructor(GuestRuntime.class, Object.class);
-        handler.setAccessible(true);
-        var proxy = (java.lang.reflect.InvocationHandler) handler.newInstance(rt, endpoint);
+        var proxy = new GuestJobScheduler(rt, endpoint);
         var schedule = Endpoint.class.getMethod("schedule", JobInfo.class);
         proxy.invoke(null, schedule, new Object[]{original});
         JobInfo job = ProxySupport.copyParcelable(endpoint.scheduled, JobInfo.CREATOR);
@@ -275,6 +274,176 @@ public class GuestGrantAndJobTest {
         assertEquals("value", endpoint.scheduled.getTransientExtras().getString("temporary"));
         assertEquals(27, endpoint.scheduled.getExtras().getInt("_c_job_id"));
     }
+    public static class Jobs {
+        final java.util.Map<Integer, JobInfo> scheduled = new java.util.HashMap<>();
+        public List<JobInfo> getAllPendingJobs() { return new ArrayList<>(scheduled.values()); }
+        public int schedule(JobInfo job) { scheduled.put(job.getId(), job); return 1; }
+        public int enqueue(JobInfo job, android.app.job.JobWorkItem work) { return schedule(job); }
+        public void cancel(int id) { scheduled.remove(id); }
+        public JobInfo getPendingJob(int id) { return scheduled.get(id); }
+        public void cancelAll() { fail("host-wide cancellation"); }
+    }
+
+    public static class JobRegistry extends com.elegy.container.core.RegistryProvider {
+        String process;
+        @Override public Bundle call(String method, String arg, Bundle in) {
+            assertEquals(M_ENSURE_GUEST_PROCESS, method);
+            Bundle ready = new Bundle();
+            process = in.getString("process");
+            ready.putString("process", process);
+            ready.putInt("slot", 5);
+            ready.putBoolean("ok", true);
+            return ready;
+        }
+    }
+
+    private static Object jobCall(GuestJobScheduler handler, String name, Class<?>[] types, Object... args)
+            throws Throwable {
+        return handler.invoke(null, Jobs.class.getMethod(name, types), args);
+    }
+
+    @Test public void crossProcessAndCollidingJobsKeepIndependentSystemRecords() throws Throwable {
+        var registry = org.robolectric.Robolectric.buildContentProvider(JobRegistry.class)
+                .create(JobRegistry.AUTHORITY).get();
+        Jobs jobs = new Jobs();
+        String otherPkg = "example.peer";
+        ApplicationInfo peer = new ApplicationInfo(rt.ai);
+        peer.packageName = peer.processName = otherPkg;
+        ServiceInfo push = new ServiceInfo();
+        push.name = pkg + ".Sync";
+        push.processName = ":push";
+        rt.pi.services = new ServiceInfo[]{push};
+        var first = new GuestJobScheduler(rt, jobs);
+        var second = new GuestJobScheduler(new GuestRuntime(rt.hostPkg, null, 3, 1, peer,
+                new PackageInfo(), null, rt.cl, null, host, null), jobs);
+        JobInfo a = new JobInfo.Builder(1, new ComponentName(pkg, push.name)).setRequiresCharging(true).build();
+        JobInfo b = new JobInfo.Builder(1, new ComponentName(otherPkg, otherPkg + ".Sync"))
+                .setRequiresCharging(true).build();
+        Class<?>[] schedule = {JobInfo.class}, id = {int.class}, none = {};
+        jobCall(first, "schedule", schedule, a);
+        jobCall(second, "schedule", schedule, b);
+        assertEquals(pkg + ":push", registry.process);
+        assertEquals(pkg + ":push", jobs.scheduled.get(1).getExtras().getString("_c_job_process"));
+        assertEquals(rt.hostPkg + ".stub.slot.P5JobService", jobs.scheduled.get(1).getService().getClassName());
+        jobCall(second, "enqueue", new Class<?>[]{JobInfo.class, android.app.job.JobWorkItem.class}, b,
+                new android.app.job.JobWorkItem(new Intent("work")));
+        assertEquals(2, jobs.scheduled.size());
+        assertEquals(a.getService(), ((JobInfo) jobCall(first, "getPendingJob", id, 1)).getService());
+        @SuppressWarnings("unchecked")
+        var visible = (List<JobInfo>) jobCall(second, "getAllPendingJobs", none);
+        assertEquals(1, visible.size());
+        assertEquals(1, visible.get(0).getId());
+        assertEquals(b.getService(), visible.get(0).getService());
+        assertFalse(visible.get(0).getExtras().containsKey("_c_job_pkg"));
+        int otherPhysical = jobs.scheduled.keySet().stream().filter(key -> key != 1).findFirst().get();
+        jobCall(first, "cancel", id, otherPhysical);
+        assertEquals(2, jobs.scheduled.size());
+        jobCall(second, "cancel", id, 1);
+        assertEquals(List.of(1), new ArrayList<>(jobs.scheduled.keySet()));
+        jobCall(second, "schedule", schedule, b);
+        jobCall(first, "cancelAll", none);
+        assertEquals(1, jobs.scheduled.size());
+        assertNull(jobCall(first, "getPendingJob", id, 1));
+        assertEquals(b.getService(), ((JobInfo)jobCall(second, "getPendingJob", id, 1)).getService());
+    }
+
+    @Test public void platformNamespacesKeepTheirSliceAndMapContracts() throws Throwable {
+        Class<?> api = Class.forName("android.app.job.IJobScheduler");
+        Class<?> slice = Class.forName("android.content.pm.ParceledListSlice");
+        java.util.Map<String, Jobs> namespaces = new java.util.HashMap<>();
+        Object base = java.lang.reflect.Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("getAllPendingJobs")) {
+                        var result = new java.util.HashMap<String, Object>();
+                        namespaces.forEach((ns, jobs) -> result.put(ns, ProxySupport.parceledSlice(jobs.getAllPendingJobs(), slice)));
+                        return result;
+                    }
+                    Jobs jobs = namespaces.computeIfAbsent((String) args[0], unused -> new Jobs());
+                    return switch (method.getName()) {
+                        case "schedule" -> jobs.schedule((JobInfo) args[1]);
+                        case "getAllPendingJobsInNamespace" -> ProxySupport.parceledSlice(jobs.getAllPendingJobs(), slice);
+                        case "cancel" -> { jobs.cancel((int) args[1]); yield null; }
+                        default -> throw new AssertionError(method);
+                    };
+                });
+        GuestJobScheduler handler = new GuestJobScheduler(rt, base);
+        var schedule = api.getMethod("schedule", String.class, JobInfo.class);
+        var component = new ComponentName(pkg, pkg + ".Sync");
+        JobInfo original = new JobInfo.Builder(1, component).setRequiresCharging(true).build();
+        for (String namespace : new String[]{null, "sync"}) {
+            handler.invoke(null, schedule, new Object[]{namespace, original});
+        }
+        // An unrelated host job uses the same numeric ID in a third namespace.
+        namespaces.computeIfAbsent("private", key -> new Jobs()).schedule(new JobInfo.Builder(1,
+                new ComponentName(rt.hostPkg, "HostJob")).setRequiresCharging(true).build());
+        var map = (java.util.Map<?, ?>) handler.invoke(null, api.getMethod("getAllPendingJobs"), null);
+        assertEquals(2, map.size());
+        assertFalse(map.containsKey("private"));
+        @SuppressWarnings("unchecked")
+        var jobs = (List<JobInfo>) com.elegy.container.core.HiddenApi.call(map.get("sync"), null, "getList", new Class<?>[0]);
+        assertEquals(component, jobs.get(0).getService());
+        handler.invoke(null, api.getMethod("cancelAllInNamespace", String.class), new Object[]{"sync"});
+        assertEquals(1, namespaces.get(null).scheduled.size());
+        handler.invoke(null, api.getMethod("cancelAll"), null);
+        assertTrue(namespaces.get(null).scheduled.isEmpty());
+        assertEquals(1, namespaces.get("private").scheduled.size());
+    }
+
+    @Test public void logicalJobParametersAcknowledgeThePhysicalFrameworkId() throws Exception {
+        var route = new PersistableBundle();
+        route.putInt("_c_job_id", 1);
+        route.putInt("_c_job_physical", 27);
+        var framework = parameters(route, null);
+        Class<?> api = Class.forName("android.app.job.IJobCallback");
+        android.os.Binder binder = new android.os.Binder();
+        var finished = new java.util.concurrent.atomic.AtomicInteger();
+        Object callback = java.lang.reflect.Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("asBinder")) return binder;
+                    assertEquals("jobFinished", method.getName());
+                    finished.set((int)args[0]);
+                    return null;
+                });
+        binder.attachInterface((android.os.IInterface)callback, api.getName());
+        ReflectionHelpers.setField(framework, "callback", binder);
+        var convert = com.elegy.container.stub.BaseStubJobService.class.getDeclaredMethod("guestParameters",
+                android.app.job.JobParameters.class);
+        convert.setAccessible(true);
+        var logical = (android.app.job.JobParameters)convert.invoke(null, framework);
+        assertEquals(1, logical.getJobId());
+        assertEquals(27, framework.getJobId());
+        Object adapter = logical.getClass().getMethod("getCallback").invoke(logical);
+        api.getMethod("jobFinished", int.class, boolean.class).invoke(adapter, logical.getJobId(), false);
+        assertEquals(27, finished.get());
+    }
+
+    public static class PlainService extends android.app.Service {
+        @Override public android.os.IBinder onBind(Intent intent) { return null; }
+    }
+
+    @Test public void nonJobServiceDeclarationIsRejectedBeforeAttach() throws Exception {
+        var declared = new ServiceInfo();
+        declared.name = PlainService.class.getName();
+        declared.enabled = true;
+        rt.pi.services = new ServiceInfo[]{declared};
+        rt.ai.enabled = true;
+        GuestRuntime guest = new GuestRuntime(rt.hostPkg, null, rt.slot, rt.generation, rt.ai, rt.pi,
+                null, rt.cl, null, host, rt.manifest);
+        var route = new PersistableBundle();
+        route.putString("_c_job_cls", declared.name);
+        route.putString("_c_job_pkg", rt.pkg);
+        route.putInt("_c_job_id", 27);
+        ReflectionHelpers.setStaticField(GuestRuntime.class, "sInstance", guest);
+        try {
+            var stub = new com.elegy.container.stub.BaseStubJobService();
+            assertFalse(stub.onStartJob(parameters(route, null)));
+            assertTrue(org.robolectric.shadows.ShadowLog.getLogsForTag("Container").stream()
+                    .anyMatch(log -> log.msg.contains("STUB_JOB_NOT_JOB_SERVICE")));
+        } finally {
+            ReflectionHelpers.setStaticField(GuestRuntime.class, "sInstance", null);
+        }
+    }
+
     private static String readJobClass(PersistableBundle disk, Bundle transientData) throws Exception {
         var read = com.elegy.container.stub.BaseStubJobService.class.getDeclaredMethod("guestClass",
                 android.app.job.JobParameters.class);

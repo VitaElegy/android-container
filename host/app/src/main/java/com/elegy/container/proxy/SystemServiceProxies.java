@@ -2,7 +2,6 @@ package com.elegy.container.proxy;
 
 import com.elegy.container.diag.DiagRecorder;
 
-import android.app.job.JobInfo;
 import android.content.ComponentName;
 import android.os.Bundle;
 import android.util.Log;
@@ -326,7 +325,7 @@ final class SystemServiceProxies {
         }
         Class<?> stub = Class.forName("android.app.job.IJobScheduler$Stub");
         Object base = stub.getMethod("asInterface", binderCls).invoke(null, binder);
-        Object proxy = ProxySupport.newProxy("android.app.job.IJobScheduler", new ServiceHandler(rt, base));
+        Object proxy = ProxySupport.newProxy("android.app.job.IJobScheduler", new GuestJobScheduler(rt, base));
         boolean cached = ProxySupport.replaceCachedService("jobscheduler", binder, proxy, "android.app.job.IJobScheduler");
         DiagRecorder.recordProxyStatus("JOB", cached, "ServiceManager.sCache unavailable");
         GuestRuntime.log("PROXY_JOB installed base=" + base.getClass().getName());
@@ -494,19 +493,6 @@ final class SystemServiceProxies {
             Object[] translated = CallerArguments.rewrite(mRt, method, args);
             boolean rewritten = translated != args;
             args = translated;
-            if (args != null) {
-                for (int i = 0; i < args.length; i++) {
-                    Object a = args[i];
-                    if (a instanceof JobInfo && ("schedule".equals(name)
-                            || "enqueue".equals(name) || "scheduleAsPackage".equals(name))) {
-                        JobInfo job = rewriteJobInfo((JobInfo) a);
-                        if (job != null) {
-                            args[i] = job;
-                            rewritten = true;
-                        }
-                    }
-                }
-            }
             if (rewritten) ProxySupport.logRewrite(mRt, name, args);
             Object result;
             try {
@@ -532,32 +518,6 @@ final class SystemServiceProxies {
                 }
             }
             return result;
-        }
-
-        /** JobInfo.service 换成宿主槽位壳，路由放 PersistableBundle 供回站分发。 */
-        private JobInfo rewriteJobInfo(JobInfo original) {
-            ComponentName cn = original.getService();
-            if (cn == null || !mRt.pkg.equals(cn.getPackageName())) return null;
-            try {
-                JobInfo job = ProxySupport.copyParcelable(original, JobInfo.CREATOR);
-                android.os.PersistableBundle route = new android.os.PersistableBundle(job.getExtras());
-                route.putString("_c_job_pkg", mRt.pkg);
-                route.putString("_c_job_cls", cn.getClassName());
-                route.putInt("_c_job_id", original.getId());
-                Bundle transientExtras = job.getTransientExtras();
-                if (job.isPersisted() && transientExtras != null && !transientExtras.isEmpty()) {
-                    HiddenApi.setField(job, "isPersisted", false);
-                }
-                route.putBoolean("_c_job_persisted", job.isPersisted());
-                HiddenApi.setField(job, "extras", route);
-                HiddenApi.setField(job, "service", new ComponentName(mRt.hostPkg,
-                        mRt.hostPkg + ".stub.slot.P" + mRt.slot + "JobService"));
-                Log.i(TAG, "JOB_STUB " + cn.flattenToShortString() + " slot=" + mRt.slot);
-                return job;
-            } catch (Throwable t) {
-                Log.w(TAG, "JOB_REWRITE_FAIL " + t);
-                return null;
-            }
         }
 
     }

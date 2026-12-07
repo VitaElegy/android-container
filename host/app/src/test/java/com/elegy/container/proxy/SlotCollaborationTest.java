@@ -57,7 +57,8 @@ public class SlotCollaborationTest {
     public static class TestRegistry extends RegistryProvider {
         @Override public Bundle call(String method, String arg, Bundle extras) {
             int previous = Binder.getCallingPid();
-            if (M_REDEEM_DISPATCH.equals(method)) ShadowBinder.setCallingPid(TARGET);
+            if (M_REDEEM_DISPATCH.equals(method) && !M_BROADCAST_ROUTE.equals(extras.getString("operation")))
+                ShadowBinder.setCallingPid(TARGET);
             try { return super.call(method, arg, extras); }
             finally { ShadowBinder.setCallingPid(previous); }
         }
@@ -229,13 +230,37 @@ public class SlotCollaborationTest {
     }
 
     @Test public void notificationTicketSurvivesSourceDeathAndIsBoundToPublishedComponent() throws Exception {
+        recoverAfterRecycling(RegistryProvider.M_NOTIFICATION_TICKET, RegistryProvider.M_NOTIFICATION_ROUTE);
+    }
+
+    @Test public void coldBroadcastRequiresRegisteredReceiverVersionAndOneTimeDispatch() throws Exception {
+        Object version = table("sPublished").get(PKG);
+        @SuppressWarnings("unchecked")
+        var receivers = (Map<String, android.content.pm.ActivityInfo>) HiddenApi.getField(version, "receivers");
+        var receiver = new android.content.pm.ActivityInfo();
+        receiver.name = PKG + ".Chat";
+        receiver.processName = PKG;
+        receivers.put(receiver.name, receiver);
+        recoverAfterRecycling(RegistryProvider.M_BROADCAST_TICKET, RegistryProvider.M_BROADCAST_ROUTE);
+    }
+
+    private void recoverAfterRecycling(String mint, String route) throws Exception {
+        boolean broadcast = RegistryProvider.M_BROADCAST_TICKET.equals(mint);
+        if (broadcast) {
+            Binder sender = new Binder();
+            request.putBinder("sender", sender);
+            request.putBinder("activeSender", sender);
+            request.putString("ticket", java.util.UUID.randomUUID().toString());
+        }
         request.putString("cls", PKG + ".Missing");
-        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_TICKET, null, request).getBoolean("ok"));
+        assertFalse(registry.call(mint, null, request).getBoolean("ok"));
         request.putString("cls", PKG + ".Chat");
-        Bundle minted = registry.call(RegistryProvider.M_NOTIFICATION_TICKET, null, request);
-        assertNotNull(minted.toString(), minted.getString("ticket"));
-        request.putString("ticket", minted.getString("ticket"));
-        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, request).getBoolean("ok"));
+        Bundle minted = registry.call(mint, null, request);
+        assertTrue(minted.toString(), minted.getBoolean("ok"));
+        String token = broadcast ? request.getString("ticket") : minted.getString("ticket");
+        assertNotNull(token);
+        request.putString("ticket", token);
+        assertFalse(registry.call(route, null, request).getBoolean("ok"));
 
         // A different slot is READY for Chat. Remove the issuing reservation before the click.
         table("sSlots").remove(source.slot);
@@ -274,19 +299,40 @@ public class SlotCollaborationTest {
             }
         };
         table("sEnsures").put(targetKey, load);
-        Bundle click = registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, request);
+        Bundle click = registry.call(route, null, request);
         assertTrue(click.toString(), click.getBoolean("ok"));
         assertEquals(newPid, click.getInt("pid"));
         assertEquals(replacement.slot, click.getInt("slot"));
 
+        if (RegistryProvider.M_BROADCAST_ROUTE.equals(route)) {
+            Bundle redeem = new Bundle();
+            redeem.putString(RegistryProvider.EXTRA_DISPATCH_ID, click.getString(RegistryProvider.EXTRA_DISPATCH_ID));
+            redeem.putString("operation", route);
+            redeem.putInt("slot", replacement.slot);
+            redeem.putInt("generation", replacement.generation);
+            ShadowBinder.setCallingPid(TARGET);
+            assertFalse(registry.call(RegistryProvider.M_REDEEM_DISPATCH, null, redeem).getBoolean("ok"));
+            ShadowBinder.setCallingPid(newPid);
+            assertEquals(PKG + ".Chat", registry.call(RegistryProvider.M_REDEEM_DISPATCH, null, redeem).getString("cls"));
+            assertFalse(registry.call(RegistryProvider.M_REDEEM_DISPATCH, null, redeem).getBoolean("ok"));
+            ShadowBinder.setCallingPid(host.pid);
+        }
         Bundle foreign = new Bundle(request);
         foreign.putString("pkg", "example.unregistered");
-        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, foreign).getBoolean("ok"));
+        assertFalse(registry.call(route, null, foreign).getBoolean("ok"));
+        foreign = new Bundle(request);
+        foreign.putString("cls", PKG + ".Missing");
+        assertFalse(registry.call(route, null, foreign).getBoolean("ok"));
         request.putString("ticket", "forged");
-        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, request).getBoolean("ok"));
-        request.putString("ticket", minted.getString("ticket"));
+        assertFalse(registry.call(route, null, request).getBoolean("ok"));
+        request.putString("ticket", token);
+        if (broadcast) {
+            request.putBinder("activeSender", new Binder());
+            assertFalse(registry.call(route, null, request).getBoolean("ok"));
+            request.putBinder("activeSender", request.getBinder("sender"));
+        }
         request.putString("contentDigest", "different");
-        assertFalse(registry.call(RegistryProvider.M_NOTIFICATION_ROUTE, null, request).getBoolean("ok"));
+        assertFalse(registry.call(route, null, request).getBoolean("ok"));
     }
 
     @Test public void packageGenerationKernelIdentityAndRevokedCredentialAreEnforced() throws Exception {
@@ -389,6 +435,37 @@ public class SlotCollaborationTest {
         assertArrayEquals(new Object[]{null, source.hostPkg, PKG, 0, true}, lastCall.get());
         cache.get().removeStageProtectInfo(PKG, PKG);
         assertArrayEquals(new Object[]{PKG, source.hostPkg}, lastCall.get());
+    }
+
+    @Test public void reverseColdAcquisitionFailsBeforeJoiningTheLoad() throws Exception {
+        Bundle cold = new Bundle(request);
+        cold.remove("slot");
+        cold.remove("generation");
+        cold.remove("pid");
+        String key = PKG + "@" + PKG + "#digest";
+        Bundle ready = new Bundle(request);
+        Object loading = table("sRecords").get(key);
+        HiddenApi.setField(loading, "state", 1);
+        HiddenApi.setField(loading, "loadRedeemed", true);
+        AtomicReference<String> error = new AtomicReference<>();
+        table("sEnsures").put(key, new FutureTask<Bundle>(() -> ready) {
+            @Override public Bundle get() {
+                ShadowBinder.setCallingPid(TARGET);
+                try {
+                    Bundle back = new Bundle();
+                    back.putString("pkg", PKG);
+                    back.putString("process", source.ai.processName);
+                    back.putInt("callerSlot", target.slot);
+                    back.putInt("callerGeneration", target.generation);
+                    error.set(registry.call(RegistryProvider.M_ACQUIRE_GUEST_PROVIDER, AUTH, back).getString("error"));
+                } finally {
+                    ShadowBinder.setCallingPid(SOURCE);
+                }
+                return ready;
+            }
+        });
+        registry.call(RegistryProvider.M_ACQUIRE_GUEST_PROVIDER, AUTH, cold);
+        assertEquals("ERR_BUSY:provider_cycle", error.get());
     }
 
     @Test public void hostProvidersAndStaleTargetCannotBeAcquired() throws Throwable {

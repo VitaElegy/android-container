@@ -67,6 +67,9 @@ public class RegistryProvider extends ContentProvider {
         }
     }
 
+    public static final String M_BROADCAST_TICKET = "broadcastTicket";
+    public static final String M_BROADCAST_REVOKE = "broadcastRevoke";
+    public static final String M_BROADCAST_ROUTE = "broadcastRoute";
     public static final String M_NOTIFICATION_TICKET = "notificationTicket";
     public static final String M_NOTIFICATION_ROUTE = "notificationRoute";
     public static final String M_PING = "ping";
@@ -120,6 +123,8 @@ public class RegistryProvider extends ContentProvider {
         final String digest;
 
         final java.util.Map<String, ActivityInfo> activities;
+        final java.util.Map<String, ActivityInfo> receivers = new java.util.HashMap<>();
+        BroadcastTickets broadcastTickets = new BroadcastTickets();
         final java.util.Map<String, String> tickets = new java.util.HashMap<>();
 
         ContentVersion(String apk, String[] splits, String digest, java.util.Map<String, ActivityInfo> activities) {
@@ -288,6 +293,7 @@ public class RegistryProvider extends ContentProvider {
         final String digest;
         final CallerReservation caller;
         final long createdMs;
+        BroadcastTickets.Grant broadcast;
 
         DispatchTicket(String id, String operation, SlotRecord target,
                        CallerReservation caller, long createdMs) {
@@ -440,6 +446,9 @@ public class RegistryProvider extends ContentProvider {
                     out.putAll(launchGuestInSlot(extras));
                     out.putBoolean("dispatchOk", true);
                     break;
+                case M_BROADCAST_REVOKE:
+                case M_BROADCAST_TICKET:
+                case M_BROADCAST_ROUTE:
                 case M_NOTIFICATION_TICKET:
                 case M_NOTIFICATION_ROUTE:
                 case M_ENSURE_GUEST_PROCESS:
@@ -448,7 +457,10 @@ public class RegistryProvider extends ContentProvider {
                     try {
                         collectAllDescriptors(extras, owned);
                         if (!owned.isEmpty()) throw new IllegalArgumentException("ERR_UNEXPECTED_FIELD:descriptor");
-                        if (M_NOTIFICATION_TICKET.equals(method) || M_NOTIFICATION_ROUTE.equals(method)) {
+                        if (M_BROADCAST_TICKET.equals(method) || M_BROADCAST_ROUTE.equals(method)
+                                || M_BROADCAST_REVOKE.equals(method)) {
+                            out.putAll(broadcastRoute(method, extras));
+                        } else if (M_NOTIFICATION_TICKET.equals(method) || M_NOTIFICATION_ROUTE.equals(method)) {
                             out.putAll(notificationRoute(method, extras));
                         } else if (M_ENSURE_GUEST_PROCESS.equals(method)) {
                             out.putAll(ensureGuestProcess(extras));
@@ -661,6 +673,7 @@ public class RegistryProvider extends ContentProvider {
                     valid = false;
                 }
             }
+            if (t.broadcast != null && t.broadcast.revoked) valid = false;
             if (!valid) {
                 // 校验失败不消费票据：状态在此后可能恢复，票据仍受 TTL 约束。
                 out.putString("error", "ERR_STALE:dispatch");
@@ -668,6 +681,10 @@ public class RegistryProvider extends ContentProvider {
             }
             // 全部校验通过后才原子消费（一次性）。
             sDispatch.remove(id);
+            if (t.broadcast != null) {
+                out.putString("cls", t.broadcast.receiver);
+                out.putBoolean("implicit", t.broadcast.implicit);
+            }
             if (com.elegy.container.stub.BaseStubProvider.M_LOAD_GUEST.equals(operation)) {
                 rec.loadRedeemed = true;
             }
@@ -1154,11 +1171,15 @@ public class RegistryProvider extends ContentProvider {
         final boolean publishVersion = explicitLoad && process.equals(pkg);
         final boolean verifyPublished = !explicitLoad;
         java.util.Map<String, ActivityInfo> activities = new java.util.HashMap<>();
+        java.util.Map<String, ActivityInfo> receivers = new java.util.HashMap<>();
         if (publishVersion) {
             // Parse the same pinned inode that supplied the verified digest.
             PackageInfo info = getContext().getPackageManager().getPackageArchiveInfo(
-                    "/proc/self/fd/" + apkPfd.getFd(), PackageManager.GET_ACTIVITIES
+                    "/proc/self/fd/" + apkPfd.getFd(), PackageManager.GET_ACTIVITIES | PackageManager.GET_RECEIVERS
                             | PackageManager.MATCH_DISABLED_COMPONENTS);
+            if (info != null && pkg.equals(info.packageName) && info.receivers != null) {
+                for (ActivityInfo receiver : info.receivers) receivers.put(receiver.name, receiver);
+            }
             if (info != null && pkg.equals(info.packageName) && info.activities != null) {
                 for (ActivityInfo activity : info.activities) activities.put(activity.name, activity);
             }
@@ -1177,7 +1198,11 @@ public class RegistryProvider extends ContentProvider {
             boolean changed = publishVersion && (prev == null || !prev.digest.equals(digest));
             if (publishVersion) {
                 ContentVersion version = new ContentVersion(apk, splits, digest, activities);
-                if (!changed) version.tickets.putAll(prev.tickets);
+                version.receivers.putAll(receivers);
+                if (!changed) {
+                    version.tickets.putAll(prev.tickets);
+                    version.broadcastTickets = prev.broadcastTickets;
+                }
                 sPublished.put(pkg, version);
             }
             for (SlotRecord r : sRecords.values()) {
@@ -1988,6 +2013,62 @@ public class RegistryProvider extends ContentProvider {
     private static final ConcurrentMap<String, FutureTask<Bundle>>
             sEnsures = new ConcurrentHashMap<>();
 
+    private Bundle broadcastRoute(String method, Bundle args) throws Exception {
+        boolean fromSlot = !M_BROADCAST_ROUTE.equals(method);
+        String pkg = args.getString("pkg");
+        String cls = args.getString("cls");
+        boolean implicit = args.getBoolean("implicit");
+        CallerReservation caller = null;
+        if (fromSlot) caller = requireProcessCaller(pkg, args.getString("process"), args, false);
+        else requireHostWrite(method, args);
+        String process;
+        String digest;
+        BroadcastTickets tickets;
+        BroadcastTickets.Grant grant;
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            ContentVersion version = sPublished.get(pkg);
+            if (version == null) throw new SecurityException("ERR_DENIED:pkg");
+            tickets = version.broadcastTickets;
+            if (M_BROADCAST_REVOKE.equals(method)) {
+                tickets.revoke(args.getBinder("sender"));
+                Bundle out = new Bundle();
+                out.putBoolean("ok", true);
+                return out;
+            }
+            ActivityInfo receiver = version.receivers.get(cls);
+            if (receiver == null) throw new SecurityException("ERR_DENIED:target");
+            process = normProcess(pkg, receiver.processName);
+            digest = version.digest;
+            if (fromSlot) {
+                tickets.register(args.getBinder("sender"), args.getString("ticket"), cls, implicit, args.getInt("flags"));
+                Bundle out = new Bundle();
+                out.putBoolean("ok", true);
+                return out;
+            }
+            if (args.containsKey("contentDigest") && !digest.equals(args.getString("contentDigest")))
+                throw new SecurityException("ERR_DENIED:reservation");
+            grant = tickets.verify(args.getString("ticket"), cls, implicit, args.getBinder("activeSender"));
+        }
+        Bundle in = new Bundle();
+        in.putString("pkg", pkg);
+        in.putString("process", process);
+        Bundle ready = readyOrEnsure(in, digest, null);
+        synchronized (sStateLock) {
+            SlotRecord target = sSlots.get(ready.getInt("slot", -1));
+            if (target == null || !target.pkg.equals(pkg) || !target.process.equals(process)
+                    || !target.digest.equals(digest) || target.generation != ready.getInt("generation")
+                    || target.pid != ready.getInt("pid")) throw new SecurityException("ERR_STALE:reservation");
+            requireCallerReservationLocked(new CallerReservation(target));
+            if (sPublished.get(pkg).broadcastTickets != tickets) throw new SecurityException("ERR_STALE:reservation");
+            tickets.dispatched(grant);
+            String id = issueDispatchLocked(M_BROADCAST_ROUTE, target, new CallerReservation(target));
+            sDispatch.get(id).broadcast = grant;
+            ready.putString(EXTRA_DISPATCH_ID, id);
+            return ready;
+        }
+    }
+
     private Bundle notificationRoute(String method, Bundle args) throws Exception {
         String pkg = args.getString("pkg");
         String cls = args.getString("cls");
@@ -2037,6 +2118,29 @@ public class RegistryProvider extends ContentProvider {
         if (!digest.equals(ready.getString("contentDigest"))) throw new SecurityException("ERR_STALE:apk");
         out.putAll(ready);
         return out;
+    }
+
+    /** Consumers that only need a route can reuse a live, authenticated target without reloading its APK. */
+    private Bundle readyOrEnsure(Bundle request, String digest, CallerReservation caller) throws Exception {
+        String pkg = request.getString("pkg");
+        String process = request.getString("process");
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            requirePublishedUnchangedLocked(pkg, digest);
+            SlotRecord target = sRecords.get(slotId(pkg, process) + "#" + digest);
+            if (target != null && target.state == READY && !target.expired && sSlots.get(target.slot) == target
+                    && authenticatedSlotLocked(target)) {
+                Bundle out = new Bundle();
+                out.putBoolean("ok", true);
+                out.putInt("slot", target.slot);
+                out.putInt("generation", target.generation);
+                out.putInt("pid", target.pid);
+                out.putString("process", target.process);
+                out.putString("contentDigest", target.digest);
+                return out;
+            }
+        }
+        return ensureGuestProcess(request, digest);
     }
 
     private Bundle ensureGuestProcess(Bundle extras) throws Exception {
@@ -2665,7 +2769,9 @@ public class RegistryProvider extends ContentProvider {
         }
     }
 
-    private Bundle acquireGuestProvider(String authority, Bundle extras) {
+    private static final ProviderWaitGraph providerWaits = new ProviderWaitGraph();
+
+    private Bundle acquireGuestProvider(String authority, Bundle extras) throws Exception {
         if (extras == null || authority == null || authority.isEmpty()
                 || com.elegy.container.guest.GuestRuntime.isHostAuthority(getContext().getPackageName(), authority)) {
             throw new SecurityException("ERR_DENIED:authority");
@@ -2673,6 +2779,22 @@ public class RegistryProvider extends ContentProvider {
         String pkg = extras.getString("pkg");
         String process = extras.getString("process");
         CallerReservation caller = requireProcessCaller(pkg, process, extras, false);
+        String from = caller.rec.key;
+        String to = slotId(pkg, process) + "#" + caller.contentDigest;
+        providerWaits.enter(from, to);
+        try {
+            Bundle receipt = extras;
+            if (!extras.containsKey("slot") && !extras.containsKey("pid") && !extras.containsKey("generation")) {
+                receipt = readyOrEnsure(extras, caller.contentDigest, caller);
+            }
+            return acquireReadyProvider(authority, pkg, process, caller, receipt);
+        } finally {
+            providerWaits.leave(from, to);
+        }
+    }
+
+    private Bundle acquireReadyProvider(String authority, String pkg, String process,
+                                        CallerReservation caller, Bundle extras) {
         SlotRecord target;
         CallerReservation targetReservation;
         Bundle request = new Bundle();
@@ -3480,7 +3602,7 @@ public class RegistryProvider extends ContentProvider {
     /** P5-REG-4：控制入口的固定 op 名（回执里的规范拒绝串只能由这些 op 拼出）。 */
     private static final String[] CONTROL_OPS = {
             "setLocationProfile", "clearLocationProfile", "loadGuestInSlot",
-            "launchGuestInSlot", "ensureGuestProcess", "authHostControl", M_NOTIFICATION_ROUTE,
+            "launchGuestInSlot", "ensureGuestProcess", "authHostControl", M_NOTIFICATION_ROUTE, M_BROADCAST_ROUTE,
             "bootstrapSlotAuth", "forwardLocationSnapshot", "forwardLocationProbe",
     };
 
@@ -3525,6 +3647,9 @@ public class RegistryProvider extends ContentProvider {
         }
         switch (method) {
             case M_PING:
+            case M_BROADCAST_REVOKE:
+            case M_BROADCAST_TICKET:
+            case M_BROADCAST_ROUTE:
             case M_NOTIFICATION_TICKET:
             case M_NOTIFICATION_ROUTE:
             case M_PACKAGE_META:
@@ -3632,7 +3757,7 @@ public class RegistryProvider extends ContentProvider {
                 "reservation", "bootstrap", "state", "security", "target", "authority",
                 "host_main_pid", "host_main_process",
                 "host_token_missing", "host_token_invalid");
-        allow(m, "ERR_BUSY", "process");
+        allow(m, "ERR_BUSY", "process", "provider_cycle", "provider_limit");
         allow(m, "ERR_AUTH", "slot");
         allow(m, "ERR_RECEIPT", "slot", "load", "appliedVersion", "probe");
         allow(m, "ERR_UNAVAILABLE", "control", "slot", "sha256", "engine", "cancellation", "provider");

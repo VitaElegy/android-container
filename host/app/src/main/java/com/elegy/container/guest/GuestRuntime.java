@@ -500,14 +500,8 @@ public final class GuestRuntime {
     }
 
     public Bundle acquireRemoteProvider(ProviderInfo info) throws RemoteException {
-        Bundle ready = ensureProcessInfo(info.processName);
-        if (ready == null || !ready.getBoolean("ok") || !info.processName.equals(ready.getString("process"))) {
-            return null;
-        }
+        // The registry must observe the dependency before either process can block on a load.
         Bundle request = processRequest(info.processName);
-        request.putInt("slot", ready.getInt("slot", -1));
-        request.putInt("pid", ready.getInt("pid", -1));
-        request.putInt("generation", ready.getInt("generation", -1));
         return RegistryProvider.callFromSlot(appContext,
                 RegistryProvider.M_ACQUIRE_GUEST_PROVIDER, info.authority, request);
     }

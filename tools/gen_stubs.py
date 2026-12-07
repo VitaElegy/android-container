@@ -105,6 +105,7 @@ HEADER = """<?xml version="1.0" encoding="utf-8"?>
             android:authorities="${applicationId}.guestfile"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <receiver android:name=".stub.StubPendingReceiver$Router" android:exported="false" />
         <activity android:name=".core.GuestPendingActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
