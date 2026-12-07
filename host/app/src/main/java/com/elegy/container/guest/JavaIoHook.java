@@ -24,7 +24,10 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Intercepts Java-layer {@code libcore.io.Libcore.os} syscalls for:
- * 1) Redirecting guest scoped external storage paths into {@code <guestDataDir>/ext};
+ * 1) Redirecting guest internal data paths ({@code /data/user/<u|0>/<pkg>},
+ *    {@code /data/data/<pkg>}, {@code /data/user_de/<u|0>/<pkg>}) and scoped
+ *    external storage paths into the guest sandbox ({@code <guestDataDir>},
+ *    {@code <deDataDir>}, {@code <guestDataDir>/ext});
  * 2) Redirecting {@code /proc/self/cmdline} and {@code /proc/<pid>/cmdline} to
  *    a slot-private cmdline file without mutating kernel argv0;
  * 3) Sealing guest dynamic code on write-close and rename, never on metadata reads.
@@ -59,12 +62,14 @@ public final class JavaIoHook {
             new File(extRoot, "cache").mkdirs();
 
             final String extRootPath = extRoot.getAbsolutePath();
+            final String dataRootPath = new File(guestDataDir).getAbsolutePath();
+            final String deRootPath = deDataDir != null
+                    ? new File(deDataDir).getAbsolutePath() : dataRootPath;
             final String[] roots = {new File(guestDataDir).getCanonicalPath() + "/",
-                    new File(deDataDir).getCanonicalPath() + "/"};
+                    new File(deRootPath).getCanonicalPath() + "/"};
             final String selfPidCmd = "/proc/" + android.os.Process.myPid() + "/cmdline";
-            final String p1 = "/storage/emulated/0/Android/data/" + guestPkg;
-            final String p2 = "/sdcard/Android/data/" + guestPkg;
-            final String p3 = "/storage/emulated/0/Android/obb/" + guestPkg;
+            final int userId = Math.max(0, android.os.Process.myUid() / 100000);
+            final PathRule[] rules = buildRules(guestPkg, userId, dataRootPath, deRootPath, extRootPath);
 
             for (String root : roots) {
                 for (String dir : new String[]{"app_tbs", "app_tinker", "code_cache"}) {
@@ -93,7 +98,7 @@ public final class JavaIoHook {
                                         || selfPidCmd.equals(path))) {
                                     args[i] = cmdlinePath;
                                 } else {
-                                    String rewritten = rewrite(path, p1, p2, p3, extRootPath);
+                                    String rewritten = rewrite(path, rules);
                                     if (rewritten != null) args[i] = rewritten;
                                 }
                             }
@@ -300,12 +305,49 @@ public final class JavaIoHook {
         }
     }
 
-    private static String rewrite(String path, String p1, String p2, String p3, String extRoot) {
-        String suffix = matchPrefix(path, p1);
-        if (suffix == null) suffix = matchPrefix(path, p2);
-        if (suffix == null) suffix = matchPrefix(path, p3);
-        if (suffix == null) return null;
-        return extRoot + suffix;
+    static final class PathRule {
+        final String prefix;
+        final String targetRoot;
+
+        PathRule(String prefix, String targetRoot) {
+            this.prefix = prefix;
+            this.targetRoot = targetRoot;
+        }
+    }
+
+    static PathRule[] buildRules(String guestPkg, int userId, String dataRoot,
+                                 String deRoot, String extRoot) {
+        java.util.ArrayList<PathRule> list = new java.util.ArrayList<>(12);
+        list.add(new PathRule("/data/user/" + userId + "/" + guestPkg, dataRoot));
+        if (userId != 0) {
+            list.add(new PathRule("/data/user/0/" + guestPkg, dataRoot));
+        }
+        list.add(new PathRule("/data/data/" + guestPkg, dataRoot));
+        String effectiveDe = (deRoot != null && !deRoot.isEmpty()) ? deRoot : dataRoot;
+        list.add(new PathRule("/data/user_de/" + userId + "/" + guestPkg, effectiveDe));
+        if (userId != 0) {
+            list.add(new PathRule("/data/user_de/0/" + guestPkg, effectiveDe));
+        }
+        list.add(new PathRule("/storage/emulated/" + userId + "/Android/data/" + guestPkg, extRoot));
+        list.add(new PathRule("/storage/emulated/" + userId + "/Android/obb/" + guestPkg, extRoot));
+        if (userId != 0) {
+            list.add(new PathRule("/storage/emulated/0/Android/data/" + guestPkg, extRoot));
+            list.add(new PathRule("/storage/emulated/0/Android/obb/" + guestPkg, extRoot));
+        }
+        list.add(new PathRule("/sdcard/Android/data/" + guestPkg, extRoot));
+        list.add(new PathRule("/sdcard/Android/obb/" + guestPkg, extRoot));
+        return list.toArray(new PathRule[0]);
+    }
+
+    static String rewrite(String path, PathRule[] rules) {
+        if (path == null || path.isEmpty() || rules == null) return null;
+        for (PathRule rule : rules) {
+            String suffix = matchPrefix(path, rule.prefix);
+            if (suffix != null) {
+                return rule.targetRoot + suffix;
+            }
+        }
+        return null;
     }
 
     private static String matchPrefix(String path, String prefix) {

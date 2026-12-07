@@ -216,4 +216,29 @@ public class GuestLifecycleTest {
         results[0].finish();
         results[1].finish();
     }
+
+    @Test public void javaIoHookRedirectsInternalAndExternalGuestPaths() {
+        String dataRoot = "/data/user/0/com.elegy.container/guests/com.example.guest";
+        String deRoot = "/data/user_de/0/com.elegy.container/guests/com.example.guest";
+        String extRoot = dataRoot + "/ext";
+        JavaIoHook.PathRule[] rules = JavaIoHook.buildRules(
+                "com.example.guest", 10, dataRoot, deRoot, extRoot);
+
+        assertEquals(dataRoot + "/app_webview_demo/webview_data.lock",
+                JavaIoHook.rewrite("/data/user/0/com.example.guest/app_webview_demo/webview_data.lock", rules));
+        assertEquals(dataRoot + "/files/a",
+                JavaIoHook.rewrite("/data/user/10/com.example.guest/files/a", rules));
+        assertEquals(dataRoot + "/cache/b",
+                JavaIoHook.rewrite("/data/data/com.example.guest/cache/b", rules));
+        assertEquals(deRoot + "/shared_prefs/p.xml",
+                JavaIoHook.rewrite("/data/user_de/0/com.example.guest/shared_prefs/p.xml", rules));
+        assertEquals(extRoot + "/files/c",
+                JavaIoHook.rewrite("/storage/emulated/0/Android/data/com.example.guest/files/c", rules));
+        assertEquals(extRoot + "/main.obb",
+                JavaIoHook.rewrite("/sdcard/Android/obb/com.example.guest/main.obb", rules));
+
+        // Sibling package and already-redirected sandbox paths must not be rewritten.
+        assertEquals(null, JavaIoHook.rewrite("/data/user/0/com.example.guest.other/x", rules));
+        assertEquals(null, JavaIoHook.rewrite(dataRoot + "/app_webview_demo/webview_data.lock", rules));
+    }
 }
