@@ -51,6 +51,8 @@ public final class BinaryManifest {
         public boolean exported;
         public String process;
         public String authorities;
+        public boolean processReference;
+        public boolean authoritiesReference;
         public int launchMode;
         public int initOrder;
         public String permission;
@@ -126,6 +128,7 @@ public final class BinaryManifest {
         public String applicationName;
         public String applicationLabel;
         public String process;
+        public boolean processReference;
         public final List<Component> components = new ArrayList<>();
         public final List<String> usesPermissions = new ArrayList<>();
 
@@ -311,7 +314,7 @@ public final class BinaryManifest {
             String attrName = pool.get(attrNameIdx);
             String attrValue = rawValue >= 0 ? pool.get(rawValue)
                     : typedValue(pool, dataType, value);
-            node.attrs.add(new String[]{attrName, attrValue});
+            node.attrs.add(new Node.Attr(attrName, attrValue, dataType));
         }
         return node;
     }
@@ -355,6 +358,7 @@ public final class BinaryManifest {
             m.applicationName = normalizeClassName(m.packageName, app.attr("name"));
             m.applicationLabel = app.attr("label");
             m.process = app.attr("process");
+            m.processReference = app.hasReference("process");
         }
         for (Node n : root.children) {
             if ("uses-permission".equals(n.name)) {
@@ -378,6 +382,8 @@ public final class BinaryManifest {
                 c.exported = "true".equals(n.attr("exported"));
                 c.process = n.attr("process");
                 c.authorities = n.attr("authorities");
+                c.processReference = n.hasReference("process");
+                c.authoritiesReference = n.hasReference("authorities");
                 c.permission = n.attr("permission");
                 c.targetActivity = n.attr("targetActivity");
                 c.launchMode = parseInt(n.attr("launchMode"), 0);
@@ -475,8 +481,9 @@ public final class BinaryManifest {
     // ------------------------------------------------------------ 工具
 
     private static final class Node {
+        record Attr(String name, String value, int type) {}
         final String name;
-        final List<String[]> attrs = new ArrayList<>();
+        final List<Attr> attrs = new ArrayList<>();
         final List<Node> children = new ArrayList<>();
         Node parent;
 
@@ -490,12 +497,20 @@ public final class BinaryManifest {
         }
 
         String attr(String key) {
-            for (String[] a : attrs) {
-                if (key.equals(a[0])) {
-                    return a[1];
+            for (Attr a : attrs) {
+                if (key.equals(a.name())) {
+                    return a.value();
                 }
             }
             return null;
+        }
+
+        boolean hasReference(String key) {
+            for (Attr a : attrs) {
+                if (key.equals(a.name())) return a.type() == TYPE_REFERENCE
+                        || a.type() == 0x07 /* TYPE_DYNAMIC_REFERENCE */;
+            }
+            return false;
         }
 
         Node child(String n) {

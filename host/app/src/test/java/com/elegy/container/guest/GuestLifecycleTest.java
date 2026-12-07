@@ -87,6 +87,56 @@ public class GuestLifecycleTest {
         }
     }
 
+    @Test public void stagedPathsAndRuntimeUidReachContextAndEveryPackageComponent() throws Exception {
+        var host = RuntimeEnvironment.getApplication();
+        var staged = java.nio.file.Files.createTempDirectory(host.getFilesDir().toPath(), "staged");
+        var apk = java.nio.file.Files.write(staged.resolve("snapshot"), new byte[]{0x50, 0x4b});
+        String path = apk.toString();
+        android.content.pm.PackageInfo pi = new android.content.pm.PackageInfo();
+        pi.packageName = rt.pkg;
+        ApplicationInfo archive = new ApplicationInfo(host.getApplicationInfo());
+        archive.uid = 0;
+        archive.sourceDir = "/proc/self/fd/42";
+        pi.applicationInfo = archive;
+        pi.activities = new android.content.pm.ActivityInfo[]{new android.content.pm.ActivityInfo()};
+        pi.receivers = new android.content.pm.ActivityInfo[]{new android.content.pm.ActivityInfo()};
+        pi.services = new android.content.pm.ServiceInfo[]{new android.content.pm.ServiceInfo()};
+        pi.providers = new android.content.pm.ProviderInfo[]{new android.content.pm.ProviderInfo()};
+        var components = java.util.List.of(pi.activities[0], pi.receivers[0], pi.services[0], pi.providers[0]);
+        for (android.content.pm.ComponentInfo component : components) component.applicationInfo = archive;
+        ApplicationInfo ai = GuestLoader.buildApplicationInfo(host, pi, path, null);
+        Bundle load = new Bundle();
+        load.putLong(com.elegy.container.core.GuestInstallTimes.FIRST, 1000);
+        load.putLong(com.elegy.container.core.GuestInstallTimes.LAST, 2000);
+        GuestLoader.bindPackageInfo(pi, ai, load);
+        assertEquals(1000, pi.firstInstallTime);
+        assertEquals(2000, pi.lastUpdateTime);
+        assertSame(ai, pi.applicationInfo);
+        assertEquals(path, ai.sourceDir);
+        assertEquals(path, ai.publicSourceDir);
+        assertEquals(ai.dataDir + "/lib", ai.nativeLibraryDir);
+        assertEquals(android.os.Process.myUid(), ai.uid);
+        for (android.content.pm.ComponentInfo component : components) assertSame(ai, component.applicationInfo);
+
+        var thread = com.elegy.container.core.HiddenApi.callStatic("android.app.ActivityThread",
+                "currentActivityThread", new Class<?>[0]);
+        var loaded = GuestLoader.newLoadedApk(thread, ai);
+        assertEquals(path, com.elegy.container.core.HiddenApi.getField(loaded, "mAppDir"));
+        assertEquals(path, com.elegy.container.core.HiddenApi.getField(loaded, "mResDir"));
+        Context guest = (Context) com.elegy.container.core.HiddenApi.callStatic("android.app.ContextImpl",
+                "createAppContext", new Class<?>[]{thread.getClass(), loaded.getClass()}, thread, loaded);
+        assertEquals(path, guest.getPackageCodePath());
+        assertEquals(path, guest.getPackageResourcePath());
+        assertArrayEquals(new byte[]{0x50, 0x4b},
+                java.nio.file.Files.readAllBytes(java.nio.file.Path.of(guest.getPackageCodePath())));
+        var rules = JavaIoHook.buildRules(rt.pkg, 0, ai.dataDir, ai.deviceProtectedDataDir,
+                "/sandbox/guest/external");
+        assertNull(JavaIoHook.rewrite(path, rules));
+        assertNull(JavaIoHook.rewrite("/data/user/0/host.example/files/staged/base", rules));
+        assertEquals(ai.dataDir + "/files/example",
+                JavaIoHook.rewrite("/data/user/0/" + rt.pkg + "/files/example", rules));
+    }
+
     @Test public void legacySignerBackfillPreservesAnExistingSigningHistory() {
         android.content.pm.PackageInfo info = new android.content.pm.PackageInfo();
         android.content.pm.Signature current = new android.content.pm.Signature("aa");
@@ -97,6 +147,12 @@ public class GuestLifecycleTest {
         assertEquals(current, info.signatures[0]);
         android.content.pm.Signature previous = new android.content.pm.Signature("bb");
         info.signatures[0] = previous;
+        GuestLoader.backfillLegacySignatures(info);
+        assertEquals(previous, info.signatures[0]);
+        assertEquals(current, info.signingInfo.getApkContentsSigners()[0]);
+        info.signatures = null;
+        org.robolectric.Shadows.shadowOf(info.signingInfo)
+                .setPastSigningCertificates(new android.content.pm.Signature[]{previous, current});
         GuestLoader.backfillLegacySignatures(info);
         assertEquals(previous, info.signatures[0]);
         assertEquals(current, info.signingInfo.getApkContentsSigners()[0]);

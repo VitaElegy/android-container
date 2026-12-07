@@ -100,7 +100,7 @@ public class SlotCollaborationTest {
         return (Map<Object, Object>) HiddenApi.getStaticField(RegistryProvider.class.getName(), name);
     }
 
-    private GuestRuntime runtime(String process, int slot) {
+    private GuestRuntime runtime(String process, int slot, String providerProcess) {
         ApplicationInfo ai = new ApplicationInfo();
         ai.packageName = PKG;
         ai.processName = process;
@@ -109,7 +109,7 @@ public class SlotCollaborationTest {
         ProviderInfo info = new ProviderInfo();
         info.packageName = PKG;
         info.applicationInfo = ai;
-        info.processName = PKG;
+        info.processName = providerProcess;
         info.name = Prefs.class.getName();
         info.enabled = true;
         info.authority = AUTH + ";guest.alias";
@@ -159,8 +159,12 @@ public class SlotCollaborationTest {
         context = RuntimeEnvironment.getApplication();
         registry = Robolectric.buildContentProvider(TestRegistry.class).create(RegistryProvider.AUTHORITY).get();
         Robolectric.buildContentProvider(P0Provider.class).create("com.elegy.container.slot.p0");
-        source = runtime(PKG + ":support", 2);
-        target = runtime(PKG, 0);
+        setupSlots(PKG + ":support", PKG);
+    }
+
+    private void setupSlots(String sourceProcess, String targetProcess) throws Exception {
+        source = runtime(sourceProcess, 2, targetProcess);
+        target = runtime(targetProcess, 0, targetProcess);
         ActivityManager.RunningAppProcessInfo a = new ActivityManager.RunningAppProcessInfo(
                 context.getPackageName() + ":p2", SOURCE, null);
         ActivityManager.RunningAppProcessInfo b = new ActivityManager.RunningAppProcessInfo(
@@ -179,13 +183,13 @@ public class SlotCollaborationTest {
         Bundle ready = new Bundle();
         ready.putBoolean("ok", true);
         ready.putString("contentDigest", "digest");
-        ready.putString("process", PKG);
+        ready.putString("process", targetProcess);
         ready.putInt("slot", 0);
         ready.putInt("pid", TARGET);
         ready.putInt("generation", 1);
         FutureTask<Bundle> flight = new FutureTask<>(() -> ready);
         flight.run();
-        table("sEnsures").put(PKG + "@" + PKG + "#digest", flight);
+        table("sEnsures").put(PKG + "@" + targetProcess + "#digest", flight);
         target.contentDigest = "digest";
         HiddenApi.setStaticField(GuestRuntime.class.getName(), "sInstance", target);
         ShadowBinder.setCallingPid(SOURCE);
@@ -346,7 +350,7 @@ public class SlotCollaborationTest {
         String targetKey = PKG + "@" + PKG + "#digest";
         table("sSlots").remove(target.slot);
         table("sRecords").remove(targetKey);
-        GuestRuntime replacement = runtime(PKG, 5);
+        GuestRuntime replacement = runtime(PKG, 5, PKG);
         int newPid = TARGET + 10;
         FutureTask<Bundle> load = new FutureTask<>(() -> {
             var worker = new ActivityManager.RunningAppProcessInfo(context.getPackageName() + ":p5", newPid, null);
@@ -438,6 +442,12 @@ public class SlotCollaborationTest {
         return new ActivityManagerProxy(source, am).invoke(null, op, new Object[]{null, PKG, authority, 0, true});
     }
 
+    private Object lookupExternal(String authority, int user) throws Throwable {
+        Method op = am.getClass().getMethod("getContentProviderExternal", String.class, int.class,
+                android.os.IBinder.class, String.class);
+        return new ActivityManagerProxy(source, am).invoke(null, op, new Object[]{authority, user, null, "test"});
+    }
+
     @Test public void remoteAliasReturnsOnlyInstalledGuestTransportAndNormalizedInfo() throws Throwable {
         Prefs prefs = new Prefs();
         prefs.attachInfo(context, target.pi.providers[0]);
@@ -457,6 +467,66 @@ public class SlotCollaborationTest {
         assertEquals("guest.alias", info.authority);
         assertNull(am.call);
         target.manifest.components.clear();
+        assertNull(lookup("guest.alias"));
+        assertNull(am.call);
+    }
+
+    @Test public void resourceBackedProviderColdLookupEnsuresItsSubprocessForBothAmsApis() throws Throwable {
+        reset();
+        String subprocess = PKG + ":worker";
+        setupSlots(PKG, subprocess);
+        String key = PKG + "@" + subprocess + "#digest";
+        for (boolean external : new boolean[]{false, true}) {
+            for (GuestRuntime runtime : List.of(source, target)) {
+                var component = runtime.manifest.components.get(0);
+                component.authorities = "@0x7f010001";
+                component.authoritiesReference = true;
+                component.processReference = external;
+                component.process = external ? "@0x7f010002" : null;
+                runtime.manifest.processReference = !external;
+                runtime.manifest.process = external ? null : "@0x7f010003";
+            }
+            Object readySlot = table("sRecords").remove(key);
+            assertNotNull(readySlot);
+            var ensured = new java.util.concurrent.atomic.AtomicBoolean();
+            Bundle ready = new Bundle(request);
+            table("sEnsures").put(key, new FutureTask<Bundle>(() -> ready) {
+                @Override public Bundle get() {
+                    try {
+                        // Simulate just the process startup boundary. Both registry
+                        // reservations, the dispatch ticket and the provider RPC are real.
+                        table("sRecords").put(key, readySlot);
+                        Prefs prefs = new Prefs();
+                        prefs.attachInfo(context, target.pi.providers[0]);
+                        target.putProvider("guest.alias", prefs);
+                        ensured.set(true);
+                        return ready;
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    }
+                }
+            });
+            Object holder = external ? lookupExternal("guest.alias", 0) : lookup("guest.alias");
+            assertTrue(ensured.get());
+            assertNotNull(holder);
+            ProviderInfo info = (ProviderInfo) HiddenApi.getField(holder, "info");
+            assertEquals(subprocess, info.processName);
+            assertEquals("guest.alias", info.authority);
+            IInterface transport = (IInterface) HiddenApi.getField(holder, "provider");
+            Method call = Class.forName("android.content.IContentProvider").getMethod("call",
+                    android.content.AttributionSource.class, String.class, String.class, String.class, Bundle.class);
+            Bundle reply = (Bundle) call.invoke(transport, context.getAttributionSource(), "guest.alias", "read", null, null);
+            assertEquals("stored in main", reply.getString("value"));
+            assertNull(am.call);
+        }
+        assertNull(lookupExternal("guest.alias", 10));
+        assertNull(am.call);
+        source.manifest.components.get(0).processReference = false;
+        source.manifest.components.get(0).process = ":wrong";
+        assertNull(lookup("guest.alias"));
+        assertNull(am.call);
+        source.manifest.components.get(0).process = ":worker";
+        source.manifest.components.get(0).authoritiesReference = false;
         assertNull(lookup("guest.alias"));
         assertNull(am.call);
     }

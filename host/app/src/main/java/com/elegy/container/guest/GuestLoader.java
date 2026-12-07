@@ -10,6 +10,7 @@ import android.app.Application;
 import android.app.Instrumentation;
 import android.content.ContentProvider;
 import android.content.Context;
+import android.content.pm.ComponentInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -22,6 +23,7 @@ import android.os.Process;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.GuestInstallTimes;
 
 import java.io.File;
 import java.io.IOException;
@@ -59,8 +61,25 @@ public final class GuestLoader {
     @SuppressWarnings("deprecation")
     static void backfillLegacySignatures(PackageInfo pi) {
         if ((pi.signatures == null || pi.signatures.length == 0) && pi.signingInfo != null) {
-            android.content.pm.Signature[] signers = pi.signingInfo.getApkContentsSigners();
-            if (signers != null && signers.length > 0) pi.signatures = signers.clone();
+            // Android's legacy API returns the oldest certificate in a single-signer lineage.
+            android.content.pm.Signature[] history = pi.signingInfo.getSigningCertificateHistory();
+            if (history != null && history.length > 0) {
+                pi.signatures = new android.content.pm.Signature[]{history[0]};
+            } else {
+                android.content.pm.Signature[] signers = pi.signingInfo.getApkContentsSigners();
+                if (signers != null && signers.length > 0) pi.signatures = signers.clone();
+            }
+        }
+    }
+
+    static void bindPackageInfo(PackageInfo pi, ApplicationInfo ai, Bundle load) {
+        pi.firstInstallTime = load.getLong(GuestInstallTimes.FIRST);
+        pi.lastUpdateTime = load.getLong(GuestInstallTimes.LAST);
+        pi.applicationInfo = ai;
+        // The archive parser's component records still reference its archive ApplicationInfo.
+        for (ComponentInfo[] group : new ComponentInfo[][]{
+                pi.activities, pi.services, pi.receivers, pi.providers}) {
+            if (group != null) for (ComponentInfo component : group) component.applicationInfo = ai;
         }
     }
 
@@ -112,7 +131,7 @@ public final class GuestLoader {
             int flags = PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES
                     | PackageManager.GET_PROVIDERS | PackageManager.GET_RECEIVERS
                     | PackageManager.GET_PERMISSIONS | PackageManager.MATCH_DISABLED_COMPONENTS
-                    | PackageManager.GET_META_DATA
+                    | PackageManager.GET_META_DATA | PackageManager.GET_URI_PERMISSION_PATTERNS
                     | PackageManager.GET_SIGNATURES
                     | PackageManager.GET_SIGNING_CERTIFICATES;
             // PackageInfo 直接从固定 FD 的 /proc/self/fd/<fd> 解析，绝不重开 apkPath。
@@ -142,7 +161,7 @@ public final class GuestLoader {
             if (processName != null && !processName.isEmpty()) {
                 ai.processName = processName;
             }
-            pi.applicationInfo = ai;
+            bindPackageInfo(pi, ai, extras);
             File dataDir = new File(ai.dataDir);
             //noinspection ResultOfMethodCallIgnored
             if (!dataDir.isDirectory() && !dataDir.mkdirs() && !dataDir.isDirectory()) {
@@ -979,7 +998,7 @@ public final class GuestLoader {
         return new dalvik.system.PathClassLoader(sb.toString(), sys);
     }
 
-    private static Object newLoadedApk(Object at, ApplicationInfo ai) throws Exception {
+    static Object newLoadedApk(Object at, ApplicationInfo ai) throws Exception {
         // LoadedApk 的构造器在 targetSdk 36 下被 hiddenapi 过滤（getDeclaredConstructors 为空），
         // 走 ActivityThread.getPackageInfoNoCheck(ApplicationInfo, CompatibilityInfo)
         // 让系统自己 new LoadedApk。
@@ -1022,7 +1041,7 @@ public final class GuestLoader {
         return app;
     }
 
-    private static ApplicationInfo buildApplicationInfo(Context hostCtx, PackageInfo pi,
+    static ApplicationInfo buildApplicationInfo(Context hostCtx, PackageInfo pi,
                                                         String apkPath, String[] splits) {
         ApplicationInfo src = pi.applicationInfo;
         ApplicationInfo ai = new ApplicationInfo(src);

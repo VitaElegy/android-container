@@ -553,20 +553,30 @@ public final class GuestRuntime {
                 || isHostAuthority(hostPkg, authority)) return null;
         ProviderInfo info = providerInfoFor(authority);
         if (info == null || !pkg.equals(info.packageName) || !components.enabled(info.name)) return null;
-        BinaryManifest.Component provider = manifestProvider(authority);
-        if (provider == null || !info.name.equals(provider.name)) return null;
-        String process = provider.process;
-        if (process == null || process.isEmpty()) process = manifest.process;
-        if (process == null || process.isEmpty()) process = pkg;
-        if (process.startsWith(":")) process = pkg + process;
+        BinaryManifest.Component provider = manifest.find("provider", info.name);
+        if (provider == null || (!provider.authoritiesReference && provider != manifestProvider(authority))) {
+            return null;
+        }
+        for (String alias : info.authority.split(";")) {
+            if (isHostAuthority(hostPkg, alias)) return null;
+        }
         String parsed = info.processName;
         if (parsed == null || parsed.isEmpty()) parsed = pkg;
         if (parsed.startsWith(":")) parsed = pkg + parsed;
-        if (!process.equals(parsed)) return null;
+        String process = provider.process;
+        boolean inheritsProcess = !provider.processReference && (process == null || process.isEmpty());
+        if (inheritsProcess) process = manifest.process;
+        // The raw AXML preserves references but cannot resolve resources. In that case
+        // only the platform's ProviderInfo parsed from the same verified FD supplies the value.
+        if (!provider.processReference && !(inheritsProcess && manifest.processReference)) {
+            if (process == null || process.isEmpty()) process = pkg;
+            if (process.startsWith(":")) process = pkg + process;
+            if (!process.equals(parsed)) return null;
+        }
         ProviderInfo normalized = new ProviderInfo(info);
         normalized.applicationInfo = new ApplicationInfo(ai);
-        normalized.applicationInfo.processName = process;
-        normalized.processName = process;
+        normalized.applicationInfo.processName = parsed;
+        normalized.processName = parsed;
         // ActivityThread indexes every alias on the holder. Authorize one alias per acquisition.
         normalized.authority = authority;
         return normalized;

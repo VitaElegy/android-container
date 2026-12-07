@@ -1218,15 +1218,17 @@ public class RegistryProvider extends ContentProvider {
         final boolean verifyPublished = !explicitLoad;
         java.util.Map<String, ActivityInfo> activities = new java.util.HashMap<>();
         java.util.Map<String, ActivityInfo> receivers = new java.util.HashMap<>();
+        boolean packageVerified = false;
         if (publishVersion) {
             // Parse the same pinned inode that supplied the verified digest.
             PackageInfo info = getContext().getPackageManager().getPackageArchiveInfo(
                     "/proc/self/fd/" + apkPfd.getFd(), PackageManager.GET_ACTIVITIES | PackageManager.GET_RECEIVERS
                             | PackageManager.MATCH_DISABLED_COMPONENTS);
-            if (info != null && pkg.equals(info.packageName) && info.receivers != null) {
+            packageVerified = info != null && pkg.equals(info.packageName);
+            if (packageVerified && info.receivers != null) {
                 for (ActivityInfo receiver : info.receivers) receivers.put(receiver.name, receiver);
             }
-            if (info != null && pkg.equals(info.packageName) && info.activities != null) {
+            if (packageVerified && info.activities != null) {
                 for (ActivityInfo activity : info.activities) activities.put(activity.name, activity);
             }
         }
@@ -1240,6 +1242,10 @@ public class RegistryProvider extends ContentProvider {
             if (verifyPublished) {
                 requirePublishedUnchangedLocked(pkg, digest);
             }
+            // Only the trusted publication path records an install or update. Ensured
+            // processes get the same wall-clock times, even after the registry restarts.
+            GuestInstallTimes.forLoad(getContext().getSharedPreferences("guest_install_times", 0),
+                    pkg, digest, packageVerified, System.currentTimeMillis()).write(snapshotExpectations);
             ContentVersion prev = sPublished.get(pkg);
             boolean changed = publishVersion && (prev == null || !prev.digest.equals(digest));
             if (publishVersion) {
@@ -1880,6 +1886,9 @@ public class RegistryProvider extends ContentProvider {
         }
         if (!expectDigest.equalsIgnoreCase(actual)) {
             throw new IllegalArgumentException("ERR_INVALID_DIGEST:expect_digest");
+        }
+        if (!StagedApkPath.matches(path, st)) {
+            throw new IllegalArgumentException("ERR_INVALID_FIELD:path");
         }
         return actual;
     }
@@ -3980,7 +3989,7 @@ public class RegistryProvider extends ContentProvider {
         allow(m, "ERR_PERSIST",
                 "profile_seq_exhausted", "profile_seq_unreadable",
                 "profile_seq_corrupt", "profile_seq_regress",
-                "loc_profile_seq.dat", "loc_profile_seq_dir");
+                "loc_profile_seq.dat", "loc_profile_seq_dir", "guest_install_times");
         allow(m, "ERR_UNKNOWN", "method");
         allow(m, "ERR_INTERNAL", "call", "load", "slot", "profile_push");
         allow(m, "ERR_BUDGET", "location");

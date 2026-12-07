@@ -135,25 +135,56 @@ final class PackageManagerProxy implements InvocationHandler {
     private <T extends android.content.pm.ComponentInfo> T[] visibleComponents(T[] values, long flags, int requested,
             java.util.Map<String, Integer> overrides) {
         if (values == null || (flags & requested) == 0) return null;
-        if ((flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0) return values;
+        boolean includeDisabled = (flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0;
+        long directBoot = flags & (PackageManager.MATCH_DIRECT_BOOT_AWARE
+                | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
         int count = 0;
         for (T value : values) {
             int state = overrides.getOrDefault(value.name, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT);
-            if (mRt.ai.enabled && (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                    || (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && value.enabled))) {
-                values[count++] = value;
+            if (!includeDisabled && !(mRt.ai.enabled && (state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    || (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && value.enabled)))) continue;
+            if (directBoot != 0 && (directBoot & (value.directBootAware
+                    ? PackageManager.MATCH_DIRECT_BOOT_AWARE : PackageManager.MATCH_DIRECT_BOOT_UNAWARE)) == 0) continue;
+            if ((flags & PackageManager.GET_META_DATA) == 0) {
+                value.metaData = null;
+                if (value.applicationInfo != null) value.applicationInfo.metaData = null;
             }
+            if ((flags & PackageManager.GET_URI_PERMISSION_PATTERNS) == 0
+                    && value instanceof android.content.pm.ProviderInfo provider) {
+                provider.uriPermissionPatterns = null;
+            }
+            values[count++] = value;
         }
         return count == values.length ? values : java.util.Arrays.copyOf(values, count);
     }
 
+    @SuppressWarnings("deprecation")
     private android.content.pm.PackageInfo packageInfo(long flags) {
         android.content.pm.PackageInfo copy = ProxySupport.copyParcelable(mRt.pi,
                 android.content.pm.PackageInfo.CREATOR);
+        if ((flags & PackageManager.GET_SIGNATURES) == 0) copy.signatures = null;
+        if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) == 0) copy.signingInfo = null;
+        if ((flags & PackageManager.GET_META_DATA) == 0 && copy.applicationInfo != null) {
+            copy.applicationInfo.metaData = null;
+        }
         if ((flags & PackageManager.GET_PERMISSIONS) == 0) {
             copy.permissions = null;
             copy.requestedPermissions = null;
             copy.requestedPermissionsFlags = null;
+        } else if (copy.requestedPermissions != null) {
+            if (copy.requestedPermissionsFlags == null) {
+                copy.requestedPermissionsFlags = new int[copy.requestedPermissions.length];
+            }
+            for (int i = 0; i < copy.requestedPermissions.length; i++) {
+                // There is no guest install in Android's PM. Report actual UID grants,
+                // restricted to permissions declared in this guest's verified manifest.
+                int granted = android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED;
+                copy.requestedPermissionsFlags[i] &= ~granted;
+                if (mRt.appContext.checkPermission(copy.requestedPermissions[i], Process.myPid(),
+                        Process.myUid()) == PackageManager.PERMISSION_GRANTED) {
+                    copy.requestedPermissionsFlags[i] |= granted;
+                }
+            }
         }
         int lists = PackageManager.GET_ACTIVITIES | PackageManager.GET_RECEIVERS
                 | PackageManager.GET_PROVIDERS | PackageManager.GET_SERVICES;
@@ -429,7 +460,8 @@ final class PackageManagerProxy implements InvocationHandler {
                 return info;
             }
         }
-        if (name.equals("resolveContentProvider")) {
+        if (name.equals("resolveContentProvider") && args != null && args.length == 3
+                && args[1] instanceof Number && ownUser(args, 2)) {
             String authority = args != null && args.length > 0 && args[0] instanceof String
                     ? (String) args[0] : null;
             android.content.pm.ProviderInfo info = mRt.providerInfoFor(authority);
@@ -476,21 +508,26 @@ final class PackageManagerProxy implements InvocationHandler {
             android.content.pm.VersionedPackage requested = (android.content.pm.VersionedPackage) args[0];
             if (mRt.pkg.equals(requested.getPackageName())) {
                 long version = requested.getLongVersionCode();
-                return version == PackageManager.VERSION_CODE_HIGHEST || version == mRt.pi.getLongVersionCode()
-                        ? packageInfo(((Number) args[1]).longValue()) : null;
+                long flags = ((Number) args[1]).longValue();
+                return (flags & PackageManager.MATCH_SYSTEM_ONLY) == 0
+                        && (version == PackageManager.VERSION_CODE_HIGHEST || version == mRt.pi.getLongVersionCode())
+                        ? packageInfo(flags) : null;
             }
         }
         if (args != null && args.length > 0 && args[0] instanceof String
                 && mRt.pkg.equals(args[0]) && args.length == 3 && args[1] instanceof Number
                 && args[2] instanceof Integer && mRt.isCurrentUser((int) args[2])) {
-            if (name.startsWith("getPackageInfo") && ret == android.content.pm.PackageInfo.class) {
+            long flags = ((Number) args[1]).longValue();
+            if (name.equals("getPackageInfo") && ret == android.content.pm.PackageInfo.class) {
                 Log.i(TAG, "PROXY_PM hit " + name + "(" + args[0] + ")");
-                return packageInfo(args.length > 1 && args[1] instanceof Number
-                        ? ((Number) args[1]).longValue() : 0);
+                return (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0 ? null : packageInfo(flags);
             }
-            if (name.startsWith("getApplicationInfo")
+            if (name.equals("getApplicationInfo")
                     && ret == android.content.pm.ApplicationInfo.class) {
-                return new android.content.pm.ApplicationInfo(mRt.ai);
+                if ((flags & PackageManager.MATCH_SYSTEM_ONLY) != 0) return null;
+                var copy = ProxySupport.copyParcelable(mRt.ai, android.content.pm.ApplicationInfo.CREATOR);
+                if ((flags & PackageManager.GET_META_DATA) == 0) copy.metaData = null;
+                return copy;
             }
         }
         try {

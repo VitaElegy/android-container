@@ -761,6 +761,9 @@ public class BaseStubProvider extends ContentProvider {
                         + " != " + expectDigest + " path=" + path);
             }
             android.system.Os.lseek(fd, 0, android.system.OsConstants.SEEK_SET);
+            if (!com.elegy.container.core.StagedApkPath.matches(path, st)) {
+                throw new IllegalArgumentException("snapshot path does not name the pinned APK");
+            }
             return new SnapshotPin(path, digest, st.st_dev, st.st_ino, st.st_size,
                     fd, openedHere);
         } catch (Throwable t) {
@@ -833,7 +836,7 @@ public class BaseStubProvider extends ContentProvider {
         pin.fd = null;
     }
 
-    /** 装载结束后复核固定 FD 本身仍是同一 inode（不再按路径 stat）。 */
+    /** 装载结束后复核固定 FD，并确认发布给客体的路径仍指向同一快照。 */
     private static boolean pinStillSame(SnapshotPin pin) {
         if (pin == null || pin.fd == null) {
             return false;
@@ -843,7 +846,8 @@ public class BaseStubProvider extends ContentProvider {
             if (!android.system.OsConstants.S_ISREG(now.st_mode)
                     || (now.st_mode & 07777) != 0400
                     || now.st_dev != pin.dev || now.st_ino != pin.ino
-                    || now.st_size != pin.size) {
+                    || now.st_size != pin.size
+                    || !com.elegy.container.core.StagedApkPath.matches(pin.path, now)) {
                 Log.e("Container", "STUB_SNAPSHOT_CHANGED ino=" + now.st_ino
                         + " expect=" + pin.ino);
                 return false;

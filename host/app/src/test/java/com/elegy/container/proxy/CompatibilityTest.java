@@ -56,6 +56,10 @@ public class CompatibilityTest {
             call = new Object[]{pkg, authority, user};
             return null;
         }
+        public Object getContentProviderExternal(String authority, int user, android.os.IBinder token, String tag) {
+            call = new Object[]{authority, user, token, tag};
+            return null;
+        }
         public void setComponentEnabledSetting(ComponentName cn, int state, int flags, int user, String caller) {
             throw new AssertionError("Forwarded guest setting to system PM");
         }

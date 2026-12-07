@@ -3,12 +3,19 @@ package com.elegy.container.proxy;
 import static org.junit.Assert.*;
 
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
+import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
+import android.content.pm.VersionedPackage;
+import android.os.Bundle;
+import android.os.PatternMatcher;
 import android.os.Process;
 
 import com.elegy.container.core.HiddenApi;
@@ -30,11 +37,13 @@ import java.security.MessageDigest;
 import java.util.List;
 
 @RunWith(RobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = {32, 33, 34, 36})
+@Config(manifest = Config.NONE, sdk = {31, 32, 33, 34, 35, 36})
 public class PackageManagerProxyTest {
     private static final String GUEST = "guest.example";
     private static final String HOST = "host.example";
     private static final String OTHER = "other.example";
+    private static final String GRANTED = "android.permission.INTERNET";
+    private static final String DENIED = "android.permission.ACCESS_FINE_LOCATION";
 
     private GuestRuntime rt;
     private Object pm;
@@ -47,13 +56,23 @@ public class PackageManagerProxyTest {
     private Object installedSlice;
 
     @Before public void createProxy() throws Exception {
-        Context context = RuntimeEnvironment.getApplication();
+        Context context = new ContextWrapper(RuntimeEnvironment.getApplication()) {
+            @Override public int checkPermission(String permission, int pid, int uid) {
+                assertEquals(Process.myPid(), pid);
+                assertEquals(Process.myUid(), uid);
+                return GRANTED.equals(permission) ? PackageManager.PERMISSION_GRANTED
+                        : PackageManager.PERMISSION_DENIED;
+            }
+        };
         ApplicationInfo ai = new ApplicationInfo();
         ai.packageName = GUEST;
         ai.targetSdkVersion = 35;
+        ai.uid = Process.myUid();
+        ai.enabled = true;
         ai.dataDir = Files.createTempDirectory(context.getCacheDir().toPath(), "pm").toString();
         PackageInfo pi = new PackageInfo();
         pi.packageName = GUEST;
+        pi.applicationInfo = ai;
         pi.signatures = new Signature[]{new Signature(new byte[]{1, 2, 3})};
         rt = new GuestRuntime(HOST, null, 0, 1, ai, pi, null, getClass().getClassLoader(), null, context, null);
         currentUser = (Integer) HiddenApi.callStatic("android.os.UserHandle", "myUserId", new Class<?>[0]);
@@ -76,6 +95,9 @@ public class PackageManagerProxyTest {
                 case "isPackageAvailable":
                     assertTrue(OTHER.equals(args[0]) || !Integer.valueOf(currentUser).equals(args[1]));
                     return false;
+                case "getPackageInfo", "getPackageInfoVersioned":
+                    assertEquals(currentUser + 1, args[2]);
+                    return null;
                 default:
                     throw new AssertionError("Guest query reached the system PM: " + method.getName());
             }
@@ -239,5 +261,123 @@ public class PackageManagerProxyTest {
         assertEquals(PackageManager.SIGNATURE_UNKNOWN_PACKAGE, callWithOptionalUser("checkSignatures", OTHER, GUEST));
         assertEquals(PackageManager.SIGNATURE_UNKNOWN_PACKAGE, call("checkUidSignatures", Process.myUid(), 1000));
         assertEquals(0, baseCalls);
+    }
+
+    @Test public void packageFlagsExposeOnlyRequestedVerifiedSigningFields() throws Throwable {
+        Signature older = rt.pi.signatures[0];
+        Signature current = new Signature("cafe");
+        rt.pi.signingInfo = new SigningInfo();
+        var signing = org.robolectric.Shadows.shadowOf(rt.pi.signingInfo);
+        signing.setSignatures(new Signature[]{current});
+        signing.setPastSigningCertificates(new Signature[]{older, current});
+
+        int legacy = PackageManager.GET_SIGNATURES;
+        int modern = PackageManager.GET_SIGNING_CERTIFICATES;
+        for (int flags : new int[]{0, legacy, modern, legacy | modern}) {
+            PackageInfo result = (PackageInfo) call("getPackageInfo", GUEST, flags, currentUser);
+            assertNotSame(rt.pi, result);
+            if ((flags & legacy) == 0) assertNull(result.signatures);
+            else {
+                assertArrayEquals(new Signature[]{older}, result.signatures);
+                result.signatures[0] = current;
+            }
+            if ((flags & modern) == 0) assertNull(result.signingInfo);
+            else {
+                assertArrayEquals(new Signature[]{older, current}, result.signingInfo.getSigningCertificateHistory());
+                assertArrayEquals(new Signature[]{current}, result.signingInfo.getApkContentsSigners());
+                result.signingInfo.getApkContentsSigners()[0] = older;
+            }
+            assertEquals(older, rt.pi.signatures[0]);
+            assertEquals(current, rt.pi.signingInfo.getApkContentsSigners()[0]);
+        }
+    }
+
+    @Test public void packageQueriesReturnStableMetadataAndIndependentFlagFilteredCopies() throws Throwable {
+        var pi = rt.pi;
+        pi.versionName = "1.2";
+        long version = (2L << 32) | 19L;
+        pi.setLongVersionCode(version);
+        pi.firstInstallTime = 1001;
+        pi.lastUpdateTime = 1002;
+        pi.applicationInfo.sourceDir = pi.applicationInfo.publicSourceDir = "/sandbox/staged/base";
+        pi.applicationInfo.nativeLibraryDir = "/sandbox/guest/lib";
+        pi.applicationInfo.metaData = new Bundle();
+        pi.applicationInfo.metaData.putString("key", "original");
+        pi.requestedPermissions = new String[]{GRANTED, DENIED};
+        pi.requestedPermissionsFlags = new int[]{1, 1 | PackageInfo.REQUESTED_PERMISSION_GRANTED};
+        ActivityInfo activity = new ActivityInfo();
+        activity.applicationInfo = rt.ai;
+        activity.name = "Activity";
+        activity.directBootAware = true;
+        activity.enabled = true;
+        activity.metaData = new Bundle();
+        activity.metaData.putString("key", "activity");
+        ActivityInfo receiver = new ActivityInfo(activity);
+        receiver.name = "Receiver";
+        receiver.enabled = false;
+        ServiceInfo service = new ServiceInfo();
+        service.name = "Service";
+        service.applicationInfo = rt.ai;
+        service.enabled = true;
+        ProviderInfo provider = new ProviderInfo();
+        provider.name = "Provider";
+        provider.applicationInfo = rt.ai;
+        provider.enabled = true;
+        provider.uriPermissionPatterns = new PatternMatcher[]{new PatternMatcher("/files", PatternMatcher.PATTERN_PREFIX)};
+        pi.activities = new ActivityInfo[]{activity};
+        pi.receivers = new ActivityInfo[]{receiver};
+        pi.services = new ServiceInfo[]{service};
+        pi.providers = new ProviderInfo[]{provider};
+
+        int flags = PackageManager.GET_ACTIVITIES | PackageManager.GET_RECEIVERS
+                | PackageManager.GET_SERVICES | PackageManager.GET_PROVIDERS | PackageManager.GET_PERMISSIONS;
+        PackageInfo plain = (PackageInfo) call("getPackageInfo", GUEST, flags, currentUser);
+        assertNull(plain.applicationInfo.metaData);
+        assertNull(plain.activities[0].metaData);
+        assertNull(plain.activities[0].applicationInfo.metaData);
+        assertNull(plain.providers[0].uriPermissionPatterns);
+        assertEquals(0, plain.receivers.length);
+        assertArrayEquals(new int[]{1 | PackageInfo.REQUESTED_PERMISSION_GRANTED, 1},
+                plain.requestedPermissionsFlags);
+        PackageInfo locked = (PackageInfo) call("getPackageInfo", GUEST,
+                flags | PackageManager.MATCH_DIRECT_BOOT_AWARE, currentUser);
+        assertEquals(1, locked.activities.length);
+        assertEquals(0, locked.services.length);
+        assertEquals(0, locked.providers.length);
+
+        flags |= PackageManager.GET_META_DATA | PackageManager.MATCH_DISABLED_COMPONENTS
+                | PackageManager.GET_URI_PERMISSION_PATTERNS;
+        for (long request : new long[]{version, PackageManager.VERSION_CODE_HIGHEST}) {
+            PackageInfo all = (PackageInfo) call("getPackageInfoVersioned",
+                    new VersionedPackage(GUEST, request), flags, currentUser);
+            assertEquals(version, all.getLongVersionCode());
+            assertEquals(19, all.versionCode);
+            assertEquals("1.2", all.versionName);
+            assertEquals(1001, all.firstInstallTime);
+            assertEquals(1002, all.lastUpdateTime);
+            assertEquals(Process.myUid(), all.applicationInfo.uid);
+            assertEquals(pi.applicationInfo.sourceDir, all.applicationInfo.sourceDir);
+            assertEquals(pi.applicationInfo.sourceDir, all.applicationInfo.publicSourceDir);
+            assertEquals(pi.applicationInfo.nativeLibraryDir, all.applicationInfo.nativeLibraryDir);
+            assertEquals("original", all.applicationInfo.metaData.getString("key"));
+            assertEquals("activity", all.activities[0].metaData.getString("key"));
+            assertEquals("Receiver", all.receivers[0].name);
+            assertEquals("Service", all.services[0].name);
+            assertEquals("/files", all.providers[0].uriPermissionPatterns[0].getPath());
+            assertArrayEquals(new String[]{GRANTED, DENIED}, all.requestedPermissions);
+            all.applicationInfo.metaData.putString("key", "mutated");
+            all.activities[0].metaData.clear();
+            all.providers[0].name = "mutated";
+            all.requestedPermissions[0] = "mutated";
+        }
+        assertArrayEquals(new String[]{GRANTED, DENIED}, pi.requestedPermissions);
+        assertArrayEquals(new int[]{1, 1 | PackageInfo.REQUESTED_PERMISSION_GRANTED}, pi.requestedPermissionsFlags);
+        assertNull(call("getPackageInfo", GUEST, PackageManager.MATCH_SYSTEM_ONLY, currentUser));
+        assertNull(call("getPackageInfoVersioned", new VersionedPackage(GUEST, version + 1), flags, currentUser));
+        assertNull(call("getPackageInfo", GUEST, flags, currentUser + 1));
+        PackageInfo minimal = (PackageInfo) call("getPackageInfo", GUEST, 0, currentUser);
+        assertNull(minimal.activities);
+        assertNull(minimal.requestedPermissions);
+        assertNull(minimal.requestedPermissionsFlags);
     }
 }
