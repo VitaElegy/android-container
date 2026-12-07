@@ -37,10 +37,37 @@ SELF_OPERATIONS = {
     "INotificationManager": "enqueueTextToast enqueueToast cancelToast finishToken enqueueNotificationWithTag cancelNotificationWithTag areNotificationsEnabled getPackageImportance createNotificationChannelGroups createNotificationChannels getNotificationChannel getConversationNotificationChannel getNotificationChannels deleteNotificationChannel deleteNotificationChannelGroup getNotificationChannelGroup getNotificationChannelGroups",
 }
 
+# These services use an exact method/parameter allowlist. In particular USB's
+# WithIdentity/default-package operations act on a subject, and RTT WorkSource is blame.
+VERIFIED_CALLERS = {
+    "IUsbManager": ("packageName", "openDevice hasDevicePermission requestDevicePermission requestAccessoryPermission"),
+    "IPrintManager": ("packageName", "print"),
+    "IDeviceIdentifiersPolicyService": ("callingPackage", "getSerialForPackage"),
+    "IWifiAwareManager": ("callingPackage", "connect publish subscribe enableInstantCommunicationMode "
+                          "getPairedDevices removePairedDevice resetPairedDevices "
+                          "isOpportunisticModeEnabled setOpportunisticModeEnabled"),
+    "IWifiRttManager": ("callingPackage", "startRanging"),
+    "IContentService": ("packageName", "getCache putCache"),
+}
+
 
 def roles(interface, method, args):
     simple = interface.rsplit(".", 1)[1]
     mask = 0
+    if simple in VERIFIED_CALLERS:
+        name, methods = VERIFIED_CALLERS[simple]
+        if simple == "IContentService" and method in {"requestSync", "sync", "syncAsUser"}:
+            name = "callingPackage"
+        elif method not in methods.split():
+            return 0, -1
+        for index, arg in enumerate(args):
+            if arg == (name, "Ljava/lang/String;"):
+                mask |= 1 << index
+            if (simple in {"IWifiAwareManager", "IWifiRttManager"}
+                    and method in {"connect", "publish", "subscribe", "startRanging"}
+                    and arg == ("extras", "Landroid/os/Bundle;")):
+                mask |= 1 << index
+        return mask, -1
     for index, (name, kind) in enumerate(args):
         if kind != "Ljava/lang/String;":
             continue

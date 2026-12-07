@@ -106,6 +106,9 @@ final class SystemServiceProxies {
                 case "audio":
                     HiddenApi.setStaticField("android.media.AudioManager", "sService", proxy);
                     break;
+                case "content":
+                    HiddenApi.setStaticField("android.content.ContentResolver", "sContentService", proxy);
+                    break;
                 case "telecom":
                     HiddenApi.setStaticField("android.telecom.TelecomManager", "sTelecomService", proxy);
                     break;

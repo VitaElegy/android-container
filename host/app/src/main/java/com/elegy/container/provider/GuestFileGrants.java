@@ -90,13 +90,16 @@ public final class GuestFileGrants {
         for (String part : parts) path = new File(path, part);
         File data = new File(rt.ai.dataDir);
         File external = new File(storage, "Android/data/" + rt.pkg);
+        File legacyData = new File("/data/data", rt.pkg);
+        File userData = new File("/data/user/0", rt.pkg);
         File hostExternal = ContainerApp.get().getExternalFilesDir(null);
         for (String dir : new String[]{"files", "cache"}) {
             File[] roots = {new File(data, dir), new File(new File(data, "ext"), dir),
                     new File(external, dir), new File("/sdcard/Android/data/" + rt.pkg, dir),
-                    hostExternal == null ? null : new File(hostExternal, "guests/" + rt.pkg + "/" + dir)};
+                    hostExternal == null ? null : new File(hostExternal, "guests/" + rt.pkg + "/" + dir),
+                    new File(legacyData, dir), rt.isCurrentUser(0) ? new File(userData, dir) : null};
             String[] types = {dir, "external-" + dir, "external-" + dir, "external-" + dir,
-                    "host-external-" + dir};
+                    "host-external-" + dir, dir, dir};
             for (int i = 0; i < roots.length; i++) {
                 if (roots[i] == null || !path.toPath().startsWith(roots[i].toPath()) || path.equals(roots[i])) continue;
                 List<String> relative = new ArrayList<>();

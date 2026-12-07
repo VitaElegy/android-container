@@ -5,6 +5,7 @@ import android.app.Service;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.os.IBinder;
 import android.os.Process;
 import android.util.Log;
@@ -155,15 +156,20 @@ public class BaseStubService extends Service {
     }
 
     @Override
+    public void onTimeout(int startId) {
+        Service guest = stopTimedOutService(startId, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE);
+        if (guest != null) {
+            try {
+                guest.onTimeout(startId);
+            } catch (Throwable t) {
+                Log.w("Container", "GUEST_FGS_TIMEOUT_CALLBACK_FAIL", t);
+            }
+        }
+    }
+
+    @Override
     public void onTimeout(int startId, int fgsType) {
-        ComponentName logical = foregroundGuest;
-        Log.w("Container", "GUEST_FGS_TIMEOUT component=" + logical
-                + " startId=" + startId + " type=" + fgsType);
-        // AMS times out the physical ServiceRecord, not a specific logical startId.
-        // Stop it first even if the guest's timeout callback throws or blocks.
-        stopSelf();
-        Service guest = logical == null ? null
-                : active.get(logical.getPackageName() + "#" + logical.getClassName());
+        Service guest = stopTimedOutService(startId, fgsType);
         if (guest != null) {
             try {
                 guest.onTimeout(startId, fgsType);
@@ -171,6 +177,19 @@ public class BaseStubService extends Service {
                 Log.w("Container", "GUEST_FGS_TIMEOUT_CALLBACK_FAIL", t);
             }
         }
+    }
+
+    private Service stopTimedOutService(int startId, int type) {
+        ComponentName logical = foregroundGuest;
+        Log.w("Container", "GUEST_FGS_TIMEOUT component=" + logical + " startId=" + startId + " type=" + type);
+        // A bound stub may outlive stopSelf(). Release foreground state before calling guest code.
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (RuntimeException e) {
+            Log.w("Container", "GUEST_FGS_DEMOTION_FAIL", e);
+        }
+        stopSelf();
+        return logical == null ? null : active.get(logical.getPackageName() + "#" + logical.getClassName());
     }
 
     @Override

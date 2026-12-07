@@ -44,6 +44,12 @@ enum ServicePolicy {
     DROPBOX("dropbox", "com.android.internal.os.IDropBoxManagerService", CALLER_REWRITE),
     SENSOR_PRIVACY("sensor_privacy", "android.hardware.ISensorPrivacyManager", CALLER_REWRITE),
     BLUETOOTH_MANAGER("bluetooth_manager", "android.bluetooth.IBluetoothManager", CALLER_REWRITE),
+    USB("usb", "android.hardware.usb.IUsbManager"),
+    PRINT("print", "android.print.IPrintManager"),
+    DEVICE_IDENTIFIERS("device_identifiers", "android.os.IDeviceIdentifiersPolicyService"),
+    WIFI_AWARE("wifiaware", "android.net.wifi.aware.IWifiAwareManager"),
+    WIFI_RTT("wifirtt", "android.net.wifi.rtt.IWifiRttManager"),
+    CONTENT("content", "android.content.IContentService"),
     USAGESTATS("usagestats", "android.app.usage.IUsageStatsManager", CALLER_REWRITE),
     ALARM("alarm", "android.app.IAlarmManager", SPECIALIZED, SystemServiceProxies::installAlarm),
     NOTIFY("notification", "android.app.INotificationManager", SPECIALIZED, NotificationProxy::installNotification),
@@ -74,7 +80,12 @@ enum ServicePolicy {
     final Mode mode;
     final Isolation isolation;
     private final Installer installer;
-    private final Arguments extraArgs;
+    private final Arguments arguments;
+
+    /** Only the slots in the generated platform signature table are caller identities. */
+    ServicePolicy(String service, String descriptor) {
+        this(service, descriptor, CALLER_REWRITE, null, CallerArguments::rewriteVerified, null);
+    }
 
     ServicePolicy(String service, String descriptor, Mode mode) {
         this(service, descriptor, mode, null, null, null);
@@ -85,7 +96,8 @@ enum ServicePolicy {
     }
 
     ServicePolicy(String service, String descriptor, Mode mode, Arguments extraArgs) {
-        this(service, descriptor, mode, null, extraArgs, null);
+        this(service, descriptor, mode, null,
+                (rt, method, args) -> extraArgs.rewrite(rt, method, CallerArguments.rewrite(rt, method, args)), null);
     }
 
     ServicePolicy(String service, String descriptor, Mode mode, Installer installer) {
@@ -93,18 +105,17 @@ enum ServicePolicy {
     }
 
     ServicePolicy(String service, String descriptor, Mode mode, Isolation isolation,
-                  Arguments extraArgs, Installer installer) {
+                  Arguments arguments, Installer installer) {
         this.service = service;
         this.descriptor = descriptor;
         this.mode = mode;
         this.isolation = isolation;
-        this.extraArgs = extraArgs;
+        this.arguments = arguments == null ? CallerArguments::rewrite : arguments;
         this.installer = installer;
     }
 
     Object[] callerArgs(GuestRuntime rt, Method method, Object[] args) {
-        Object[] translated = CallerArguments.rewrite(rt, method, args);
-        return extraArgs == null ? translated : extraArgs.rewrite(rt, method, translated);
+        return arguments.rewrite(rt, method, args);
     }
 
     void install(GuestRuntime rt) {

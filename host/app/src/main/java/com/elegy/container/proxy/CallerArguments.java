@@ -1,6 +1,7 @@
 package com.elegy.container.proxy;
 
 import android.content.AttributionSource;
+import android.os.Bundle;
 import android.os.Process;
 import android.os.WorkSource;
 import android.util.Log;
@@ -24,11 +25,13 @@ final class CallerArguments {
     private CallerArguments() {}
 
     private static final class Roles {
-        final long packages;
+        final long slots;
         final int uid;
-        Roles(long packages, int uid) {
-            this.packages = packages;
+        final boolean verified;
+        Roles(long slots, int uid, boolean verified) {
+            this.slots = slots;
             this.uid = uid;
+            this.verified = verified;
         }
     }
 
@@ -42,7 +45,7 @@ final class CallerArguments {
             String line;
             while ((line = lines.readLine()) != null) {
                 String[] fields = line.split(" ");
-                roles.put(fields[0], new Roles(Long.parseLong(fields[1]), Integer.parseInt(fields[2])));
+                roles.put(fields[0], new Roles(Long.parseLong(fields[1]), Integer.parseInt(fields[2]), true));
             }
         } catch (Exception e) {
             Log.w("Container", "PROXY_CALLER_SIGNATURES unavailable", e);
@@ -71,20 +74,33 @@ final class CallerArguments {
                     mask |= 1L << i;
             }
         }
-        return new Roles(mask, uid);
+        return new Roles(mask, uid, false);
     }
 
     static Object[] rewrite(GuestRuntime rt, Method method, Object[] args) {
+        return rewrite(rt, method, args, false);
+    }
+
+    static Object[] rewriteVerified(GuestRuntime rt, Method method, Object[] args) {
+        return rewrite(rt, method, args, true);
+    }
+
+    private static Object[] rewrite(GuestRuntime rt, Method method, Object[] args, boolean verifiedOnly) {
         if (args == null || args.length == 0) return args;
         Object[] out = args;
         Roles roles = METHODS.computeIfAbsent(method, CallerArguments::resolve);
+        if (verifiedOnly && !roles.verified) return args;
         for (int i = 0; i < args.length; i++) {
+            boolean caller = (roles.slots & (1L << i)) != 0;
+            if (verifiedOnly && !caller) continue;
             Object value = args[i];
             Object replacement = value;
             try {
-                if ((roles.packages & (1L << i)) != 0 && rt.pkg.equals(value)
+                if (caller && rt.pkg.equals(value)
                         && (roles.uid < 0 || Integer.valueOf(Process.myUid()).equals(args[roles.uid]))) {
                     replacement = rt.hostPkg;
+                } else if (verifiedOnly && value instanceof Bundle) {
+                    replacement = wifiAttribution(rt, (Bundle) value);
                 } else if (value instanceof AttributionSource) {
                     replacement = rt.callerAttribution((AttributionSource) value);
                 } else if (value instanceof WorkSource) {
@@ -107,6 +123,17 @@ final class CallerArguments {
             }
         }
         return out;
+    }
+
+    private static Bundle wifiAttribution(GuestRuntime rt, Bundle extras) throws Exception {
+        String key = "EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE";
+        Object source = extras.get(key);
+        if (!(source instanceof AttributionSource)) return extras;
+        AttributionSource caller = rt.callerAttribution((AttributionSource) source);
+        if (caller == source) return extras;
+        Bundle copy = new Bundle(extras);
+        copy.putParcelable(key, caller);
+        return copy;
     }
 
     private static WorkSource workSource(GuestRuntime rt, WorkSource source) throws Exception {

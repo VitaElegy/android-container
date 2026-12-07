@@ -113,9 +113,7 @@ public class GuestGrantAndJobTest {
         } finally { Files.delete(aliasRoot); }
     }
 
-    @Test public void xmlAliasLimitsGrantsToItsConfiguredSubdirectory() {
-        String xml = "<paths><files-path name='photos' path='DCIM/shared'/>"
-                + "<root-path name='absolute' path='.'/></paths>";
+    private GuestRuntime xmlGuest(String xml) {
         var base = host.getResources();
         var resources = new android.content.res.Resources(base.getAssets(), base.getDisplayMetrics(),
                 base.getConfiguration()) {
@@ -135,14 +133,45 @@ public class GuestGrantAndJobTest {
         };
         rt.pi.providers[0].metaData = new Bundle();
         rt.pi.providers[0].metaData.putInt("android.support.FILE_PROVIDER_PATHS", 1);
-        GuestRuntime xmlGuest = new GuestRuntime(rt.hostPkg, null, 2, 1, rt.ai, rt.pi, null,
+        return new GuestRuntime(rt.hostPkg, null, 2, 1, rt.ai, rt.pi, null,
                 rt.cl, null, context, rt.manifest);
+    }
+
+    @Test public void xmlAliasLimitsGrantsToItsConfiguredSubdirectory() {
+        GuestRuntime xmlGuest = xmlGuest("<paths><files-path name='photos' path='DCIM/shared'/>"
+                + "<root-path name='absolute' path='.'/></paths>");
         Uri baseUri = Uri.parse("content://" + authority);
         assertEquals(List.of(pkg, "files", "DCIM", "shared", "out.jpg"),
                 GuestFileGrants.translate(xmlGuest, Uri.withAppendedPath(baseUri, "photos/out.jpg")).getPathSegments());
         for (String path : List.of("/files/out.jpg", "/absolute/data/system/file", "/photos/../private")) {
             assertThrows(SecurityException.class, () -> GuestFileGrants.translate(xmlGuest, Uri.parse(baseUri + path)));
         }
+    }
+
+    @Test public void broadXmlAliasesOnlySharePrivateGuestFiles() throws Exception {
+        GuestRuntime guest = xmlGuest("<paths><root-path name='root_path' path=''/>"
+                + "<external-path name='external' path=''/></paths>");
+        String base = "content://" + authority + "/";
+        String output = "content://" + rt.hostPkg + ".guestfile/" + pkg + "/";
+        String ce = "root_path/data/data/" + pkg + "/files/";
+        String ext = "external/Android/data/" + pkg + "/files/";
+        assertEquals(Uri.parse(output + "files/a.jpg"), GuestFileGrants.translate(guest, Uri.parse(base + ce + "a.jpg")));
+        assertEquals(Uri.parse(output + "cache/b.jpg"), GuestFileGrants.translate(guest,
+                Uri.parse(base + "root_path/data/user/0/" + pkg + "/cache/b.jpg")));
+        assertEquals(Uri.parse(output + "external-files/c.jpg"), GuestFileGrants.translate(guest,
+                Uri.parse(base + ext + "c.jpg")));
+
+        for (String path : List.of("root_path/data/data/" + rt.hostPkg + "/files/x",
+                "root_path/data/data/example.other/files/x", "root_path/data/user/1/" + pkg + "/files/x",
+                "external/Android/data/example.other/files/x", "external/DCIM/x", ce + "../x",
+                ext + "%2e%2e/x", ce, "root_path/data/data/" + pkg + "/databases/db")) {
+            assertThrows(path, SecurityException.class, () -> GuestFileGrants.translate(guest, Uri.parse(base + path)));
+        }
+        Path link = files.resolve("link");
+        Files.createSymbolicLink(link, host.getFilesDir().toPath());
+        try {
+            assertThrows(SecurityException.class, () -> GuestFileGrants.translate(guest, Uri.parse(base + ce + "link/x")));
+        } finally { Files.delete(link); }
     }
 
     @Test public void externalStartAndExplicitGrantUseSameUriWithoutMutatingCaller() throws Throwable {

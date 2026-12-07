@@ -200,11 +200,16 @@ final class ActivityManagerProxy implements InvocationHandler {
                 && args[3] instanceof Notification) {
             args[3] = NotificationProxy.sanitizeNotification(mRt, (Notification) args[3], true);
             int type = (Integer) args[5];
-            if (Build.VERSION.SDK_INT >= 34 && (type == ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE
-                    || type == ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST)) {
-                // Two-argument startForeground passes MANIFEST (-1) in AOSP. Never
-                // substitute all stub types, which also need while-in-use permissions.
-                args[5] = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+            if (type == ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
+                    || (type == ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE && Build.VERSION.SDK_INT >= 34)) {
+                ServiceInfo target = serviceInfo(logical.getClassName());
+                if (target == null) throw new IllegalStateException("Missing running service declaration");
+                int declared = target.getForegroundServiceType();
+                if (declared == ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE && Build.VERSION.SDK_INT >= 34) {
+                    args[5] = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
+                } else if (type == ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST) {
+                    args[5] = declared;
+                }
             }
         }
         args[0] = physical; // The token is already the physical ServiceRecord's token.
@@ -520,7 +525,12 @@ final class ActivityManagerProxy implements InvocationHandler {
     }
 
     private ServiceInfo declaredService(String cls) {
-        if (mRt.pi.services == null || !mRt.components.enabled(cls)) return null;
+        if (!mRt.components.enabled(cls)) return null;
+        return serviceInfo(cls);
+    }
+
+    private ServiceInfo serviceInfo(String cls) {
+        if (mRt.pi.services == null) return null;
         for (ServiceInfo info : mRt.pi.services) {
             if (cls.equals(info.name) && (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) == 0) return info;
         }

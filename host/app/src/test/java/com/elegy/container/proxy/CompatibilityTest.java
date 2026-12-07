@@ -384,7 +384,7 @@ public class CompatibilityTest {
                 + "APPWIDGET DEVICE_POLICY LOCALE UIMODE STORAGESTATS MEDIA_ROUTER LAUNCHERAPPS WALLPAPER "
                 + "BIOMETRIC AUTH CREDENTIAL CROSSPROFILEAPPS RESTRICTIONS GAME NSD NFC AUTOFILL MEDIA_SESSION "
                 + "AUDIO ACCOUNT DISPLAY USER TELECOM DROPBOX SENSOR_PRIVACY BLUETOOTH_MANAGER USAGESTATS "
-                + "ALARM NOTIFY JOB WINDOW IMM STORAGE CLIPBOARD").split(" ")));
+                + "ALARM NOTIFY JOB WINDOW IMM STORAGE CLIPBOARD USB PRINT DEVICE_IDENTIFIERS WIFI_AWARE WIFI_RTT CONTENT").split(" ")));
         var services = new java.util.HashSet<String>();
         var descriptors = new java.util.HashSet<String>();
         for (ServicePolicy policy : ServicePolicy.values()) {
@@ -406,6 +406,63 @@ public class CompatibilityTest {
                     .getMethod("asInterface", android.os.IBinder.class).getReturnType());
         }
         assertTrue(keys.toString(), keys.isEmpty());
+    }
+
+    @Test public void checkedServicesRewriteOnlyVerifiedIdentitySlots() throws Exception {
+        assertCallerSlot(ServicePolicy.USB, "usb", "requestDevicePermission", 1);
+        assertCallerSlot(ServicePolicy.USB, "usb", "openDevice", 1);
+        assertCallerSlot(ServicePolicy.USB, "usb", "setDevicePackage", -1);
+        assertCallerSlot(ServicePolicy.PRINT, "print", "print", 3);
+        assertCallerSlot(ServicePolicy.DEVICE_IDENTIFIERS, "device_identifiers", "getSerialForPackage", 0);
+        assertCallerSlot(ServicePolicy.WIFI_AWARE, "wifiaware", "connect", 1);
+        assertCallerSlot(ServicePolicy.WIFI_RTT, "wifirtt", "startRanging", 1);
+        assertCallerSlot(ServicePolicy.CONTENT, "content", "requestSync", 3);
+        assertCallerSlot(ServicePolicy.CONTENT, "content", "getCache", 0);
+        assertCallerSlot(ServicePolicy.CONTENT, "content", "putCache", 0);
+        assertCallerSlot(ServicePolicy.CONTENT, "content", "notifyChange", -1);
+        assertCallerSlot(ServicePolicy.CONTENT, "content", "getSyncAutomatically", -1);
+    }
+
+    private void assertCallerSlot(ServicePolicy policy, String service, String name, int caller) throws Exception {
+        assertEquals(service, policy.service);
+        Method method = java.util.Arrays.stream(Class.forName(policy.descriptor).getMethods())
+                .filter(m -> name.equals(m.getName())).findFirst().orElseThrow();
+        Object[] args = new Object[method.getParameterCount()];
+        Class<?>[] types = method.getParameterTypes();
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] == String.class) args[i] = rt.pkg;
+            if (types[i] == android.os.WorkSource.class) {
+                args[i] = types[i].getConstructor(int.class, String.class).newInstance(android.os.Process.myUid(), rt.pkg);
+            }
+        }
+        Object[] expected = args.clone();
+        if (caller >= 0) expected[caller] = rt.hostPkg;
+        assertArrayEquals(name, expected, policy.callerArgs(rt, method, args));
+        if (caller >= 0) {
+            assertEquals(rt.pkg, args[caller]);
+            args[caller] = "another.example";
+        }
+        assertSame(args, policy.callerArgs(rt, method, args));
+    }
+
+    @Test @Config(sdk = 34) public void rangingExtrasPreserveAttributionDelegateAndOtherPayloads() throws Exception {
+        ServicePolicy policy = ServicePolicy.WIFI_RTT;
+        Method method = java.util.Arrays.stream(Class.forName(policy.descriptor).getMethods())
+                .filter(m -> "startRanging".equals(m.getName())).findFirst().orElseThrow();
+        int uid = android.os.Process.myUid();
+        String key = "EXTRA_PARAM_KEY_ATTRIBUTION_SOURCE";
+        var delegate = new android.content.AttributionSource.Builder(uid).setPackageName(rt.pkg).build();
+        var head = new android.content.AttributionSource.Builder(uid).setPackageName(rt.pkg).setNext(delegate).build();
+        var extras = new android.os.Bundle();
+        extras.putParcelable(key, head);
+        extras.putString("payload", rt.pkg);
+        Object[] out = policy.callerArgs(rt, method, new Object[]{null, rt.pkg, rt.pkg, null, null, null, extras});
+        var mapped = (android.os.Bundle) out[6];
+        android.content.AttributionSource source = mapped.getParcelable(key);
+        assertEquals(rt.hostPkg, source.getPackageName());
+        assertEquals(rt.pkg, source.getNext().getPackageName());
+        assertEquals(rt.pkg, mapped.getString("payload"));
+        assertSame(head, extras.getParcelable(key));
     }
 
     @Test public void absentOplusFrameworkIsOptional() {
