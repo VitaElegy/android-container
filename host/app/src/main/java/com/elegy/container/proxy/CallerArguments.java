@@ -9,6 +9,8 @@ import android.util.Log;
 
 import com.elegy.container.guest.GuestRuntime;
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.diag.DiagRecorder;
+import com.elegy.container.diag.DiagStage;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -19,7 +21,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** Copy-on-write translation at the system Binder boundary. A String's value alone is ambiguous. */
@@ -39,6 +43,8 @@ final class CallerArguments {
 
     private static final Map<String, Roles> PLATFORM = readRoles();
     private static final Map<Method, Roles> METHODS = new ConcurrentHashMap<>();
+    private static final int MAX_UNREWRITTEN_REPORTS = 64;
+    private static final Set<String> UNREWRITTEN = new HashSet<>();
 
     private static Map<String, Roles> readRoles() {
         Map<String, Roles> roles = new HashMap<>();
@@ -58,8 +64,16 @@ final class CallerArguments {
     private static Roles resolve(Method method) {
         String descriptor = MethodType.methodType(method.getReturnType(), method.getParameterTypes())
                 .toMethodDescriptorString();
-        Roles known = PLATFORM.get(method.getDeclaringClass().getName() + "#" + method.getName() + descriptor);
+        String iface = method.getDeclaringClass().getName();
+        String name = method.getName();
+        Roles known = PLATFORM.get(iface + "#" + name + descriptor);
         if (known != null) return known;
+        // These operations describe a target UID/package, including on builds with parameter names.
+        if ("android.net.IConnectivityManager".equals(iface)
+                && ("getRedactedLinkPropertiesForPackage".equals(name)
+                || "getRedactedNetworkCapabilitiesForPackage".equals(name))) {
+            return new Roles(0, -1, false);
+        }
         // OEMs may retain parameter metadata even for a new overload. Anonymous
         // arg0/arg1 slots carry no evidence that a string identifies the caller.
         long mask = 0;
@@ -69,7 +83,7 @@ final class CallerArguments {
             Parameter p = params[i];
             if (!p.isNamePresent()) continue;
             if (p.getType() == int.class && p.getName().equals("uid")) uid = i;
-            if (p.getType() != String.class) continue;
+            if (p.getType() != String.class || i >= Long.SIZE - 1) continue;
             switch (p.getName()) {
                 case "callingPackage": case "callingPackageName": case "callerPackage":
                 case "callPkg": case "callerPkg": case "callerPackageName": case "callingPkg": case "opPackageName": case "opPkg":
@@ -92,11 +106,14 @@ final class CallerArguments {
         if (args == null || args.length == 0) return args;
         Object[] out = args;
         Roles roles = METHODS.computeIfAbsent(method, CallerArguments::resolve);
-        if (verifiedOnly && !roles.verified) return args;
+        long slots = verifiedOnly && !roles.verified ? 0 : roles.slots;
         for (int i = 0; i < args.length; i++) {
-            boolean caller = (roles.slots & (1L << i)) != 0;
-            if (verifiedOnly && !caller) continue;
             Object value = args[i];
+            boolean caller = i < Long.SIZE - 1 && (slots & (1L << i)) != 0;
+            if (!caller && value instanceof String && rt.pkg.equals(value)) {
+                reportUnrewritten(method, i);
+            }
+            if (verifiedOnly && !caller) continue;
             Object replacement = value;
             try {
                 if (caller && value instanceof String && rt.pkg.equals(value)
@@ -129,6 +146,19 @@ final class CallerArguments {
             }
         }
         return out;
+    }
+
+    private static void reportUnrewritten(Method method, int index) {
+        String key;
+        synchronized (UNREWRITTEN) {
+            if (UNREWRITTEN.size() >= MAX_UNREWRITTEN_REPORTS) return;
+            key = method.getDeclaringClass().getName() + "#" + method.getName() + "#" + index;
+            if (!UNREWRITTEN.add(key)) return;
+        }
+        // A query subject can legitimately match the guest. Record only the call site.
+        String event = "PROXY_UNREWRITTEN_GUEST_PKG";
+        Log.w("Container", event + " " + key);
+        DiagRecorder.step(DiagStage.PROXY_CALL, event, key, false);
     }
 
     private static Parcelable fingerprintOptions(GuestRuntime rt, Parcelable options) throws Exception {

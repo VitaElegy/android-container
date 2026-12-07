@@ -392,7 +392,8 @@ public class CompatibilityTest {
             assertTrue(services.add(policy.service));
             assertTrue(descriptors.add(policy.descriptor));
             ServicePolicy.Mode expected = switch (policy) {
-                case APPWIDGET, SHORTCUT, AUTOFILL -> ServicePolicy.Mode.GUEST_ISOLATED;
+                case APPWIDGET, SHORTCUT, AUTOFILL, LOCALE, RESTRICTIONS, USER, UIMODE ->
+                        ServicePolicy.Mode.GUEST_ISOLATED;
                 case APPOPS, ALARM, JOB, WINDOW, IMM, STORAGE, CLIPBOARD, NOTIFY, CONNECTIVITY, NETSTATS ->
                         ServicePolicy.Mode.SPECIALIZED;
                 default -> ServicePolicy.Mode.CALLER_REWRITE;
@@ -421,6 +422,86 @@ public class CompatibilityTest {
         assertCallerSlot(ServicePolicy.CONTENT, "content", "putCache", 0);
         assertCallerSlot(ServicePolicy.CONTENT, "content", "notifyChange", -1);
         assertCallerSlot(ServicePolicy.CONTENT, "content", "getSyncAutomatically", -1);
+        assertCallerSlot(ServicePolicy.URI_GRANTS, "uri_grants", "getUriPermissions", 0);
+        assertCallerSlot(ServicePolicy.URI_GRANTS, "uri_grants", "getGrantedUriPermissions", -1);
+        assertCallerSlot(ServicePolicy.URI_GRANTS, "uri_grants", "grantUriPermissionFromOwner", -1);
+        assertCallerSlot(ServicePolicy.MEDIA_ROUTER, "media_router", "registerClientAsUser", 1);
+        assertCallerSlot(ServicePolicy.NFC, "nfc", "getNfcDtaInterface", 0);
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            assertCallerSlot(ServicePolicy.NFC, "nfc", "setTagIntentAppPreferenceForUser", -1);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            assertCallerSlot(ServicePolicy.NFC, "nfc", "setReaderMode", 4);
+            assertCallerSlot(ServicePolicy.NFC, "nfc", "isTagIntentAllowed", -1);
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            assertCallerSlot(ServicePolicy.CONNECTIVITY, "connectivity",
+                    "getRedactedNetworkCapabilitiesForPackage", -1);
+        }
+    }
+
+    @Test @Config(sdk = 36) public void localeAndManagedRestrictionsStayInTheGuest() throws Throwable {
+        Class<?> api = Class.forName(ServicePolicy.LOCALE.descriptor);
+        Method get = api.getMethod("getApplicationLocales", String.class, int.class);
+        Method set = api.getMethod("setApplicationLocales", String.class, int.class,
+                android.os.LocaleList.class, boolean.class);
+        int userId = (int) com.elegy.container.core.HiddenApi.callStatic(
+                "android.os.UserHandle", "myUserId", new Class<?>[0]);
+        var empty = android.os.LocaleList.getEmptyLocaleList();
+        assertEquals(empty, isolated(ServicePolicy.LOCALE, get, rt.pkg, userId));
+        var locales = android.os.LocaleList.forLanguageTags("fr-FR");
+        isolated(ServicePolicy.LOCALE, set, rt.pkg, userId, locales, false);
+        assertEquals(locales, isolated(ServicePolicy.LOCALE, get, rt.pkg, userId));
+        isolated(ServicePolicy.LOCALE, set, rt.pkg, userId, empty, false);
+        assertEquals(empty, isolated(ServicePolicy.LOCALE, get, rt.pkg, userId));
+
+        Class<?> configType = Class.forName("android.app.LocaleConfig");
+        Method getConfig = api.getMethod("getOverrideLocaleConfig", String.class, int.class);
+        Method setConfig = api.getMethod("setOverrideLocaleConfig", String.class, int.class, configType);
+        Object config = configType.getConstructor(android.os.LocaleList.class).newInstance(locales);
+        isolated(ServicePolicy.LOCALE, setConfig, rt.pkg, userId, config);
+        assertSame(config, isolated(ServicePolicy.LOCALE, getConfig, rt.pkg, userId));
+        isolated(ServicePolicy.LOCALE, setConfig, rt.pkg, userId, null);
+        assertNull(isolated(ServicePolicy.LOCALE, getConfig, rt.pkg, userId));
+
+        Method restrictions = Class.forName(ServicePolicy.USER.descriptor)
+                .getMethod("getApplicationRestrictions", String.class);
+        assertTrue(((android.os.Bundle) isolated(ServicePolicy.USER, restrictions, rt.pkg)).isEmpty());
+    }
+
+    @Test @Config(sdk = 36) public void downloadEnqueueTranslatesOnlyItsNotificationPackage() throws Exception {
+        Class<?> provider = Class.forName("android.content.IContentProvider");
+        Method insert = provider.getMethod("insert", android.content.AttributionSource.class,
+                android.net.Uri.class, android.content.ContentValues.class, android.os.Bundle.class);
+        var source = new android.content.AttributionSource.Builder(android.os.Process.myUid())
+                .setPackageName(rt.hostPkg).build();
+        var values = new android.content.ContentValues();
+        values.put("is_public_api", true);
+        values.put("notificationpackage", rt.pkg);
+        values.put("title", rt.pkg);
+        Object[] args = { source, android.net.Uri.parse("content://downloads/my_downloads"), values, null };
+        Object[] mapped = ActivityManagerProxy.downloadArguments(rt, insert, args);
+        assertNotSame(args, mapped);
+        assertEquals(rt.hostPkg, ((android.content.ContentValues) mapped[2]).getAsString("notificationpackage"));
+        assertEquals(rt.pkg, ((android.content.ContentValues) mapped[2]).getAsString("title"));
+        assertEquals(rt.pkg, values.getAsString("notificationpackage"));
+        args[1] = android.net.Uri.parse("content://other.example/my_downloads");
+        assertSame(args, ActivityManagerProxy.downloadArguments(rt, insert, args));
+    }
+
+    @Test @Config(sdk = 36) public void unrewrittenGuestPackageIsReportedOnceWithoutItsValue() throws Exception {
+        var method = DiagnosticQuery.class.getMethod("querySubject", String.class);
+        Object[] args = {rt.pkg};
+        assertSame(args, CallerArguments.rewriteVerified(rt, method, args));
+        assertSame(args, CallerArguments.rewriteVerified(rt, method, args));
+        String event = "PROXY_UNREWRITTEN_GUEST_PKG ";
+        String expected = event + DiagnosticQuery.class.getName() + "#querySubject#0";
+        assertEquals(1, org.robolectric.shadows.ShadowLog.getLogsForTag("Container").stream()
+                .filter(item -> expected.equals(item.msg)).count());
+    }
+
+    public interface DiagnosticQuery {
+        void querySubject(String packageName);
     }
 
     @Test public void fingerprintRewritesOnlyTheVerifiedOperationPackage() throws Exception {

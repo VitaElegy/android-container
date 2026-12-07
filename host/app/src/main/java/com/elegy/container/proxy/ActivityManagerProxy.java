@@ -8,10 +8,12 @@ import android.os.Looper;
 
 import android.app.Notification;
 import android.content.ComponentName;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ServiceInfo;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -689,7 +691,7 @@ final class ActivityManagerProxy implements InvocationHandler {
         }
         Object holder = ProxySupport.invoke(mBase, method,
                 ProxySupport.callerPackageArgs(mRt, method, args, callerIndex));
-        if (callerIndex >= 0 && holder != null) wrapHolderProvider(holder);
+        if (callerIndex >= 0 && holder != null) wrapHolderProvider(holder, "downloads".equals(authority));
         return holder;
     }
 
@@ -720,7 +722,7 @@ final class ActivityManagerProxy implements InvocationHandler {
             Object holder = type.getConstructor(android.content.pm.ProviderInfo.class).newInstance(info);
             type.getField("provider").set(holder, transport);
             type.getField("noReleaseNeeded").setBoolean(holder, true);
-            if (local == null) wrapHolderProvider(holder);
+            if (local == null) wrapHolderProvider(holder, false);
             return holder;
         } catch (Exception e) {
             Log.w(TAG, "GUEST_CP_ACQUIRE_FAIL", e);
@@ -729,7 +731,7 @@ final class ActivityManagerProxy implements InvocationHandler {
     }
 
     /** 把 AMS 返回的 IContentProvider 包一层，校正本 UID 的调用方归属，保留委托链。 */
-    private void wrapHolderProvider(Object holder) {
+    private void wrapHolderProvider(Object holder, boolean downloads) {
         try {
             java.lang.reflect.Field f = holder.getClass().getField("provider");
             Object provider = f.get(holder);
@@ -755,7 +757,7 @@ final class ActivityManagerProxy implements InvocationHandler {
                                 a[0] = mRt.callerAttribution(source);
                             }
                             try {
-                                return m.invoke(provider, a);
+                                return m.invoke(provider, downloads ? downloadArguments(mRt, m, a) : a);
                             } catch (InvocationTargetException e) {
                                 throw e.getCause();
                             }
@@ -767,6 +769,26 @@ final class ActivityManagerProxy implements InvocationHandler {
         } catch (Throwable t) {
             Log.w(TAG, "PROXY_ICONTENT_FAIL " + t);
         }
+    }
+
+    /** DownloadManager puts Context.getPackageName() in its public enqueue insert. */
+    static Object[] downloadArguments(GuestRuntime rt, Method method, Object[] args) {
+        if (!"insert".equals(method.getName()) || args == null || args.length != 4
+                || !(args[0] instanceof android.content.AttributionSource caller)
+                || caller.getUid() != android.os.Process.myUid()
+                || !(rt.hostPkg.equals(caller.getPackageName()) || rt.pkg.equals(caller.getPackageName()))
+                || !(args[1] instanceof Uri uri) || !"content".equals(uri.getScheme())
+                || !"downloads".equals(uri.getHost()) || !"/my_downloads".equals(uri.getPath())
+                || !(args[2] instanceof ContentValues values)
+                || !Boolean.TRUE.equals(values.getAsBoolean("is_public_api"))
+                || !rt.pkg.equals(values.getAsString("notificationpackage"))) {
+            return args;
+        }
+        ContentValues translated = new ContentValues(values);
+        translated.put("notificationpackage", rt.hostPkg);
+        Object[] out = args.clone();
+        out[2] = translated;
+        return out;
     }
 
     /** 出站换壳：客体 Activity -> 宿主 StubActivity，真实 Intent 暂存 token。 */

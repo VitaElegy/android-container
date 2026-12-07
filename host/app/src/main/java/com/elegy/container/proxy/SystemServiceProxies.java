@@ -124,6 +124,11 @@ final class SystemServiceProxies {
                 case "sensor_privacy":
                     replaceSingletonService("android.hardware.SensorPrivacyManager", "sInstance", "mService", proxy);
                     break;
+                case "nfc":
+                    if (HiddenApi.getStaticField("android.nfc.NfcAdapter", "sService") != null) {
+                        HiddenApi.setStaticField("android.nfc.NfcAdapter", "sService", proxy);
+                    }
+                    break;
                 case "bluetooth_manager":
                     replaceSingletonService("android.bluetooth.BluetoothAdapter", "sAdapter", "mManagerService", proxy);
                     break;
@@ -151,42 +156,65 @@ final class SystemServiceProxies {
         return ProxySupport.invoke(base, method, policy.callerArgs(rt, method, args));
     }
 
-    /** Widget IDs and callbacks are owned by the host UID, even on calls without a package. */
+    // Locale state belongs to the guest package. The framework owns the system locale list.
     private static final java.util.concurrent.ConcurrentHashMap<String, android.os.LocaleList> sGuestLocales =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Object> sGuestLocaleConfigs =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     static Object handleGuestLocale(GuestRuntime rt, Method method, Object[] args) {
-        String name = method.getName();
-        if (args == null || args.length == 0 || !(args[0] instanceof String) || !rt.pkg.equals(args[0])) {
+        if (args == null || args.length < 2 || !rt.pkg.equals(args[0])
+                || !(args[1] instanceof Integer userId) || !rt.isCurrentUser(userId)) {
             return PASSTHROUGH;
         }
-        switch (name) {
-            case "getApplicationLocales": {
-                android.os.LocaleList stored = sGuestLocales.get(rt.pkg);
-                return stored != null ? stored : android.os.LocaleList.getEmptyLocaleList();
-            }
-            case "setApplicationLocales": {
-                for (Object arg : args) {
-                    if (arg instanceof android.os.LocaleList) {
-                        android.os.LocaleList list = (android.os.LocaleList) arg;
-                        if (list.isEmpty()) {
-                            sGuestLocales.remove(rt.pkg);
-                        } else {
-                            sGuestLocales.put(rt.pkg, list);
-                        }
-                        break;
-                    }
+        return switch (method.getName()) {
+            case "getApplicationLocales" -> sGuestLocales.getOrDefault(
+                    rt.pkg, android.os.LocaleList.getEmptyLocaleList());
+            case "setApplicationLocales" -> {
+                if (args.length >= 3 && args[2] instanceof android.os.LocaleList locales) {
+                    if (locales.isEmpty()) sGuestLocales.remove(rt.pkg);
+                    else sGuestLocales.put(rt.pkg, locales);
                 }
-                return null;
+                yield null;
             }
-            case "getOverrideLocaleConfig":
-            case "setOverrideLocaleConfig":
-                return null;
-            default:
-                return PASSTHROUGH;
-        }
+            case "getOverrideLocaleConfig" -> sGuestLocaleConfigs.get(rt.pkg);
+            case "setOverrideLocaleConfig" -> {
+                if (args.length == 3) {
+                    if (args[2] == null) sGuestLocaleConfigs.remove(rt.pkg);
+                    else sGuestLocaleConfigs.put(rt.pkg, args[2]);
+                }
+                yield null;
+            }
+            default -> PASSTHROUGH;
+        };
     }
 
+    /** Managed restrictions belong to the installed package; guests have no managed policy store. */
+    static Object handleGuestRestrictions(GuestRuntime rt, Method method, Object[] args) {
+        if (args == null) return PASSTHROUGH;
+        return switch (method.getName()) {
+            case "getApplicationRestrictions" -> args.length == 1 && rt.pkg.equals(args[0])
+                    ? new Bundle() : PASSTHROUGH;
+            case "getApplicationRestrictionsForUser" -> args.length == 2 && rt.pkg.equals(args[0])
+                    && args[1] instanceof Integer userId && rt.isCurrentUser(userId)
+                    ? new Bundle() : PASSTHROUGH;
+            case "getApplicationRestrictionsPerAdminForUser" -> args.length == 2 && rt.pkg.equals(args[1])
+                    && args[0] instanceof Integer userId && rt.isCurrentUser(userId)
+                    ? java.util.Collections.emptyList() : PASSTHROUGH;
+            default -> PASSTHROUGH;
+        };
+    }
+
+    static Object handleGuestUiMode(GuestRuntime rt, Method method, Object[] args) {
+        if ("getForceInvertOverrideState".equals(method.getName()) && method.getReturnType() == int.class
+                && args != null && args.length == 2 && args[0] instanceof Integer userId
+                && rt.isCurrentUser(userId) && rt.pkg.equals(args[1])) {
+            return 0; // API 37 UiModeManager.FORCE_INVERT_PACKAGE_ALLOWED (no package override).
+        }
+        return PASSTHROUGH;
+    }
+
+    /** Widget IDs and callbacks are owned by the host UID, even on calls without a package. */
     static Object handleGuestAppWidget(GuestRuntime rt, Method method, Object[] args) {
         if ("getMaxBitmapMemory".equals(method.getName())) return PASSTHROUGH;
         Class<?> ret = method.getReturnType();
