@@ -374,6 +374,7 @@ android.content.pm.ILauncherApps#uncacheShortcuts(Ljava/lang/String;Ljava/lang/S
 android.content.pm.ILauncherApps#unregisterShortcutChangeCallback(Ljava/lang/String;Landroid/content/pm/IShortcutChangeCallback;)V 1 -1
 android.content.pm.IPackageManager#getArchivedAppIcon(Ljava/lang/String;Landroid/os/UserHandle;Ljava/lang/String;)Landroid/graphics/Bitmap; 4 -1
 android.content.pm.IPackageManager#getLaunchIntentSenderForPackage(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Landroid/content/IntentSender; 2 -1
+android.content.pm.IPackageManager#notifyDexLoad(Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;)V 1 -1
 android.content.pm.IPackageManager#setApplicationCategoryHint(Ljava/lang/String;ILjava/lang/String;)V 4 -1
 android.content.pm.IPackageManager#setApplicationEnabledSetting(Ljava/lang/String;IIILjava/lang/String;)V 16 -1
 android.content.pm.IPackageManager#setComponentEnabledSetting(Landroid/content/ComponentName;IIILjava/lang/String;)V 16 -1

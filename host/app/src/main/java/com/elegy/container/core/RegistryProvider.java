@@ -2349,7 +2349,8 @@ public class RegistryProvider extends ContentProvider {
             }
             death = requireRestartDeathLocked(old);
         }
-        if (!SlotExitInfo.isSelfKill(SlotExitInfo.find(getContext(), old.slot(), old.pid(),
+        // Binder death can precede exit history. Poll without blocking registry state changes.
+        if (!SlotExitInfo.isSelfKill(SlotExitInfo.findForRecovery(getContext(), old.slot(), old.pid(),
                 death.boundAt, death.diedAt), Process.myUid())) {
             throw new SecurityException("ERR_DENIED:reservation");
         }

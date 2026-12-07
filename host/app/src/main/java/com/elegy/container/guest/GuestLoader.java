@@ -24,6 +24,7 @@ import android.util.Log;
 import com.elegy.container.core.HiddenApi;
 
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -39,7 +40,7 @@ import java.util.zip.ZipInputStream;
  * 客体 ContentProvider -> 客体 Application.onCreate。
  *
  * 全链只消费校验时固定的只读 FD（base + 全部 split）：
- * PackageInfo 走 /proc/self/fd、native 解包/DEX/Manifest 直接读 FD、
+ * PackageInfo 走 /proc/self/fd、native 解包/DEX/Manifest/类路径资源直接读 FD、
  * Resources 用 ApkAssets.loadFromFd 构造，绝不按 apkPath/splits[] 重开。
  *
  * 注意：ActivityThread / LoadedApk / CompatibilityInfo / ApkAssets 都是 hidden 类，
@@ -87,6 +88,7 @@ public final class GuestLoader {
         DiagRecorder.guest(expectPkg, slot, generation, null);
         DiagRecorder.step(stage, "APK_PARSE", "校验固定 FD 并解析包信息", true);
         long t0 = System.currentTimeMillis();
+        ApkResourceClassLoader resourceParent = null;
         try {
             if (!HiddenApi.ensureExempt()) {
                 throw new IllegalStateException("HIDDEN_API exempt failed");
@@ -179,13 +181,14 @@ public final class GuestLoader {
                 throw new IllegalStateException("no dex in fixed FD");
             }
             ClassLoader parentCl = buildGuestParentClassLoader();
+            resourceParent = openClasspathResources(parentCl, apkPath, splits, basePfd, spfds);
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
-                    parentCl);
+                    resourceParent);
             String dexPath = "inmemory:" + dexCount;
             DiagRecorder.step(stage, "DEX_LOAD_OK", "dex=" + dexCount, true);
             log("GUEST_LOAD classloader dex=" + dexPath + " buffers=" + dexBuffers.size()
-                    + " parent=" + cl.getParent());
+                    + " parent=" + cl.getParent() + " sharedParent=" + parentCl);
 
             stage = DiagStage.APK_PARSE;
             DiagRecorder.step(stage, "MANIFEST_PARSE", "解析二进制清单", true);
@@ -222,6 +225,12 @@ public final class GuestLoader {
             out.putBoolean("ok", false);
             out.putString("error", Log.getStackTraceString(t));
             DiagRecorder.failure(hostCtx, out, stage, t, expectPkg, slot, generation);
+        } finally {
+            // Once published, the runtime owns the classpath, even if guest startup throws.
+            GuestRuntime runtime = GuestRuntime.get();
+            if (resourceParent != null && (runtime == null || runtime.cl.getParent() != resourceParent)) {
+                resourceParent.close();
+            }
         }
         out.putLong("costMs", System.currentTimeMillis() - t0);
         log("GUEST_LOAD end ok=" + out.getBoolean("ok") + " cost=" + out.getLong("costMs") + "ms");
@@ -464,6 +473,39 @@ public final class GuestLoader {
 
     private static final java.util.regex.Pattern DEX_NAME =
             java.util.regex.Pattern.compile("^classes([0-9]*)\\.dex$");
+
+    private static ApkResourceClassLoader openClasspathResources(ClassLoader parent,
+            String apkPath, String[] splits, ParcelFileDescriptor baseFd,
+            ParcelFileDescriptor[] splitFds) throws IOException {
+        if ((splits == null ? 0 : splits.length) != splitFds.length) {
+            throw new IOException("classpath split paths and descriptors differ");
+        }
+        List<ApkResourceClassLoader.Archive> archives = new ArrayList<>(1 + splitFds.length);
+        try {
+            archives.add(openClasspathArchive(apkPath, baseFd));
+            for (int i = 0; i < splitFds.length; i++) {
+                archives.add(openClasspathArchive(splits[i], splitFds[i]));
+            }
+            return new ApkResourceClassLoader(parent, archives);
+        } catch (IOException | RuntimeException | Error e) {
+            ApkResourceClassLoader.closeArchives(archives);
+            throw e;
+        }
+    }
+
+    private static ApkResourceClassLoader.Archive openClasspathArchive(String stagedPath,
+            ParcelFileDescriptor fd) throws IOException {
+        // Keep a dedicated read-only pin after the worker closes its load descriptors.
+        // Older libcore caches ZIPs by filename, so this /proc path must not be reused.
+        ParcelFileDescriptor pin = ParcelFileDescriptor.dup(fd.getFileDescriptor());
+        try {
+            return new ApkResourceClassLoader.Archive(new File(stagedPath),
+                    new File("/proc/self/fd/" + pin.getFd()), pin);
+        } catch (IOException | RuntimeException | Error e) {
+            closeQuietly(pin);
+            throw e;
+        }
+    }
 
     private static int readDexBuffers(ParcelFileDescriptor pfd, List<ByteBuffer> out) throws Exception {
         java.util.TreeMap<Integer, ByteBuffer> ordered = new java.util.TreeMap<>();

@@ -23,6 +23,7 @@ import org.robolectric.annotation.Config;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(manifest = Config.NONE, sdk = {32, 33, 34, 36})
@@ -346,6 +347,20 @@ public class CompatibilityTest {
                 ServicePolicy.MEDIA_SESSION.callerArgs(rt, method, args));
         assertSame(args, ServicePolicy.SHORTCUT.callerArgs(rt, method, args));
         assertEquals(rt.pkg, args[0]);
+    }
+
+    @Test public void dexLoadRewritesOnlyTheLoadingPackage() throws Exception {
+        Method notify = Class.forName("android.content.pm.IPackageManager")
+                .getMethod("notifyDexLoad", String.class, Map.class, String.class);
+        Map<String, String> context = Map.of("base.apk", rt.pkg);
+        // An equal string outside slot 0 is not caller identity.
+        Object[] call = {rt.pkg, context, rt.pkg};
+        Object[] rewritten = CallerArguments.rewriteVerified(rt, notify, call);
+        assertArrayEquals(new Object[]{rt.hostPkg, context, rt.pkg}, rewritten);
+        assertSame(context, rewritten[1]);
+        assertEquals(rt.pkg, call[0]);
+        Object[] foreign = {"other.example", context, "arm64"};
+        assertSame(foreign, CallerArguments.rewriteVerified(rt, notify, foreign));
     }
 
     @Test public void componentOverrideIsSharedAndDefaultRestoresManifest() throws Throwable {

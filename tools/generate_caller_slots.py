@@ -118,6 +118,9 @@ def roles(interface, method, args):
         if kind != "Ljava/lang/String;":
             continue
         caller = name in CALLER_NAMES
+        # The reported loader is the Binder caller on API 31–37, not a package query subject.
+        if simple == "IPackageManager" and method == "notifyDexLoad":
+            caller |= name == "loadingPackageName"
         if method in SELF_OPERATIONS.get(simple, "").split():
             caller |= name in {"packageName", "pkg", "pkgName", "caller", "targetPkg"}
         if caller:

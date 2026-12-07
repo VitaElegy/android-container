@@ -3,6 +3,7 @@ package com.elegy.container.diag;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.Context;
+import android.os.SystemClock;
 import android.system.OsConstants;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -10,8 +11,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 public final class SlotExitInfo {
+    private static final long RECOVERY_TIMEOUT_MS = 1_200;
+    private static final long RECOVERY_POLL_MS = 50;
+
     private SlotExitInfo() {}
 
     static void collect(Context host, int slot, int pid, long boundAt, long deathAt, JSONObject out)
@@ -64,6 +70,36 @@ public final class SlotExitInfo {
         String process = pkg + ":p" + slot;
         ApplicationExitInfo info = query(am, pkg, pid, 5, pid, process, boundAt, deathAt);
         return info != null ? info : query(am, pkg, 0, 10, pid, process, boundAt, deathAt);
+    }
+
+    /** Waits only for the record to appear. The caller must separately verify the reason. */
+    public static ApplicationExitInfo findForRecovery(Context host, int slot, int pid,
+                                                      long boundAt, long deathAt) {
+        try {
+            return awaitRecord(() -> find(host, slot, pid, boundAt, deathAt),
+                    SystemClock::elapsedRealtime, Thread::sleep);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
+
+    static ApplicationExitInfo awaitRecord(Supplier<ApplicationExitInfo> lookup,
+                                           LongSupplier elapsed, Sleeper sleeper) throws InterruptedException {
+        long deadline = elapsed.getAsLong() + RECOVERY_TIMEOUT_MS;
+        do {
+            ApplicationExitInfo info = lookup.get();
+            if (info != null) return info;
+            long remaining = deadline - elapsed.getAsLong();
+            if (remaining <= 0) break;
+            sleeper.sleep(Math.min(RECOVERY_POLL_MS, remaining));
+        } while (elapsed.getAsLong() < deadline);
+        return null;
     }
 
     public static boolean isSelfKill(ApplicationExitInfo info, int uid) {
