@@ -229,6 +229,76 @@ public class SlotCollaborationTest {
         checkEnsure(false);
     }
 
+    @Test public void singleTaskRoutesShareTheTargetPoolAndRecycleWithItsReservation() throws Exception {
+        Map<String, android.content.pm.ActivityInfo> activities = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 7; i++) {
+            var info = new android.content.pm.ActivityInfo();
+            info.name = PKG + ".Task" + i;
+            info.packageName = PKG;
+            info.processName = PKG;
+            info.applicationInfo = target.ai;
+            info.enabled = true;
+            info.launchMode = android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK;
+            info.taskAffinity = i == 0 ? ":alpha" : i == 5 ? PKG + ":alpha" : PKG + ".affinity" + i;
+            activities.put(info.name, info);
+        }
+        source.pi.activities = activities.values().toArray(new android.content.pm.ActivityInfo[0]);
+        var caller = new GuestRuntime(source.hostPkg, null, source.slot, source.generation,
+                source.ai, source.pi, null, source.cl, null, context, source.manifest);
+        caller.contentDigest = "digest";
+        table("sPublished").put(PKG, construct("ContentVersion", "/unused", null, "digest", activities));
+        var proxy = new ActivityManagerProxy(caller, am);
+        Method route = ActivityManagerProxy.class.getDeclaredMethod("assetStub", android.content.Intent.class, boolean.class);
+        route.setAccessible(true);
+        String prefix = target.hostPkg + ".stub.slot.P0SingleTask";
+        for (int i : new int[]{0, 1, 2, 3, 4, 3, 5}) {
+            var guest = new android.content.Intent().setClassName(PKG, PKG + ".Task" + i);
+            var stub = (android.content.Intent) route.invoke(proxy, guest, false);
+            assertNotNull(stub);
+            assertEquals(i == 0 || i == 5 ? prefix : prefix + i, stub.getComponent().getClassName());
+            assertEquals(TARGET, stub.getIntExtra("_c_target_pid", -1));
+            assertEquals("digest", stub.getStringExtra("_c_target_digest"));
+        }
+        var overflow = new android.content.Intent().setClassName(PKG, PKG + ".Task6");
+        String first = ((android.content.Intent) route.invoke(proxy, overflow, false)).getComponent().getClassName();
+        assertTrue(first.matches(java.util.regex.Pattern.quote(prefix) + "[1-4]?"));
+        assertEquals(first, ((android.content.Intent) route.invoke(proxy, overflow, false)).getComponent().getClassName());
+
+        var activity = activities.get(PKG + ".Task4");
+        request.putString("cls", activity.name);
+        for (Bundle stale : List.of(changed(request, "pid", TARGET + 1),
+                changed(request, "generation", 2), changed(request, "callerGeneration", 2))) {
+            assertFalse(registry.call(RegistryProvider.M_ACTIVITY_STUB, null, stale).getBoolean("ok"));
+        }
+        Bundle staleDigest = new Bundle(request);
+        staleDigest.putString("contentDigest", "stale");
+        assertFalse(registry.call(RegistryProvider.M_ACTIVITY_STUB, null, staleDigest).getBoolean("ok"));
+        ShadowBinder.setCallingUid(Process.myUid() + 1);
+        assertFalse(registry.call(RegistryProvider.M_ACTIVITY_STUB, null, request).getBoolean("ok"));
+        ShadowBinder.setCallingUid(Process.myUid());
+        ShadowBinder.setCallingPid(TARGET);
+        assertEquals(prefix + "4", target.stubClassForSlot(activity, 0, PKG, 1, TARGET, "digest"));
+
+        table("sSlots").remove(0);
+        table("sRecords").remove(PKG + "@" + PKG + "#digest");
+        table("sSlotAuth").remove(TARGET);
+        var replacement = new GuestRuntime(target.hostPkg, null, 0, 2, target.ai, target.pi, null,
+                target.cl, null, context, target.manifest);
+        register(TARGET, replacement);
+        ShadowBinder.setCallingPid(SOURCE);
+        assertFalse(registry.call(RegistryProvider.M_ACTIVITY_STUB, null, request).getBoolean("ok"));
+        request.putInt("generation", 2);
+        Bundle recycled = registry.call(RegistryProvider.M_ACTIVITY_STUB, null, request);
+        assertTrue(recycled.toString(), recycled.getBoolean("ok"));
+        assertEquals(0, recycled.getInt("singleTaskIndex", -1));
+    }
+
+    private static Bundle changed(Bundle original, String key, int value) {
+        Bundle copy = new Bundle(original);
+        copy.putInt(key, value);
+        return copy;
+    }
+
     @Test public void notificationTicketSurvivesSourceDeathAndIsBoundToPublishedComponent() throws Exception {
         recoverAfterRecycling(RegistryProvider.M_NOTIFICATION_TICKET, RegistryProvider.M_NOTIFICATION_ROUTE);
     }

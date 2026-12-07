@@ -198,7 +198,7 @@ public final class GuestLoader {
             PreparedGuest prepared = new PreparedGuest(pi, cl, dexPath, cmdlinePath, mf, guestAssets);
             FutureTask<Bundle> bind = new FutureTask<>(() -> {
                 if (!active.getAsBoolean()) throw new IllegalStateException("load cancelled before bind");
-                return bindOnMain(hostCtx, slot, generation, basePfd, spfds, extras, prepared);
+                return bindOnMain(hostCtx, slot, generation, basePfd, spfds, extras, prepared, verifiedDigest);
             });
             if (!new android.os.Handler(android.os.Looper.getMainLooper()).post(bind)) {
                 throw new IllegalStateException("slot main looper unavailable");
@@ -233,7 +233,8 @@ public final class GuestLoader {
                                  List<Object> assets) {}
 
     private static Bundle bindOnMain(Context hostCtx, int slot, int generation, ParcelFileDescriptor basePfd,
-                                     ParcelFileDescriptor[] spfds, Bundle extras, PreparedGuest prepared) {
+                                     ParcelFileDescriptor[] spfds, Bundle extras, PreparedGuest prepared,
+                                     String verifiedDigest) {
         Bundle out = new Bundle();
         PackageInfo pi = prepared.pi;
         ApplicationInfo ai = pi.applicationInfo;
@@ -305,7 +306,7 @@ public final class GuestLoader {
             }
 
             GuestRuntime rt = new GuestRuntime(hostCtx.getPackageName(), apkPath, slot,
-                    generation, ai, pi, lp, cl, null, appCtx, prepared.manifest);
+                    generation, ai, pi, lp, cl, null, appCtx, prepared.manifest, verifiedDigest);
             ActivityHooks.putLoadedApk(at, rt);
             GuestRuntime.set(rt);
             // P5-PROXY-2 热修：LocationBinderProxy/WirelessBinderProxy 都真实安装生效后，

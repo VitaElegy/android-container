@@ -26,6 +26,7 @@ import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
 import com.elegy.container.core.RegistryProvider;
+import com.elegy.container.core.ActivityStubPool;
 import com.elegy.container.manifest.BinaryManifest;
 
 import java.util.HashMap;
@@ -57,6 +58,9 @@ public final class GuestRuntime {
     public final com.elegy.container.manifest.BinaryManifest.Manifest manifest;
     /** 本次实际装载的 base+有序 splits 的 SHA-256；由 BaseStubProvider 写入。 */
     public volatile String contentDigest;
+    // Already checked against the read-only FDs. Used only for Activity routing during
+    // Application.onCreate; it does not publish a READY runtime or replace contentDigest.
+    private final String initialActivityDigest;
     /**
      * 仅宿主自检进程（:locprobe）使用：配置只来自本进程 seed，
      * 不向 :hs 台账拉取/回写，避免无槽位绑定的调试进程被误判为客体。
@@ -84,6 +88,13 @@ public final class GuestRuntime {
                         ApplicationInfo ai, PackageInfo pi,
                         Object loadedApk, ClassLoader cl, Application app, Context appContext,
                         com.elegy.container.manifest.BinaryManifest.Manifest manifest) {
+        this(hostPkg, apk, slot, generation, ai, pi, loadedApk, cl, app, appContext, manifest, null);
+    }
+
+    GuestRuntime(String hostPkg, String apk, int slot, int generation,
+                 ApplicationInfo ai, PackageInfo pi,
+                 Object loadedApk, ClassLoader cl, Application app, Context appContext,
+                 BinaryManifest.Manifest manifest, String initialActivityDigest) {
         this.hostPkg = hostPkg;
         this.pkg = ai.packageName;
         this.apk = apk;
@@ -101,6 +112,7 @@ public final class GuestRuntime {
         }
         this.loadedApk = loadedApk;
         this.cl = cl;
+        this.initialActivityDigest = initialActivityDigest;
         this.app = app;
         this.appContext = appContext;
         this.manifest = manifest;
@@ -117,6 +129,24 @@ public final class GuestRuntime {
 
     public boolean isCurrentUser(int user) {
         return user >= 0 && user == userId;
+    }
+
+    /** A hotpatch may replace the loader on this LoadedApk, but must still delegate to its guest. */
+    public ClassLoader effectiveClassLoader() {
+        if (loadedApk != null && cl != null) {
+            try {
+                Object current = HiddenApi.getField(loadedApk, "mClassLoader");
+                if (current instanceof ClassLoader candidate) {
+                    for (ClassLoader parent = candidate; parent != null; parent = parent.getParent()) {
+                        // A BaseDexClassLoader alone does not establish guest ownership.
+                        if (parent == cl) return candidate;
+                    }
+                }
+            } catch (Exception | LinkageError ignored) {
+                // A missing, inaccessible or unusable replacement does not change the baseline.
+            }
+        }
+        return cl;
     }
 
     /** Rewrites only the caller package, retaining token, PID, permissions and delegation. */
@@ -411,12 +441,13 @@ public final class GuestRuntime {
         return info;
     }
 
-    /** 按客体 launchMode 选占坑壳。 */
-    public String stubClass(ActivityInfo info) {
-        return stubClassForSlot(info, slot);
+    public String activityRoutingDigest() {
+        String committed = contentDigest;
+        return committed != null ? committed : initialActivityDigest;
     }
 
-    public String stubClassForSlot(ActivityInfo info, int targetSlot) {
+    public String stubClassForSlot(ActivityInfo info, int targetSlot, String process,
+                                   int targetGen, int targetPid, String targetDigest) {
         String mode;
         switch (info.launchMode) {
             case ActivityInfo.LAUNCH_SINGLE_TOP:
@@ -427,7 +458,8 @@ public final class GuestRuntime {
                         ? "SingleTop" : "Standard";
                 break;
             case ActivityInfo.LAUNCH_SINGLE_TASK:
-                mode = "SingleTask";
+                mode = singleTaskStubSuffix(info, targetSlot, process, targetGen, targetPid, targetDigest);
+                if (mode == null) return null;
                 break;
             case ActivityInfo.LAUNCH_SINGLE_INSTANCE:
                 mode = "SingleInstance";
@@ -436,7 +468,28 @@ public final class GuestRuntime {
                 mode = "Standard";
                 break;
         }
-        return hostPkg + ".stub.slot.P" + targetSlot + mode;
+        return ActivityStubPool.slotPrefix(hostPkg, targetSlot) + mode;
+    }
+
+    private String singleTaskStubSuffix(ActivityInfo info, int targetSlot, String process,
+                                        int targetGen, int targetPid, String targetDigest) {
+        if (targetSlot < 0 || targetSlot >= RegistryProvider.SLOT_COUNT || targetGen <= 0
+                || targetPid <= 0 || targetDigest == null) return null;
+        Bundle in = processRequest(process);
+        in.putString("cls", info.name);
+        in.putInt("slot", targetSlot);
+        in.putInt("generation", targetGen);
+        in.putInt("pid", targetPid);
+        in.putString("contentDigest", targetDigest);
+        try {
+            Bundle out = RegistryProvider.callFromSlot(appContext, RegistryProvider.M_ACTIVITY_STUB, null, in);
+            if (out != null && out.getBoolean("ok")) {
+                return ActivityStubPool.singleTaskSuffix(out.getInt("singleTaskIndex", -1));
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "ACTIVITY_STUB_ROUTE_UNAVAILABLE");
+        }
+        return null;
     }
 
     public void putProvider(String authority, android.content.ContentProvider provider) {

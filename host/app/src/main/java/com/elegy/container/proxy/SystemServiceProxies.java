@@ -64,6 +64,7 @@ final class SystemServiceProxies {
             Object binder = HiddenApi.callStatic("android.os.ServiceManager", "checkService",
                     new Class<?>[]{String.class}, name);
             if (binder == null) {
+                if (policy == ServicePolicy.FINGERPRINT) return;
                 if (policy == ServicePolicy.NFC || policy == ServicePolicy.USB
                         || policy == ServicePolicy.WIFI_AWARE || policy == ServicePolicy.WIFI_RTT) {
                     DiagRecorder.recordProxyStatus(policy.name(), false, "optional service absent");

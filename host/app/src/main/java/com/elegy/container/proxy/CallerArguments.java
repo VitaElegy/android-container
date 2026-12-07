@@ -3,10 +3,12 @@ package com.elegy.container.proxy;
 import android.content.AttributionSource;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.Parcelable;
 import android.os.WorkSource;
 import android.util.Log;
 
 import com.elegy.container.guest.GuestRuntime;
+import com.elegy.container.core.HiddenApi;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -82,6 +84,7 @@ final class CallerArguments {
     }
 
     static Object[] rewriteVerified(GuestRuntime rt, Method method, Object[] args) {
+        // No heuristic fallback for these policies, including new OEM overloads of legacy biometrics.
         return rewrite(rt, method, args, true);
     }
 
@@ -96,9 +99,12 @@ final class CallerArguments {
             Object value = args[i];
             Object replacement = value;
             try {
-                if (caller && rt.pkg.equals(value)
+                if (caller && value instanceof String && rt.pkg.equals(value)
                         && (roles.uid < 0 || Integer.valueOf(Process.myUid()).equals(args[roles.uid]))) {
                     replacement = rt.hostPkg;
+                } else if (roles.verified && caller && value instanceof Parcelable options
+                        && value.getClass().getName().equals("android.hardware.fingerprint.FingerprintAuthenticateOptions")) {
+                    replacement = fingerprintOptions(rt, options);
                 } else if (verifiedOnly && value instanceof Bundle) {
                     replacement = wifiAttribution(rt, (Bundle) value);
                 } else if (value instanceof AttributionSource) {
@@ -123,6 +129,15 @@ final class CallerArguments {
             }
         }
         return out;
+    }
+
+    private static Parcelable fingerprintOptions(GuestRuntime rt, Parcelable options) throws Exception {
+        if (!rt.pkg.equals(HiddenApi.call(options, null, "getOpPackageName", new Class<?>[0]))) return options;
+        @SuppressWarnings("unchecked")
+        var creator = (Parcelable.Creator<Parcelable>) options.getClass().getField("CREATOR").get(null);
+        Parcelable copy = ProxySupport.copyParcelable(options, creator);
+        HiddenApi.call(copy, null, "setOpPackageName", new Class<?>[]{String.class}, rt.hostPkg);
+        return copy;
     }
 
     private static Bundle wifiAttribution(GuestRuntime rt, Bundle extras) throws Exception {

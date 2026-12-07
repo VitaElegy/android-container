@@ -63,13 +63,7 @@ public final class GuestPendingActivity extends Activity {
         if (slot < 0 || slot >= RegistryProvider.SLOT_COUNT || generation <= 0 || pkg == null || cls == null
                 || old.getIdentifier() == null || !old.getIdentifier().startsWith(
                         "pi:activity:" + pkg + ":" + cls + ":g" + generation + ":")) return false;
-        String physical = old.getComponent().getClassName();
-        String prefix = host + ".stub.slot.P" + slot;
-        if (!physical.startsWith(prefix)) return false;
-        return switch (physical.substring(prefix.length())) {
-            case "Standard", "SingleTop", "SingleTask", "SingleInstance", "Dialog" -> true;
-            default -> false;
-        };
+        return ActivityStubPool.isActivityStub(host, slot, old.getComponent().getClassName());
     }
 
     static PendingIntent activeOriginal(android.content.Context context, Intent click, Intent old) {
@@ -92,12 +86,14 @@ public final class GuestPendingActivity extends Activity {
                 || process == null || digest == null || !digest.equals(old.getStringExtra("_c_target_digest"))) return null;
         String mode = switch (ready.getInt("launchMode")) {
             case ActivityInfo.LAUNCH_SINGLE_TOP -> "SingleTop";
-            case ActivityInfo.LAUNCH_SINGLE_TASK -> "SingleTask";
+            case ActivityInfo.LAUNCH_SINGLE_TASK ->
+                    ActivityStubPool.singleTaskSuffix(ready.getInt("singleTaskIndex", -1));
             case ActivityInfo.LAUNCH_SINGLE_INSTANCE -> "SingleInstance";
             default -> "Standard";
         };
+        if (mode == null) return null;
         Intent intent = new Intent(old.getAction());
-        intent.setClassName(host, host + ".stub.slot.P" + slot + mode);
+        intent.setClassName(host, ActivityStubPool.slotPrefix(host, slot) + mode);
         intent.setDataAndType(old.getData(), old.getType());
         intent.setClipData(old.getClipData());
         if (old.getCategories() != null) for (String category : old.getCategories()) intent.addCategory(category);

@@ -17,12 +17,15 @@ PROBE_MANIFEST = ROOT / "host/app/src/probe/AndroidManifest.xml"
 DEBUG_MANIFEST = ROOT / "host/app/src/debug/AndroidManifest.xml"
 
 SLOTS = 8
+SINGLE_TASK_EXTRAS = range(1, 5)
 
 # (类名后缀, launchMode, theme, 备注)
 MODES = [
     ("Standard", "standard", "Theme.Stub.Translucent", "普通透明壳"),
     ("SingleTop", "singleTop", "Theme.Stub.Translucent", "singleTop 栈顶复用"),
     ("SingleTask", "singleTask", "Theme.Stub.Translucent", "singleTask 独立任务"),
+    *((f"SingleTask{i}", "singleTask", "Theme.Stub.Translucent", "singleTask 独立任务")
+      for i in SINGLE_TASK_EXTRAS),
     ("SingleInstance", "singleInstance", "Theme.Stub.Translucent", "singleInstance 独占任务"),
     ("Dialog", "standard", "Theme.Stub.Dialog", "弹窗主题壳"),
 ]
@@ -144,6 +147,7 @@ SLOT_BLOCK = """
         <activity android:name=".stub.slot.P{slot}Standard" android:exported="false" android:launchMode="standard" android:process=":p{slot}" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P{slot}SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p{slot}" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P{slot}SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p{slot}" android:theme="@style/Theme.Stub.Translucent" />
+{single_tasks}
         <activity android:name=".stub.slot.P{slot}SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p{slot}" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P{slot}Dialog" android:exported="false" android:launchMode="standard" android:process=":p{slot}" android:theme="@style/Theme.Stub.Dialog" />
 """
@@ -232,7 +236,11 @@ def gen_java() -> int:
 
 
 def gen_manifest() -> None:
-    body = "".join(SLOT_BLOCK.format(slot=s) for s in range(SLOTS))
+    body = "".join(SLOT_BLOCK.format(slot=s, single_tasks="\n".join(
+        f'        <activity android:name=".stub.slot.P{s}SingleTask{i}" android:exported="false" '
+        f'android:launchMode="singleTask" android:process=":p{s}" android:taskAffinity=".p{s}.st{i}" '
+        'android:theme="@style/Theme.Stub.Translucent" />'
+        for i in SINGLE_TASK_EXTRAS)) for s in range(SLOTS))
     MANIFEST.write_text(HEADER + body + FOOTER, encoding="utf-8")
     for path, variant in ((PROBE_MANIFEST, "probe"), (DEBUG_MANIFEST, "debug")):
         path.parent.mkdir(parents=True, exist_ok=True)

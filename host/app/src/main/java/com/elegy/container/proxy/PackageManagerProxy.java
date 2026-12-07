@@ -320,6 +320,41 @@ final class PackageManagerProxy implements InvocationHandler {
         return visible.toArray(new String[0]);
     }
 
+    private Long installedPackageFlags(Object[] args) {
+        if (args == null || args.length == 0 || args.length > 2
+                || (args.length == 2 && !ownUser(args, 1))) return null;
+        // Framework int/PackageInfoFlags overloads normally converge at IPackageManager.
+        // Also accept the typed flag object if an implementation exposes that overload.
+        Object flags = args[0];
+        if (flags instanceof Integer value) return value.longValue();
+        if (flags instanceof Long value) return value;
+        if (android.os.Build.VERSION.SDK_INT >= 33 && flags instanceof PackageManager.PackageInfoFlags value) {
+            return value.getValue();
+        }
+        return null;
+    }
+
+    private Object installedPackages(Method method, Object[] args) throws Throwable {
+        Long flags = installedPackageFlags(args);
+        Object result = ProxySupport.invoke(mBase, method, args);
+        if (flags == null || result == null || (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0) return result;
+        Object contents = result;
+        if (!(result instanceof List<?>)) {
+            try {
+                contents = HiddenApi.call(result, null, "getList", new Class<?>[0]);
+            } catch (Exception | LinkageError ignored) {
+                return result;
+            }
+        }
+        if (!(contents instanceof List<?> list)) return result;
+        List<Object> visible = new java.util.ArrayList<>(list);
+        visible.removeIf(item -> item instanceof android.content.pm.PackageInfo info
+                && mRt.pkg.equals(info.packageName));
+        visible.add(packageInfo(flags));
+        Object projected = ProxySupport.parceledSlice(visible, method.getReturnType());
+        return projected != null ? projected : result;
+    }
+
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         String name = method.getName();
@@ -362,19 +397,7 @@ final class PackageManagerProxy implements InvocationHandler {
             }
             return ProxySupport.invoke(mBase, method, ProxySupport.callerPackageArgs(mRt, method, args, 1));
         }
-        if ("getInstalledPackages".equals(name) && args != null && args.length == 2
-                && args[0] instanceof Number && args[1] instanceof Integer && mRt.isCurrentUser((int) args[1])) {
-            long flags = ((Number) args[0]).longValue();
-            Object result = ProxySupport.invoke(mBase, method, args);
-            if (result == null || (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0) return result;
-            List<?> list = result instanceof List ? (List<?>) result
-                    : (List<?>) HiddenApi.call(result, null, "getList", new Class<?>[0]);
-            List<Object> visible = new java.util.ArrayList<>(list);
-            visible.removeIf(item -> item instanceof android.content.pm.PackageInfo
-                    && mRt.pkg.equals(((android.content.pm.PackageInfo) item).packageName));
-            visible.add(packageInfo(flags));
-            return ProxySupport.parceledSlice(visible, ret);
-        }
+        if ("getInstalledPackages".equals(name)) return installedPackages(method, args);
         if (args != null && args.length >= 2 && args[0] instanceof ComponentName
                 && mRt.pkg.equals(((ComponentName) args[0]).getPackageName())) {
             ComponentName cn = (ComponentName) args[0];

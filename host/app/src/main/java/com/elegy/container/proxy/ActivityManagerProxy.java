@@ -845,9 +845,10 @@ final class ActivityManagerProxy implements InvocationHandler {
                 targetGen = -1;
             }
             if (targetSlot >= 0 && targetGen > 0) {
+                String physical = requireActivityStub(guest, targetSlot, targetProc,
+                        targetGen, targetPid, targetDigest);
                 stub = new Intent();
-                stub.setComponent(new ComponentName(mRt.hostPkg,
-                        mRt.stubClassForSlot(guest, targetSlot)));
+                stub.setComponent(new ComponentName(mRt.hostPkg, physical));
                 stub.putExtra("_c_pkg", mRt.pkg);
                 stub.putExtra("_c_cls", cn.getClassName());
                 stub.putExtra("_c_gen", targetGen);
@@ -869,12 +870,18 @@ final class ActivityManagerProxy implements InvocationHandler {
                         + " gen=" + targetGen);
             }
         } else {
+            targetProc = mRt.ai.processName;
+            if (guest.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK) {
+                targetDigest = mRt.activityRoutingDigest();
+            }
+            String physical = requireActivityStub(guest, targetSlot, targetProc,
+                    targetGen, targetPid, targetDigest);
             // A PI can be sent repeatedly with fill-in data. Restore each delivered
             // payload via the fenced fallback, not a one-shot copy from creation.
             String token = pending ? null : mRt.stash(clean);
             stub = new Intent(clean);
             stub.replaceExtras((Bundle) null);
-            stub.setComponent(new ComponentName(mRt.hostPkg, mRt.stubClass(guest)));
+            stub.setComponent(new ComponentName(mRt.hostPkg, physical));
             if (token != null) stub.putExtra("_c_token", token);
             stub.putExtra("_c_fb_pkg", mRt.pkg);
             stub.putExtra("_c_fb_cls", cn.getClassName());
@@ -882,9 +889,11 @@ final class ActivityManagerProxy implements InvocationHandler {
             Log.i(TAG, "PROXY_STUB " + real.getComponent().flattenToShortString()
                     + " -> " + stub.getComponent().flattenToShortString()
                     + " token=" + token);
-            targetProc = mRt.ai.processName;
         }
         if (stub == null) {
+            if (guest.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK) {
+                throw new android.content.ActivityNotFoundException("Guest task route unavailable");
+            }
             return null;
         }
         // UriGrantsManager only inspects the outer intent, including cross-slot starts.
@@ -908,5 +917,13 @@ final class ActivityManagerProxy implements InvocationHandler {
             stub.putExtra("_c_target_digest", targetDigest);
         }
         return stub;
+    }
+
+    private String requireActivityStub(ActivityInfo info, int slot, String process,
+                                       int generation, int pid, String digest) {
+        String physical = mRt.stubClassForSlot(info, slot, process, generation, pid, digest);
+        // A rejected guest route must not fall through to a real installation of the same package.
+        if (physical == null) throw new android.content.ActivityNotFoundException("Guest task route unavailable");
+        return physical;
     }
 }

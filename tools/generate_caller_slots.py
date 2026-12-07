@@ -48,6 +48,13 @@ VERIFIED_CALLERS = {
                           "isOpportunisticModeEnabled setOpportunisticModeEnabled"),
     "IWifiRttManager": ("callingPackage", "startRanging"),
     "IContentService": ("packageName", "getCache putCache"),
+    # Do not include attributionTag, request IDs, sensor IDs or any future query subject.
+    "IFingerprintService": ("opPackageName", "addLockoutResetCallback authenticate cancelAuthentication "
+                            "cancelAuthenticationFromService cancelFingerprintDetect createTestSession "
+                            "detectFingerprint enroll generateChallenge getEnrolledFingerprints "
+                            "getSensorProperties getSensorPropertiesInternal hasEnrolledFingerprints "
+                            "hasEnrolledFingerprintsDeprecated isHardwareDetected isHardwareDetectedDeprecated "
+                            "prepareForAuthentication remove removeAll revokeChallenge"),
 }
 
 
@@ -62,6 +69,9 @@ def roles(interface, method, args):
             return 0, -1
         for index, arg in enumerate(args):
             if arg == (name, "Ljava/lang/String;"):
+                mask |= 1 << index
+            if (simple == "IFingerprintService" and method in {"authenticate", "detectFingerprint"}
+                    and arg == ("options", "Landroid/hardware/fingerprint/FingerprintAuthenticateOptions;")):
                 mask |= 1 << index
             if (simple in {"IWifiAwareManager", "IWifiRttManager"}
                     and method in {"connect", "publish", "subscribe", "startRanging"}

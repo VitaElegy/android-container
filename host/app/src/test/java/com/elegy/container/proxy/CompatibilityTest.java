@@ -382,7 +382,7 @@ public class CompatibilityTest {
     @Test public void registryCoversExistingDiagnosticKeysAndFrameworkDescriptors() throws Exception {
         var keys = new java.util.HashSet<>(List.of(("APPOPS CONNECTIVITY NETSTATS POWER VIBRATOR SHORTCUT "
                 + "APPWIDGET DEVICE_POLICY LOCALE UIMODE STORAGESTATS MEDIA_ROUTER LAUNCHERAPPS WALLPAPER "
-                + "BIOMETRIC AUTH CREDENTIAL CROSSPROFILEAPPS RESTRICTIONS GAME NSD NFC AUTOFILL MEDIA_SESSION "
+                + "BIOMETRIC AUTH FINGERPRINT CREDENTIAL CROSSPROFILEAPPS RESTRICTIONS GAME NSD NFC AUTOFILL MEDIA_SESSION "
                 + "AUDIO ACCOUNT DISPLAY USER TELECOM DROPBOX SENSOR_PRIVACY BLUETOOTH_MANAGER USAGESTATS "
                 + "ALARM NOTIFY JOB WINDOW IMM STORAGE CLIPBOARD USB PRINT DEVICE_IDENTIFIERS WIFI_AWARE WIFI_RTT CONTENT").split(" ")));
         var services = new java.util.HashSet<String>();
@@ -421,6 +421,41 @@ public class CompatibilityTest {
         assertCallerSlot(ServicePolicy.CONTENT, "content", "putCache", 0);
         assertCallerSlot(ServicePolicy.CONTENT, "content", "notifyChange", -1);
         assertCallerSlot(ServicePolicy.CONTENT, "content", "getSyncAutomatically", -1);
+    }
+
+    @Test public void fingerprintRewritesOnlyTheVerifiedOperationPackage() throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 34) {
+            assertCallerSlot(ServicePolicy.FINGERPRINT, "fingerprint", "authenticate", 5);
+        } else {
+            Method authenticate = java.util.Arrays.stream(Class.forName(ServicePolicy.FINGERPRINT.descriptor).getMethods())
+                    .filter(m -> "authenticate".equals(m.getName())).findFirst().orElseThrow();
+            Class<?> options = authenticate.getParameterTypes()[3];
+            var builder = Class.forName(options.getName() + "$Builder").getConstructor().newInstance();
+            builder.getClass().getMethod("setOpPackageName", String.class).invoke(builder, rt.pkg);
+            builder.getClass().getMethod("setAttributionTag", String.class).invoke(builder, rt.pkg);
+            builder.getClass().getMethod("setUserId", int.class).invoke(builder, 12);
+            Object original = builder.getClass().getMethod("build").invoke(builder);
+            Object[] call = {new android.os.Binder(), 42L, null, original};
+            Object[] rewritten = ServicePolicy.FINGERPRINT.callerArgs(rt, authenticate, call);
+            assertNotSame(call, rewritten);
+            assertSame(call[0], rewritten[0]);
+            assertEquals(call[1], rewritten[1]);
+            assertNotSame(original, rewritten[3]);
+            assertEquals(rt.pkg, options.getMethod("getOpPackageName").invoke(original));
+            assertEquals(rt.hostPkg, options.getMethod("getOpPackageName").invoke(rewritten[3]));
+            assertEquals(rt.pkg, options.getMethod("getAttributionTag").invoke(rewritten[3]));
+            assertEquals(12, options.getMethod("getUserId").invoke(rewritten[3]));
+        }
+        assertCallerSlot(ServicePolicy.FINGERPRINT, "fingerprint", "cancelAuthentication", 1);
+        assertCallerSlot(ServicePolicy.FINGERPRINT, "fingerprint", "getEnrolledFingerprints", 1);
+        assertCallerSlot(ServicePolicy.FINGERPRINT, "fingerprint", "getAuthenticatorId", -1);
+        Method unknown = UnverifiedFingerprint.class.getMethod("authenticate", String.class);
+        Object[] args = {rt.pkg};
+        assertSame(args, ServicePolicy.FINGERPRINT.callerArgs(rt, unknown, args));
+    }
+
+    public interface UnverifiedFingerprint {
+        void authenticate(String opPackageName);
     }
 
     private void assertCallerSlot(ServicePolicy policy, String service, String name, int caller) throws Exception {

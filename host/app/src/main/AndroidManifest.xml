@@ -113,6 +113,10 @@
         <activity android:name=".stub.slot.P0Standard" android:exported="false" android:launchMode="standard" android:process=":p0" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P0SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p0" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P0SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p0" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P0SingleTask1" android:exported="false" android:launchMode="singleTask" android:process=":p0" android:taskAffinity=".p0.st1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P0SingleTask2" android:exported="false" android:launchMode="singleTask" android:process=":p0" android:taskAffinity=".p0.st2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P0SingleTask3" android:exported="false" android:launchMode="singleTask" android:process=":p0" android:taskAffinity=".p0.st3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P0SingleTask4" android:exported="false" android:launchMode="singleTask" android:process=":p0" android:taskAffinity=".p0.st4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P0SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p0" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P0Dialog" android:exported="false" android:launchMode="standard" android:process=":p0" android:theme="@style/Theme.Stub.Dialog" />
 
@@ -142,6 +146,10 @@
         <activity android:name=".stub.slot.P1Standard" android:exported="false" android:launchMode="standard" android:process=":p1" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P1SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p1" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P1SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P1SingleTask1" android:exported="false" android:launchMode="singleTask" android:process=":p1" android:taskAffinity=".p1.st1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P1SingleTask2" android:exported="false" android:launchMode="singleTask" android:process=":p1" android:taskAffinity=".p1.st2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P1SingleTask3" android:exported="false" android:launchMode="singleTask" android:process=":p1" android:taskAffinity=".p1.st3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P1SingleTask4" android:exported="false" android:launchMode="singleTask" android:process=":p1" android:taskAffinity=".p1.st4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P1SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p1" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P1Dialog" android:exported="false" android:launchMode="standard" android:process=":p1" android:theme="@style/Theme.Stub.Dialog" />
 
@@ -171,6 +179,10 @@
         <activity android:name=".stub.slot.P2Standard" android:exported="false" android:launchMode="standard" android:process=":p2" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P2SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p2" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P2SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P2SingleTask1" android:exported="false" android:launchMode="singleTask" android:process=":p2" android:taskAffinity=".p2.st1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P2SingleTask2" android:exported="false" android:launchMode="singleTask" android:process=":p2" android:taskAffinity=".p2.st2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P2SingleTask3" android:exported="false" android:launchMode="singleTask" android:process=":p2" android:taskAffinity=".p2.st3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P2SingleTask4" android:exported="false" android:launchMode="singleTask" android:process=":p2" android:taskAffinity=".p2.st4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P2SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p2" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P2Dialog" android:exported="false" android:launchMode="standard" android:process=":p2" android:theme="@style/Theme.Stub.Dialog" />
 
@@ -200,6 +212,10 @@
         <activity android:name=".stub.slot.P3Standard" android:exported="false" android:launchMode="standard" android:process=":p3" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P3SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p3" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P3SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P3SingleTask1" android:exported="false" android:launchMode="singleTask" android:process=":p3" android:taskAffinity=".p3.st1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P3SingleTask2" android:exported="false" android:launchMode="singleTask" android:process=":p3" android:taskAffinity=".p3.st2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P3SingleTask3" android:exported="false" android:launchMode="singleTask" android:process=":p3" android:taskAffinity=".p3.st3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P3SingleTask4" android:exported="false" android:launchMode="singleTask" android:process=":p3" android:taskAffinity=".p3.st4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P3SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p3" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P3Dialog" android:exported="false" android:launchMode="standard" android:process=":p3" android:theme="@style/Theme.Stub.Dialog" />
 
@@ -229,6 +245,10 @@
         <activity android:name=".stub.slot.P4Standard" android:exported="false" android:launchMode="standard" android:process=":p4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P4SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P4SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p4" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P4SingleTask1" android:exported="false" android:launchMode="singleTask" android:process=":p4" android:taskAffinity=".p4.st1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P4SingleTask2" android:exported="false" android:launchMode="singleTask" android:process=":p4" android:taskAffinity=".p4.st2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P4SingleTask3" android:exported="false" android:launchMode="singleTask" android:process=":p4" android:taskAffinity=".p4.st3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P4SingleTask4" android:exported="false" android:launchMode="singleTask" android:process=":p4" android:taskAffinity=".p4.st4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P4SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P4Dialog" android:exported="false" android:launchMode="standard" android:process=":p4" android:theme="@style/Theme.Stub.Dialog" />
 
@@ -258,6 +278,10 @@
         <activity android:name=".stub.slot.P5Standard" android:exported="false" android:launchMode="standard" android:process=":p5" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P5SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p5" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P5SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p5" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P5SingleTask1" android:exported="false" android:launchMode="singleTask" android:process=":p5" android:taskAffinity=".p5.st1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P5SingleTask2" android:exported="false" android:launchMode="singleTask" android:process=":p5" android:taskAffinity=".p5.st2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P5SingleTask3" android:exported="false" android:launchMode="singleTask" android:process=":p5" android:taskAffinity=".p5.st3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P5SingleTask4" android:exported="false" android:launchMode="singleTask" android:process=":p5" android:taskAffinity=".p5.st4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P5SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p5" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P5Dialog" android:exported="false" android:launchMode="standard" android:process=":p5" android:theme="@style/Theme.Stub.Dialog" />
 
@@ -287,6 +311,10 @@
         <activity android:name=".stub.slot.P6Standard" android:exported="false" android:launchMode="standard" android:process=":p6" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P6SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p6" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P6SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p6" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P6SingleTask1" android:exported="false" android:launchMode="singleTask" android:process=":p6" android:taskAffinity=".p6.st1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P6SingleTask2" android:exported="false" android:launchMode="singleTask" android:process=":p6" android:taskAffinity=".p6.st2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P6SingleTask3" android:exported="false" android:launchMode="singleTask" android:process=":p6" android:taskAffinity=".p6.st3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P6SingleTask4" android:exported="false" android:launchMode="singleTask" android:process=":p6" android:taskAffinity=".p6.st4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P6SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p6" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P6Dialog" android:exported="false" android:launchMode="standard" android:process=":p6" android:theme="@style/Theme.Stub.Dialog" />
 
@@ -316,6 +344,10 @@
         <activity android:name=".stub.slot.P7Standard" android:exported="false" android:launchMode="standard" android:process=":p7" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P7SingleTop" android:exported="false" android:launchMode="singleTop" android:process=":p7" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P7SingleTask" android:exported="false" android:launchMode="singleTask" android:process=":p7" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P7SingleTask1" android:exported="false" android:launchMode="singleTask" android:process=":p7" android:taskAffinity=".p7.st1" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P7SingleTask2" android:exported="false" android:launchMode="singleTask" android:process=":p7" android:taskAffinity=".p7.st2" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P7SingleTask3" android:exported="false" android:launchMode="singleTask" android:process=":p7" android:taskAffinity=".p7.st3" android:theme="@style/Theme.Stub.Translucent" />
+        <activity android:name=".stub.slot.P7SingleTask4" android:exported="false" android:launchMode="singleTask" android:process=":p7" android:taskAffinity=".p7.st4" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P7SingleInstance" android:exported="false" android:launchMode="singleInstance" android:process=":p7" android:theme="@style/Theme.Stub.Translucent" />
         <activity android:name=".stub.slot.P7Dialog" android:exported="false" android:launchMode="standard" android:process=":p7" android:theme="@style/Theme.Stub.Dialog" />
     </application>

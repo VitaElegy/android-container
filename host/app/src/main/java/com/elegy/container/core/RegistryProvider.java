@@ -109,6 +109,7 @@ public class RegistryProvider extends ContentProvider {
     public static final String M_LOAD_GUEST_IN_SLOT = "loadGuestInSlot";
     public static final String M_LAUNCH_GUEST_IN_SLOT = "launchGuestInSlot";
     public static final String M_ENSURE_GUEST_PROCESS = "ensureGuestProcess";
+    public static final String M_ACTIVITY_STUB = "activityStub";
     public static final String M_ACQUIRE_GUEST_PROVIDER = "acquireGuestProvider";
     public static final String M_SET_LOCATION_PROFILE = "setLocationProfile";
     public static final String M_GET_LOCATION_PROFILE = "getLocationProfile";
@@ -251,6 +252,7 @@ public class RegistryProvider extends ContentProvider {
         final String digest;
         final int slot;
         final int generation;
+        final ActivityStubPool activityStubs;
         int state;
         boolean loadRedeemed;
         /** 槽位控制 Binder；所有活体校验都必须同时检查它与 isBinderAlive()。 */
@@ -270,6 +272,7 @@ public class RegistryProvider extends ContentProvider {
             this.digest = digest;
             this.slot = slot;
             this.generation = generation;
+            this.activityStubs = new ActivityStubPool(pkg);
         }
     }
 
@@ -482,6 +485,7 @@ public class RegistryProvider extends ContentProvider {
                 case M_BROADCAST_ROUTE:
                 case M_NOTIFICATION_TICKET:
                 case M_NOTIFICATION_ROUTE:
+                case M_ACTIVITY_STUB:
                 case M_ENSURE_GUEST_PROCESS:
                 case M_ACQUIRE_GUEST_PROVIDER: {
                     java.util.List<Object> owned = new java.util.ArrayList<>();
@@ -493,6 +497,8 @@ public class RegistryProvider extends ContentProvider {
                             out.putAll(broadcastRoute(method, extras));
                         } else if (M_NOTIFICATION_TICKET.equals(method) || M_NOTIFICATION_ROUTE.equals(method)) {
                             out.putAll(notificationRoute(method, extras));
+                        } else if (M_ACTIVITY_STUB.equals(method)) {
+                            out.putAll(activityStub(extras));
                         } else if (M_ENSURE_GUEST_PROCESS.equals(method)) {
                             out.putAll(ensureGuestProcess(extras));
                             out.putBoolean("dispatchOk", true);
@@ -2129,26 +2135,56 @@ public class RegistryProvider extends ContentProvider {
             }
             process = normProcess(pkg, activity.processName);
             digest = version.digest;
-            out.putInt("launchMode", activity.launchMode);
-            SlotRecord rec = sRecords.get(slotId(pkg, process) + "#" + digest);
-            if (rec != null && sSlots.get(rec.slot) == rec && rec.state == READY && !rec.expired
-                    && authenticatedSlotLocked(rec)) {
-                out.putString("process", process);
-                out.putString("contentDigest", digest);
-                out.putInt("slot", rec.slot);
-                out.putInt("generation", rec.generation);
-                out.putInt("pid", rec.pid);
-                out.putBoolean("ok", true);
-                return out;
-            }
         }
         Bundle in = new Bundle();
         in.putString("pkg", pkg);
         in.putString("process", process);
-        Bundle ready = ensureGuestProcess(in, digest);
-        if (!digest.equals(ready.getString("contentDigest"))) throw new SecurityException("ERR_STALE:apk");
-        out.putAll(ready);
-        return out;
+        Bundle ready = readyOrEnsure(in, digest, null);
+        synchronized (sStateLock) {
+            requirePublishedUnchangedLocked(pkg, digest);
+            SlotRecord rec = requireActivitySlotLocked(pkg, process, digest, ready, null);
+            ActivityInfo activity = sPublished.get(pkg).activities.get(cls);
+            ready.putInt("launchMode", activity.launchMode);
+            if (activity.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK) {
+                ready.putInt("singleTaskIndex", rec.activityStubs.assign(activity.taskAffinity));
+            }
+            return ready;
+        }
+    }
+
+    /** Only an authenticated guest can reserve a physical identity for its own declared Activity. */
+    private Bundle activityStub(Bundle args) {
+        String pkg = args.getString("pkg");
+        String process = args.getString("process");
+        CallerReservation caller = requireProcessCaller(pkg, process, args, false);
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            ActivityInfo activity = sPublished.get(pkg).activities.get(args.getString("cls"));
+            if (activity == null || activity.launchMode != ActivityInfo.LAUNCH_SINGLE_TASK
+                    || !process.equals(normProcess(pkg, activity.processName))) {
+                throw new SecurityException("ERR_DENIED:reservation");
+            }
+            SlotRecord rec = requireActivitySlotLocked(pkg, process, caller.contentDigest, args, caller);
+            Bundle out = new Bundle();
+            out.putInt("singleTaskIndex", rec.activityStubs.assign(activity.taskAffinity));
+            out.putBoolean("ok", true);
+            return out;
+        }
+    }
+
+    private static SlotRecord requireActivitySlotLocked(String pkg, String process, String digest,
+                                                        Bundle route, CallerReservation caller) {
+        SlotRecord rec = sSlots.get(route.getInt("slot", -1));
+        if (rec == null || rec.expired || sRecords.get(rec.key) != rec
+                || (rec.state != READY && !(caller != null && caller.rec == rec && caller.duringLoad
+                && rec.state == LOADING && rec.loadRedeemed))
+                || !rec.pkg.equals(pkg) || !rec.process.equals(process) || !rec.digest.equals(digest)
+                || !digest.equals(route.getString("contentDigest"))
+                || rec.generation != route.getInt("generation") || rec.pid != route.getInt("pid")
+                || !authenticatedSlotLocked(rec)) {
+            throw new SecurityException("ERR_STALE:reservation");
+        }
+        return rec;
     }
 
     /** Consumers that only need a route can reuse a live, authenticated target without reloading its APK. */
@@ -3682,6 +3718,7 @@ public class RegistryProvider extends ContentProvider {
             case M_BROADCAST_ROUTE:
             case M_NOTIFICATION_TICKET:
             case M_NOTIFICATION_ROUTE:
+            case M_ACTIVITY_STUB:
             case M_PACKAGE_META:
             case M_LIST_PACKAGES:
             case M_LOAD_GUEST_IN_SLOT:

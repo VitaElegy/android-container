@@ -35,6 +35,14 @@ public class SlotPoolTest {
             String cls = el.getAttributeNS(ns, "name");
             assertTrue(found.add(proc + cls));
             Class.forName("com.elegy.container" + cls, false, getClass().getClassLoader());
+            if (cls.matches(".*SingleTask[1-4]?")) {
+                assertTrue(el.getTagName().equals("activity"));
+                assertEquals("singleTask", el.getAttributeNS(ns, "launchMode"));
+                Class<?> stub = Class.forName("com.elegy.container" + cls, false, getClass().getClassLoader());
+                assertEquals(com.elegy.container.stub.BaseStubActivity.class, stub.getSuperclass());
+                String affinity = cls.endsWith("SingleTask") ? "" : ".p" + slot + ".st" + cls.charAt(cls.length() - 1);
+                assertEquals(affinity, el.getAttributeNS(ns, "taskAffinity"));
+            }
             if (el.getTagName().equals("provider")) {
                 assertEquals("com.elegy.container.slot.p" + slot, el.getAttributeNS(ns, "authorities"));
             }
@@ -46,7 +54,8 @@ public class SlotPoolTest {
         }
         for (int n = 0; n < RegistryProvider.SLOT_COUNT; n++) {
             for (String suffix : new String[]{"Provider", "Service", "JobService", "Dialog", "Standard",
-                    "SingleTop", "SingleTask", "SingleInstance"}) {
+                    "SingleTop", "SingleTask", "SingleTask1", "SingleTask2", "SingleTask3",
+                    "SingleTask4", "SingleInstance"}) {
                 assertTrue(found.remove(":p" + n + ".stub.slot.P" + n + suffix));
             }
             assertTrue(found.remove(":p" + n + ".stub.StubPendingReceiver$P" + n));

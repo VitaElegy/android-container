@@ -179,7 +179,7 @@ public class GuestLifecycleTest {
                         .setPid(301).setProcessName(app.getPackageName() + ":p0")
                         .setReason(android.app.ApplicationExitInfo.REASON_EXIT_SELF)
                         .setTimestamp(System.currentTimeMillis()).build());
-        String cls = com.elegy.container.stub.slot.P0Standard.class.getName();
+        String cls = rt.hostPkg + ".stub.slot.P0Standard";
         Intent stale = new Intent().setClassName(rt.hostPkg, cls)
                 .putExtra("_c_target_slot", 0).putExtra("_c_target_gen", 1)
                 .putExtra("_c_target_proc", rt.pkg).putExtra("_c_gen", 1);
@@ -200,6 +200,97 @@ public class GuestLifecycleTest {
     }
 
     private enum Marker { VALUE }
+
+    public static final class PatchActivity extends android.app.Activity {}
+
+    @Test public void hotpatchLoaderFollowsOnlyThisLoadedApkAndFallsBackOnMissingClass() throws Exception {
+        Object loadedApk = new Object() { ClassLoader mClassLoader; };
+        var runtime = new GuestRuntime(rt.hostPkg, null, 0, 1, rt.ai, null, loadedApk,
+                rt.cl, null, rt.appContext, null);
+        assertSame(rt.cl, runtime.effectiveClassLoader());
+        var unrelated = new dalvik.system.PathClassLoader("", null);
+        var thread = Thread.currentThread();
+        var original = thread.getContextClassLoader();
+        try {
+            thread.setContextClassLoader(unrelated);
+            com.elegy.container.core.HiddenApi.setField(loadedApk, "mClassLoader", unrelated);
+            assertSame(rt.cl, runtime.effectiveClassLoader());
+        } finally {
+            thread.setContextClassLoader(original);
+        }
+
+        String className = PatchActivity.class.getName();
+        int[] lookups = {0};
+        boolean[] missing = {false};
+        var patch = new dalvik.system.PathClassLoader("", rt.cl) {
+            @Override public Class<?> loadClass(String name) throws ClassNotFoundException {
+                if (className.equals(name)) {
+                    lookups[0]++;
+                    if (missing[0]) throw new ClassNotFoundException(name);
+                }
+                return super.loadClass(name);
+            }
+        };
+        com.elegy.container.core.HiddenApi.setField(loadedApk, "mClassLoader", patch);
+        assertSame(patch, runtime.effectiveClassLoader());
+        var wrapper = new ClassLoader(patch) {};
+        com.elegy.container.core.HiddenApi.setField(loadedApk, "mClassLoader", wrapper);
+        assertSame(wrapper, runtime.effectiveClassLoader());
+        com.elegy.container.core.HiddenApi.setField(loadedApk, "mClassLoader", patch);
+        Intent intent = new Intent().setClassName(rt.pkg, className);
+        var instrumentation = new GuestInstrumentation();
+        instrumentation.bind(runtime);
+        assertEquals(PatchActivity.class, instrumentation.newActivity(unrelated, className, intent).getClass());
+        assertEquals(1, lookups[0]);
+        missing[0] = true;
+        assertEquals(PatchActivity.class, instrumentation.newActivity(unrelated, className, intent).getClass());
+        assertEquals(2, lookups[0]);
+    }
+
+    @Test public void numberedStubNeedsTheExactCurrentRouteBeforeGuestDecode() throws Exception {
+        rt.ai.processName = rt.pkg;
+        rt.contentDigest = "current";
+        var verify = ActivityHooks.class.getDeclaredMethod("verifyTarget", GuestRuntime.class, Intent.class);
+        verify.setAccessible(true);
+        for (String suffix : new String[]{"", "1", "2", "3", "4"}) {
+            Intent route = new Intent().setClassName(rt.hostPkg, rt.hostPkg + ".stub.slot.P0SingleTask" + suffix)
+                    .putExtra("_c_target_slot", 0).putExtra("_c_target_gen", 1)
+                    .putExtra("_c_target_proc", rt.pkg)
+                    .putExtra("_c_target_pid", android.os.Process.myPid())
+                    .putExtra("_c_target_digest", rt.contentDigest).putExtra("_c_gen", 1);
+            assertEquals(true, verify.invoke(null, rt, route));
+            assertEquals(false, verify.invoke(null, rt, new Intent(route).putExtra("_c_target_gen", 2)));
+            assertEquals(false, verify.invoke(null, rt, new Intent(route).putExtra("_c_target_pid", -1)));
+            assertEquals(false, verify.invoke(null, rt, new Intent(route).putExtra("_c_target_digest", "old")));
+            assertEquals(false, verify.invoke(null, rt, new Intent(route).putExtra("_c_target_slot", 1)));
+            assertEquals(false, verify.invoke(null, rt, new Intent(route).setClassName(rt.hostPkg,
+                    rt.hostPkg + ".stub.slot.P0SingleTask5")));
+        }
+    }
+
+    @Test public void singleTaskReuseChecksTheLogicalComponentForBothTokenLayouts() throws Exception {
+        var running = new android.content.ComponentName(rt.pkg, PatchActivity.class.getName());
+        var wrong = new android.content.ComponentName(rt.pkg, PatchActivity.class.getName() + "Other");
+        var token = new android.os.Binder();
+        var current = new android.app.Activity() {
+            @Override public android.content.ComponentName getComponentName() { return running; }
+        };
+        var thread = new Object() {
+            public android.app.Activity getActivity(android.os.IBinder key) {
+                return key == token ? current : null;
+            }
+        };
+        var tokenHolder = new Object() {
+            public android.os.IBinder getActivityToken() { return token; }
+        };
+        var same = ActivityHooks.class.getDeclaredMethod("sameActivity",
+                Object.class, Object.class, Object.class, android.content.ComponentName.class);
+        same.setAccessible(true);
+        assertEquals(true, same.invoke(null, thread, tokenHolder, new Object(), running));
+        assertEquals(true, same.invoke(null, thread, new Object(), tokenHolder, running));
+        assertEquals(false, same.invoke(null, thread, new Object(), tokenHolder, wrong));
+        assertEquals(false, same.invoke(null, thread, new Object(), new Object(), running));
+    }
 
     @Test public void asynchronousLocalReceiversReceiveIndependentResults() throws Exception {
         BroadcastReceiver.PendingResult[] results = new BroadcastReceiver.PendingResult[2];

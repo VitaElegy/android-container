@@ -11,6 +11,7 @@ import android.os.Message;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.ActivityStubPool;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -146,14 +147,15 @@ public final class ActivityHooks {
                 to.addCategory(c);
             }
         }
-        from.setExtrasClassLoader(rt.cl);
+        ClassLoader loader = rt.effectiveClassLoader();
+        from.setExtrasClassLoader(loader);
         android.os.Bundle payload = from.getBundleExtra("_c_payload");
         android.os.Bundle ex = from.getExtras();
         if (ex != null) {
             android.os.Bundle copy = new android.os.Bundle(ex);
             copy.remove("_c_payload");
             if (payload != null) {
-                payload.setClassLoader(rt.cl);
+                payload.setClassLoader(loader);
                 // Existing extras take precedence over mutable PI fill-in extras.
                 copy.putAll(payload);
             }
@@ -163,7 +165,7 @@ public final class ActivityHooks {
                 }
             }
             to.putExtras(copy);
-            to.setExtrasClassLoader(rt.cl);
+            to.setExtrasClassLoader(loader);
         }
     }
 
@@ -175,8 +177,8 @@ public final class ActivityHooks {
         // 以当前进程实际运行时槽号为唯一权威；壳类名只做一致性核对，绝不反向覆盖实际槽号。
         int mySlot = rt.slot;
         ComponentName cn = si.getComponent();
-        int clsSlot = stubSlot(cn != null ? cn.getClassName() : null);
-        if (cn == null || !rt.hostPkg.equals(cn.getPackageName()) || clsSlot != mySlot) {
+        if (cn == null || !rt.hostPkg.equals(cn.getPackageName())
+                || !ActivityStubPool.isActivityStub(rt.hostPkg, mySlot, cn.getClassName())) {
             return false;
         }
         int targetSlot;
@@ -193,13 +195,14 @@ public final class ActivityHooks {
         boolean ok = targetSlot == mySlot && targetProc != null
                 && targetProc.equals(rt.ai.processName)
                 && targetGen > 0 && targetGen == rt.generation;
-        if (ok && si.getBooleanExtra("_c_notification", false)) {
+        boolean notification = si.getBooleanExtra("_c_notification", false);
+        if (ok && (notification || ActivityStubPool.isSingleTask(rt.hostPkg, mySlot, cn.getClassName()))) {
+            String digest = notification ? rt.contentDigest : rt.activityRoutingDigest();
             ok = si.getIntExtra("_c_target_pid", -1) == android.os.Process.myPid()
-                    && rt.contentDigest != null && rt.contentDigest.equals(si.getStringExtra("_c_target_digest"));
+                    && digest != null && digest.equals(si.getStringExtra("_c_target_digest"));
         }
         if (!ok) {
             Log.w(TAG, "ACTIVITY_TARGET_REJECT slot=" + targetSlot + "/" + mySlot
-                    + " clsSlot=" + clsSlot
                     + " proc=" + targetProc + "/" + rt.ai.processName
                     + " gen=" + targetGen + "/" + rt.generation);
             // 目标三元组未通过：绝不消费/丢弃 token，留给合法目标或上限淘汰。
@@ -269,13 +272,25 @@ public final class ActivityHooks {
         stub.removeExtra("_c_gen");
     }
 
-    private static int stubSlot(String cls) {
-        if (cls == null) {
-            return -1;
+    private static android.os.IBinder activityToken(Object transaction, Object item) throws Exception {
+        try {
+            return (android.os.IBinder) HiddenApi.call(item, null, "getActivityToken", new Class<?>[0]);
+        } catch (NoSuchMethodException ignored) {
+            // On older releases the token belongs to ClientTransaction, not each item.
+            return (android.os.IBinder) HiddenApi.call(transaction, null, "getActivityToken", new Class<?>[0]);
         }
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\.stub\\.slot\\.P(\\d+)").matcher(cls);
-        return m.find() ? Integer.parseInt(m.group(1)) : -1;
+    }
+
+    private static boolean sameActivity(Object at, Object transaction, Object item, ComponentName target) {
+        try {
+            android.os.IBinder token = activityToken(transaction, item);
+            if (token == null) return false;
+            android.app.Activity activity = (android.app.Activity) HiddenApi.call(
+                    at, null, "getActivity", new Class<?>[]{android.os.IBinder.class}, token);
+            return activity != null && target.equals(activity.getComponentName());
+        } catch (Exception | LinkageError ignored) {
+            return false;
+        }
     }
 
     /** NewIntentItem 的列表元素可能是 Intent，也可能是内含 Intent 字段的包装对象。 */
@@ -343,7 +358,9 @@ public final class ActivityHooks {
                             Object o = it.next();
                             Intent stub = intentOf(o);
                             Intent real = resolveStub(rt, stub);
-                            if (real != null) {
+                            if (real != null && (!ActivityStubPool.isSingleTask(
+                                    rt.hostPkg, rt.slot, stub.getComponent().getClassName())
+                                    || sameActivity(at, ct, item, real.getComponent()))) {
                                 mutateStub(stub, real);
                                 mutated++;
                             } else {
@@ -379,6 +396,7 @@ public final class ActivityHooks {
                 DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", "目标身份校验失败", false);
                 continue;
             }
+            if (!info.name.equals(stubIntent.getComponent().getClassName())) continue;
             String remoteCls = stubIntent != null
                     ? stubIntent.getStringExtra("_c_cls") : null;
             if (remoteCls != null) {

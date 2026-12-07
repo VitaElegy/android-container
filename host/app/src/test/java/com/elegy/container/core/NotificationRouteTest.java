@@ -115,4 +115,30 @@ public class NotificationRouteTest {
         ready.putString("contentDigest", "replacement");
         assertNull(GuestPendingActivity.routed(host, click.getExtras(), old, ready));
     }
+
+    @Test public void numberedSingleTaskUsesTheCurrentSlotAssignmentOnRecovery() {
+        String host = "com.elegy.container";
+        String pkg = "example.guest";
+        String cls = pkg + ".Chat";
+        Intent old = new Intent("open").setClassName(host, host + ".stub.slot.P1SingleTask4")
+                .setIdentifier("pi:activity:" + pkg + ":" + cls + ":g2:")
+                .putExtra("_c_route_cls", cls).putExtra("_c_target_gen", 2).putExtra("_c_target_slot", 1)
+                .putExtra("_c_target_digest", "same-apk");
+        Intent click = new Intent().putExtra("pkg", pkg).putExtra("cls", cls);
+        assertTrue(GuestPendingActivity.validSource(host, click, old));
+        Bundle ready = new Bundle();
+        ready.putBoolean("ok", true);
+        ready.putInt("slot", 6);
+        ready.putInt("generation", 9);
+        ready.putInt("pid", 123);
+        ready.putString("process", pkg);
+        ready.putString("contentDigest", "same-apk");
+        ready.putInt("launchMode", android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK);
+        assertNull(GuestPendingActivity.routed(host, click.getExtras(), old, ready));
+        ready.putInt("singleTaskIndex", 2);
+        var fresh = GuestPendingActivity.routed(host, click.getExtras(), old, ready);
+        assertEquals(host + ".stub.slot.P6SingleTask2", fresh.getComponent().getClassName());
+        old.setClassName(host, host + ".stub.slot.P1SingleTask5");
+        assertFalse(GuestPendingActivity.validSource(host, click, old));
+    }
 }

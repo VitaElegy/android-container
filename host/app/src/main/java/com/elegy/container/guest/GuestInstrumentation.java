@@ -89,6 +89,15 @@ public class GuestInstrumentation extends Instrumentation {
             throws ClassNotFoundException, IllegalAccessException, InstantiationException {
         boolean guest = mRt != null && intent != null && intent.getComponent() != null
                 && mRt.pkg.equals(intent.getComponent().getPackageName());
-        return super.newActivity(guest ? mRt.cl : cl, className, intent);
+        if (!guest) return super.newActivity(cl, className, intent);
+        ClassLoader effective = mRt.effectiveClassLoader();
+        if (effective != mRt.cl) {
+            try {
+                return super.newActivity(effective, className, intent);
+            } catch (ClassNotFoundException ignored) {
+                // The patch may not contain the requested Activity.
+            }
+        }
+        return super.newActivity(mRt.cl, className, intent);
     }
 }

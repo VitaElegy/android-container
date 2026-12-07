@@ -28,6 +28,7 @@ enum ServicePolicy {
     WALLPAPER(Context.WALLPAPER_SERVICE, "android.app.IWallpaperManager", CALLER_REWRITE),
     BIOMETRIC("biometric", "android.hardware.biometrics.IBiometricService", CALLER_REWRITE),
     AUTH("auth", "android.hardware.biometrics.IAuthService", CALLER_REWRITE),
+    FINGERPRINT("fingerprint", "android.hardware.fingerprint.IFingerprintService"),
     CREDENTIAL("credential", "android.credentials.ICredentialManager", CALLER_REWRITE),
     CROSSPROFILEAPPS("crossprofileapps", "android.content.pm.ICrossProfileApps", CALLER_REWRITE),
     RESTRICTIONS(Context.RESTRICTIONS_SERVICE, "android.content.IRestrictionsManager", CALLER_REWRITE),
