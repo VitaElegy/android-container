@@ -12,6 +12,7 @@ import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
 import com.elegy.container.core.ActivityStubPool;
+import com.elegy.container.core.GuestRestart;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -196,7 +197,8 @@ public final class ActivityHooks {
                 && targetProc.equals(rt.ai.processName)
                 && targetGen > 0 && targetGen == rt.generation;
         boolean notification = si.getBooleanExtra("_c_notification", false);
-        if (ok && (notification || ActivityStubPool.isSingleTask(rt.hostPkg, mySlot, cn.getClassName()))) {
+        if (ok && (notification || si.getBooleanExtra(GuestRestart.PREPARE, false)
+                || ActivityStubPool.isSingleTask(rt.hostPkg, mySlot, cn.getClassName()))) {
             String digest = notification ? rt.contentDigest : rt.activityRoutingDigest();
             ok = si.getIntExtra("_c_target_pid", -1) == android.os.Process.myPid()
                     && digest != null && digest.equals(si.getStringExtra("_c_target_digest"));

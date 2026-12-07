@@ -79,6 +79,8 @@
         <receiver android:name=".stub.StubPendingReceiver$Router" android:exported="false" />
         <activity android:name=".core.GuestPendingActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".core.GuestRecoveryActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- :hs 台账进程 -->
         <provider

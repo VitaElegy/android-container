@@ -20,6 +20,7 @@ import android.os.IBinder;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.GuestRestart;
 import com.elegy.container.core.SystemRecordLock;
 import com.elegy.container.core.RegistryProvider;
 import com.elegy.container.guest.GuestBroadcast;
@@ -905,6 +906,8 @@ final class ActivityManagerProxy implements InvocationHandler {
             stub.replaceExtras((Bundle) null);
             stub.setComponent(new ComponentName(mRt.hostPkg, physical));
             if (token != null) stub.putExtra("_c_token", token);
+            String proof = mRt.restartProof;
+            if (!pending && proof != null) stub.putExtra(GuestRestart.PROOF, proof);
             stub.putExtra("_c_fb_pkg", mRt.pkg);
             stub.putExtra("_c_fb_cls", cn.getClassName());
             stub.putExtra("_c_gen", mRt.generation);

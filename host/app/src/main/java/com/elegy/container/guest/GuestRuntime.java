@@ -58,6 +58,8 @@ public final class GuestRuntime {
     public final com.elegy.container.manifest.BinaryManifest.Manifest manifest;
     /** 本次实际装载的 base+有序 splits 的 SHA-256；由 BaseStubProvider 写入。 */
     public volatile String contentDigest;
+    /** Registry-minted proof for cold activity recovery only, not a slot credential. */
+    public volatile String restartProof;
     // Already checked against the read-only FDs. Used only for Activity routing during
     // Application.onCreate; it does not publish a READY runtime or replace contentDigest.
     private final String initialActivityDigest;

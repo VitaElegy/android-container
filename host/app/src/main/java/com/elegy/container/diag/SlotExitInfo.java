@@ -11,18 +11,14 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.util.List;
 
-final class SlotExitInfo {
+public final class SlotExitInfo {
     private SlotExitInfo() {}
 
     static void collect(Context host, int slot, int pid, long boundAt, long deathAt, JSONObject out)
             throws JSONException {
         try {
-            ActivityManager am = host.getSystemService(ActivityManager.class);
-            String pkg = host.getPackageName();
-            String process = pkg + ":p" + slot;
-            for (int attempt = 0; am != null && pid > 0 && attempt < 3; attempt++) {
-                ApplicationExitInfo info = query(am, pkg, pid, 5, pid, process, boundAt, deathAt);
-                if (info == null) info = query(am, pkg, 0, 10, pid, process, boundAt, deathAt);
+            for (int attempt = 0; pid > 0 && attempt < 3; attempt++) {
+                ApplicationExitInfo info = find(host, slot, pid, boundAt, deathAt);
                 if (info != null) {
                     int reason = info.getReason();
                     String name = constant(ApplicationExitInfo.class, "REASON_", reason);
@@ -58,6 +54,28 @@ final class SlotExitInfo {
         } catch (RuntimeException e) {
             out.put("exitDescription", "无法读取退出记录 · " + e.getClass().getSimpleName());
         }
+    }
+
+    /** Reads Android's own exit history, never guest state or a slot auth credential. */
+    public static ApplicationExitInfo find(Context host, int slot, int pid, long boundAt, long deathAt) {
+        ActivityManager am = host.getSystemService(ActivityManager.class);
+        if (am == null || pid <= 0) return null;
+        String pkg = host.getPackageName();
+        String process = pkg + ":p" + slot;
+        ApplicationExitInfo info = query(am, pkg, pid, 5, pid, process, boundAt, deathAt);
+        return info != null ? info : query(am, pkg, 0, 10, pid, process, boundAt, deathAt);
+    }
+
+    public static boolean isSelfKill(ApplicationExitInfo info, int uid) {
+        return info != null && info.getRealUid() == uid
+                && isSelfKill(info.getReason(), info.getStatus(), info.getDescription(), info.getPid(), uid);
+    }
+
+    static boolean isSelfKill(int reason, int status, String description, int pid, int uid) {
+        // This description is platform-dependent. Unknown formats (including a bare kill -9)
+        // must stay on the ordinary recycle path even when the reason and signal agree.
+        return reason == ApplicationExitInfo.REASON_SIGNALED && status == OsConstants.SIGKILL
+                && ("exit_self_" + pid + "_" + uid).equals(description);
     }
 
     private static ApplicationExitInfo query(ActivityManager am, String pkg, int filter, int count,

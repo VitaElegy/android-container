@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutionException;
 import com.elegy.container.diag.DiagRecorder;
 import com.elegy.container.diag.DiagStage;
 import com.elegy.container.diag.DiagReport;
+import com.elegy.container.diag.SlotExitInfo;
 
 import android.app.Application;
 import android.content.ContentProvider;
@@ -15,6 +16,7 @@ import android.content.ContentProviderClient;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -27,6 +29,7 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -108,6 +111,7 @@ public class RegistryProvider extends ContentProvider {
     public static final String M_LIST_PACKAGES = "listPackages";
     public static final String M_LOAD_GUEST_IN_SLOT = "loadGuestInSlot";
     public static final String M_LAUNCH_GUEST_IN_SLOT = "launchGuestInSlot";
+    public static final String M_RECOVER_GUEST = "recoverGuest";
     public static final String M_ENSURE_GUEST_PROCESS = "ensureGuestProcess";
     public static final String M_ACTIVITY_STUB = "activityStub";
     public static final String M_ACQUIRE_GUEST_PROVIDER = "acquireGuestProvider";
@@ -253,6 +257,8 @@ public class RegistryProvider extends ContentProvider {
         final int slot;
         final int generation;
         final ActivityStubPool activityStubs;
+        final String restartProof = java.util.UUID.randomUUID().toString();
+        boolean recoveryLaunch;
         int state;
         boolean loadRedeemed;
         /** 槽位控制 Binder；所有活体校验都必须同时检查它与 isBinderAlive()。 */
@@ -358,6 +364,7 @@ public class RegistryProvider extends ContentProvider {
     private static final Object sStateLock = new Object();
     private static final java.util.HashMap<Integer, Integer> sSlotGen =
             new java.util.HashMap<>();
+    private static final GuestRestart.Death[] sRestartDeaths = new GuestRestart.Death[SLOT_COUNT];
 
     private static String normProcess(String pkg, String process) {
         return process == null || process.isEmpty() || pkg.equals(process) ? pkg : process;
@@ -477,7 +484,7 @@ public class RegistryProvider extends ContentProvider {
                     out.putBoolean("dispatchOk", true);
                     break;
                 case M_LAUNCH_GUEST_IN_SLOT:
-                    out.putAll(launchGuestInSlot(extras));
+                    out.putAll(launchGuestInSlot(extras, null));
                     out.putBoolean("dispatchOk", true);
                     break;
                 case M_BROADCAST_REVOKE:
@@ -485,6 +492,7 @@ public class RegistryProvider extends ContentProvider {
                 case M_BROADCAST_ROUTE:
                 case M_NOTIFICATION_TICKET:
                 case M_NOTIFICATION_ROUTE:
+                case M_RECOVER_GUEST:
                 case M_ACTIVITY_STUB:
                 case M_ENSURE_GUEST_PROCESS:
                 case M_ACQUIRE_GUEST_PROVIDER: {
@@ -497,6 +505,8 @@ public class RegistryProvider extends ContentProvider {
                             out.putAll(broadcastRoute(method, extras));
                         } else if (M_NOTIFICATION_TICKET.equals(method) || M_NOTIFICATION_ROUTE.equals(method)) {
                             out.putAll(notificationRoute(method, extras));
+                        } else if (M_RECOVER_GUEST.equals(method)) {
+                            out.putAll(recoverGuest(extras));
                         } else if (M_ACTIVITY_STUB.equals(method)) {
                             out.putAll(activityStub(extras));
                         } else if (M_ENSURE_GUEST_PROCESS.equals(method)) {
@@ -1357,6 +1367,7 @@ public class RegistryProvider extends ContentProvider {
                         Integer prev = sSlotGen.get(slot);
                         int gen = (prev == null ? 0 : prev) + 1;
                         sSlotGen.put(slot, gen);
+                        sRestartDeaths[slot] = null;
                         rec = new SlotRecord(key, id, pkg, process, digest, slot, gen);
                         rec.state = RESERVED;
                         sRecords.put(key, rec);
@@ -1402,6 +1413,7 @@ public class RegistryProvider extends ContentProvider {
             in.putInt("slot", slot);
             in.putInt("generation", gen);
             in.putString("contentDigest", digest);
+            in.putString(GuestRestart.PROOF, rec.restartProof);
             in.putBoolean("explicitLoad", explicitLoad);
             // P5-REG-2：期望元数据已在任何发布/回收之前完成校验，这里只下发。
             in.putAll(snapshotExpectations);
@@ -1939,6 +1951,11 @@ public class RegistryProvider extends ContentProvider {
                 synchronized (sStateLock) {
                     if (sSlots.get(slot) == rec && rec.generation == gen
                             && rec.controlBinder == token) {
+                        if (rec.state == READY && !rec.expired && !rec.recoveryLaunch) {
+                            sRestartDeaths[slot] = new GuestRestart.Death(slot, gen, deadPid,
+                                    rec.pkg, rec.process, rec.digest, rec.restartProof, boundAt,
+                                    System.currentTimeMillis(), SystemClock.elapsedRealtime());
+                        }
                         rec.state = RECYCLING;
                         sSlots.remove(slot);
                         sRecords.remove(rec.key);
@@ -2276,7 +2293,56 @@ public class RegistryProvider extends ContentProvider {
         }
     }
 
-    private Bundle launchGuestInSlot(Bundle extras) throws Exception {
+    private Bundle recoverGuest(Bundle args) throws Exception {
+        requireHostWrite(M_RECOVER_GUEST, args);
+        GuestRestart.Route old = GuestRestart.Route.from(args);
+        if (old == null) throw new SecurityException("ERR_DENIED:reservation");
+        GuestRestart.Death death;
+        synchronized (sStateLock) {
+            // Android can report the exit before the registry death recipient runs.
+            long deadline = SystemClock.elapsedRealtime() + 250;
+            for (SlotRecord retiring = sSlots.get(old.slot());
+                 retiring != null && retiring.pid == old.pid() && retiring.generation == old.generation()
+                         && !binderAlive(retiring); retiring = sSlots.get(old.slot())) {
+                long remaining = deadline - SystemClock.elapsedRealtime();
+                if (remaining <= 0) break;
+                sStateLock.wait(remaining);
+            }
+            death = requireRestartDeathLocked(old);
+        }
+        if (!SlotExitInfo.isSelfKill(SlotExitInfo.find(getContext(), old.slot(), old.pid(),
+                death.boundAt, death.diedAt), Process.myUid())) {
+            throw new SecurityException("ERR_DENIED:reservation");
+        }
+        synchronized (sStateLock) {
+            if (requireRestartDeathLocked(old) != death) throw new SecurityException("ERR_STALE:reservation");
+            // Consume before any load. Neither failure nor a second stale Activity can retry it.
+            death.consume();
+        }
+        Bundle in = new Bundle();
+        in.putString("pkg", death.pkg);
+        in.putString("process", death.process);
+        Bundle ready = readyOrEnsure(in, death.digest, null);
+        in.putInt("slot", ready.getInt("slot", -1));
+        in.putInt("generation", ready.getInt("generation"));
+        return launchGuestInSlot(in, death.digest);
+    }
+
+    private static GuestRestart.Death requireRestartDeathLocked(GuestRestart.Route old) {
+        GuestRestart.Death death = sRestartDeaths[old.slot()];
+        ContentVersion version = sPublished.get(old.pkg());
+        ActivityInfo activity = version == null ? null : version.activities.get(old.cls());
+        if (death == null || activity == null || !old.process().equals(normProcess(old.pkg(), activity.processName))
+                || !version.digest.equals(death.digest)
+                || sRecords.containsKey(slotId(death.pkg, death.process) + "#" + death.digest)
+                || !death.matches(old, sSlotGen.getOrDefault(old.slot(), 0),
+                        !sSlots.containsKey(old.slot()), SystemClock.elapsedRealtime())) {
+            throw new SecurityException("ERR_STALE:reservation");
+        }
+        return death;
+    }
+
+    private Bundle launchGuestInSlot(Bundle extras, String recoveryDigest) throws Exception {
         String pkg = extras != null ? extras.getString("pkg") : null;
         if (pkg == null || pkg.isEmpty()) {
             throw new IllegalArgumentException("ERR_REQUIRED:pkg");
@@ -2297,6 +2363,7 @@ public class RegistryProvider extends ContentProvider {
                         && r.controlBinder != null && r.controlBinder.isBinderAlive()
                         && currentPublishedVersion(r.pkg) != null
                         && currentPublishedVersion(r.pkg).equals(r.digest)
+                        && (recoveryDigest == null || recoveryDigest.equals(r.digest))
                         && (reqSlot < 0 || r.slot == reqSlot)
                         && (gen <= 0 || r.generation == gen)) {
                     if (r.id.equals(slotId(pkg, pkg))) {
@@ -2326,6 +2393,7 @@ public class RegistryProvider extends ContentProvider {
         launch.putInt("pid", rec.pid);
         launch.putString("contentDigest", rec.digest);
         launch.putString(EXTRA_SLOT_TOKEN, launchToken);
+        if (recoveryDigest != null) launch.putBoolean(GuestRestart.PREPARE, true);
         // P5-REG-3：真正派发前最后一次在 sStateLock 内复核调用者预留，并在同一
         // 临界区签发一次性派发票据（绑定调用者预留 + 目标槽位 + 代际）。
         synchronized (sStateLock) {
@@ -2336,11 +2404,15 @@ public class RegistryProvider extends ContentProvider {
                     || !rec.controlBinder.isBinderAlive()) {
                 throw new IllegalStateException("ERR_STALE:slot");
             }
+            // A recovery-created launcher may itself self-kill. Only a normal host launch
+            // re-arms recovery for this incarnation, never a guest-issued launch.
+            if (caller == null) rec.recoveryLaunch = recoveryDigest != null;
             launch.putString(EXTRA_DISPATCH_ID, issueDispatchLocked(
                     com.elegy.container.stub.BaseStubProvider.M_LAUNCH_GUEST, rec, caller));
         }
         Bundle res = callSlot(slotUri,
                 com.elegy.container.stub.BaseStubProvider.M_LAUNCH_GUEST, null, launch);
+        if (recoveryDigest != null) return freshRestartTarget(rec, res);
         Bundle out = new Bundle();
         if (res != null) {
             out.putAll(res);
@@ -2359,6 +2431,26 @@ public class RegistryProvider extends ContentProvider {
         Log.i(TAG, "SLOT_LAUNCH pkg=" + pkg + " slot=" + rec.slot + " gen="
                 + rec.generation + " ok=" + out.getBoolean("ok"));
         return out;
+    }
+
+    private Bundle freshRestartTarget(SlotRecord target, Bundle prepared) {
+        String cls = prepared != null && prepared.getBoolean("ok")
+                ? prepared.getString(GuestRestart.LAUNCHER) : null;
+        synchronized (sStateLock) {
+            ContentVersion version = sPublished.get(target.pkg);
+            ActivityInfo activity = version == null ? null : version.activities.get(cls);
+            if (activity == null || !target.process.equals(normProcess(target.pkg, activity.processName))
+                    || !target.digest.equals(version.digest) || sSlots.get(target.slot) != target
+                    || sRecords.get(target.key) != target || target.expired || target.state != READY
+                    || !authenticatedSlotLocked(target)) {
+                throw new SecurityException("ERR_STALE:reservation");
+            }
+            Bundle out = new Bundle();
+            out.putBoolean("ok", true);
+            out.putParcelable(GuestRestart.TARGET, GuestRestart.freshTarget(getContext().getPackageName(),
+                    target.slot, target.generation, target.pid, target.pkg, cls, target.process, target.digest));
+            return out;
+        }
     }
 
     // ------------------------------------------------------------ 虚拟定位 profile
@@ -3669,6 +3761,7 @@ public class RegistryProvider extends ContentProvider {
     private static final String[] CONTROL_OPS = {
             "setLocationProfile", "clearLocationProfile", "loadGuestInSlot",
             "launchGuestInSlot", "ensureGuestProcess", "authHostControl", M_NOTIFICATION_ROUTE, M_BROADCAST_ROUTE,
+            M_RECOVER_GUEST,
             "bootstrapSlotAuth", "forwardLocationSnapshot", "forwardLocationProbe",
     };
 
@@ -3718,6 +3811,7 @@ public class RegistryProvider extends ContentProvider {
             case M_BROADCAST_ROUTE:
             case M_NOTIFICATION_TICKET:
             case M_NOTIFICATION_ROUTE:
+            case M_RECOVER_GUEST:
             case M_ACTIVITY_STUB:
             case M_PACKAGE_META:
             case M_LIST_PACKAGES:

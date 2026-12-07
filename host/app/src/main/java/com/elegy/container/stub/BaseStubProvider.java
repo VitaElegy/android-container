@@ -16,6 +16,7 @@ import android.os.Process;
 import android.util.Log;
 
 import com.elegy.container.core.RegistryProvider;
+import com.elegy.container.core.GuestRestart;
 import com.elegy.container.guest.GuestLoader;
 
 import java.security.MessageDigest;
@@ -576,6 +577,16 @@ public class BaseStubProvider extends ContentProvider {
             reject.putBoolean("ok", false);
             reject.putString("error", "target binding mismatch");
             return reject;
+        }
+        if (extras.getBoolean(GuestRestart.PREPARE)) {
+            android.content.pm.ActivityInfo launcher = rt.launcherActivity();
+            Bundle prepared = new Bundle();
+            if (launcher != null && rt.ai.processName.equals(
+                    rt.rawProcess(new android.content.ComponentName(rt.pkg, launcher.name)))) {
+                prepared.putString(GuestRestart.LAUNCHER, launcher.name);
+                prepared.putBoolean("ok", true);
+            }
+            return prepared;
         }
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<Throwable> err = new AtomicReference<>();
@@ -1322,6 +1333,7 @@ public class BaseStubProvider extends ContentProvider {
             sLoadGeneration = generation;
             sLoadPkg = pkg;
             final String expectDigest = extras.getString("contentDigest");
+            final String restartProof = extras.getString(GuestRestart.PROOF);
             final String expectApkDigest = extras.getString("expect_apk_digest");
             final long expectDev = extras.getLong("expect_apk_dev", -1);
             final long expectIno = extras.getLong("expect_apk_ino", -1);
@@ -1524,6 +1536,7 @@ public class BaseStubProvider extends ContentProvider {
                                             com.elegy.container.guest.GuestRuntime.get();
                                     if (loadedRt != null) {
                                         loadedRt.contentDigest = digest;
+                                        loadedRt.restartProof = restartProof;
                                     }
                                 }
                                 ref.set(finalResult);

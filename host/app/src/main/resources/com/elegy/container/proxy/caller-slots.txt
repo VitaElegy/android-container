@@ -281,11 +281,11 @@ android.app.usage.IStorageStatsManager#queryStatsForUid(Ljava/lang/String;ILjava
 android.app.usage.IStorageStatsManager#queryStatsForUser(Ljava/lang/String;ILjava/lang/String;)Landroid/app/usage/StorageStats; 4 -1
 android.app.usage.IUsageStatsManager#clearBroadcastEvents(Ljava/lang/String;I)V 1 -1
 android.app.usage.IUsageStatsManager#clearBroadcastResponseStats(Ljava/lang/String;JLjava/lang/String;I)V 4 -1
-android.app.usage.IUsageStatsManager#getAppMinStandbyBucket(Ljava/lang/String;Ljava/lang/String;I)I 2 -1
-android.app.usage.IUsageStatsManager#getAppStandbyBucket(Ljava/lang/String;Ljava/lang/String;I)I 2 -1
+android.app.usage.IUsageStatsManager#getAppMinStandbyBucket(Ljava/lang/String;Ljava/lang/String;I)I 3 -1
+android.app.usage.IUsageStatsManager#getAppStandbyBucket(Ljava/lang/String;Ljava/lang/String;I)I 3 -1
 android.app.usage.IUsageStatsManager#getAppStandbyBuckets(Ljava/lang/String;I)Landroid/content/pm/ParceledListSlice; 1 -1
 android.app.usage.IUsageStatsManager#getLastTimeAnyComponentUsed(Ljava/lang/String;Ljava/lang/String;)J 2 -1
-android.app.usage.IUsageStatsManager#isAppInactive(Ljava/lang/String;ILjava/lang/String;)Z 4 -1
+android.app.usage.IUsageStatsManager#isAppInactive(Ljava/lang/String;ILjava/lang/String;)Z 5 -1
 android.app.usage.IUsageStatsManager#queryBroadcastResponseStats(Ljava/lang/String;JLjava/lang/String;I)Landroid/app/usage/BroadcastResponseStatsList; 4 -1
 android.app.usage.IUsageStatsManager#queryConfigurationStats(IJJLjava/lang/String;)Landroid/content/pm/ParceledListSlice; 8 -1
 android.app.usage.IUsageStatsManager#queryEventStats(IJJLjava/lang/String;)Landroid/content/pm/ParceledListSlice; 8 -1

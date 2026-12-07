@@ -20,6 +20,8 @@ INTERFACES = ["android.app.IActivityManager", "android.app.IActivityTaskManager"
 CALLER_NAMES = {"callingPackage", "callingPackageName", "callingPkg", "callerPackageName",
                 "callerPackage", "callPkg", "callerPkg", "opPackageName", "opPkg"}
 SELF_OPERATIONS = {
+    # These queries also use the subject package to identify an unprivileged self-query.
+    "IUsageStatsManager": "isAppInactive getAppStandbyBucket getAppMinStandbyBucket",
     "IRestrictionsManager": "requestPermission",
     "IGameManagerService": "notifyGraphicsEnvironmentSetup setGameState",
     "IAudioService": "setRingerModeExternal setRingerModeInternal setDeviceVolumeBehavior registerDeviceVolumeDispatcherForAbsoluteVolume",

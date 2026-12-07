@@ -203,8 +203,8 @@ public final class DiagRecorder {
                             ? captureSelfLogcat(160, 16384) : "");
             if (stage == DiagStage.SLOT_DEATH) {
                 SlotExitInfo.collect(ctx, slot, pid, boundAt, now, o);
-                if (o.has("exitReason")) o.put("summary", heading + " (" + o.getString("exitReason")
-                        + " / " + o.getString("exitStatus") + ") · pid=" + pid + " gen=" + gen);
+                if (o.has("exitReason")) o.put("summary", slotDeathSummary(heading, o.optString("exitDescription"),
+                        o.getString("exitReason"), o.getString("exitStatus"), pid, gen));
                 o.put("recentLogcat", captureLogcat(300, 24576, true));
             }
             if (o.optLong("guestVersionCode", -1) < 0 && !o.optString("guestPkg").isEmpty()) {
@@ -226,6 +226,12 @@ public final class DiagRecorder {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    static String slotDeathSummary(String heading, String description, String reason, String status,
+                                   int pid, int generation) {
+        if (description != null && description.startsWith("exit_self_")) heading += " · 客体主动退出";
+        return heading + " (" + reason + " / " + status + ") · pid=" + pid + " gen=" + generation;
     }
 
     private static JSONObject device(Context ctx) throws JSONException {

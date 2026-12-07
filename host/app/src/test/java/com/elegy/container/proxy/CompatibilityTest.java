@@ -227,6 +227,36 @@ public class CompatibilityTest {
         assertArrayEquals(new Object[]{rt.pkg, rt.pkg, rt.pkg}, args);
     }
 
+    @Test public void usageStatsRewritesSelfQueriesWithoutRetargetingOtherPackages() throws Exception {
+        Class<?> usage = Class.forName(ServicePolicy.USAGESTATS.descriptor);
+        Method inactive = usage.getMethod("isAppInactive", String.class, int.class, String.class);
+        Object[] self = {rt.pkg, 0, rt.pkg};
+        assertArrayEquals(new Object[]{rt.hostPkg, 0, rt.hostPkg},
+                ServicePolicy.USAGESTATS.callerArgs(rt, inactive, self));
+        assertArrayEquals(new Object[]{rt.pkg, 0, rt.pkg}, self);
+        assertArrayEquals(new Object[]{"other.example", 0, rt.hostPkg},
+                ServicePolicy.USAGESTATS.callerArgs(rt, inactive,
+                        new Object[]{"other.example", 0, rt.pkg}));
+        for (String name : List.of("getAppStandbyBucket", "getAppMinStandbyBucket")) {
+            if (name.equals("getAppMinStandbyBucket") && android.os.Build.VERSION.SDK_INT < 33) continue;
+            Method bucket = usage.getMethod(name, String.class, String.class, int.class);
+            assertArrayEquals(new Object[]{rt.hostPkg, rt.hostPkg, 0},
+                    ServicePolicy.USAGESTATS.callerArgs(rt, bucket, new Object[]{rt.pkg, rt.pkg, 0}));
+            assertArrayEquals(new Object[]{"other.example", rt.hostPkg, 0},
+                    ServicePolicy.USAGESTATS.callerArgs(rt, bucket, new Object[]{"other.example", rt.pkg, 0}));
+        }
+        Method lastUse = usage.getMethod("getLastTimeAnyComponentUsed", String.class, String.class);
+        assertArrayEquals(new Object[]{rt.pkg, rt.hostPkg},
+                ServicePolicy.USAGESTATS.callerArgs(rt, lastUse, new Object[]{rt.pkg, rt.pkg}));
+        Method setInactive = usage.getMethod("setAppInactive", String.class, boolean.class, int.class);
+        Object[] setter = {rt.pkg, true, 0};
+        assertSame(setter, ServicePolicy.USAGESTATS.callerArgs(rt, setInactive, setter));
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            Method enabled = usage.getMethod("isAppStandbyEnabled");
+            assertNull(ServicePolicy.USAGESTATS.callerArgs(rt, enabled, null));
+        }
+    }
+
     public interface TypedService {
         void optionalOverload(android.content.AttributionSource source, String target, android.os.WorkSource work);
     }
