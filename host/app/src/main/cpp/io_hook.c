@@ -18,11 +18,16 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <sys/mman.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/time.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <signal.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <utime.h>
 
 #define TAG "ContainerNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -113,6 +118,51 @@ static int has_prefix(const char *path, const char *prefix) {
     return path[n] == '/' || path[n] == '\0';
 }
 
+/* Resolves guest prefixes only, not the synthetic /proc cmdline file.
+ * Returns 1 on success, 0 if unmatched, -1 if the host path will not fit.
+ * preserved_tail is the number of trailing bytes copied from the input path. */
+static int map_guest_path(const char *path, char *out, size_t out_size,
+                          size_t *preserved_tail) {
+    if (path == NULL || path[0] != '/'
+            || !__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    const char *prefixes[] = {g_prefix_data, g_prefix_user0, g_guest_canonical,
+                              g_prefix_userde, g_prefix_de_current};
+    const char *suffix = NULL;
+    const char *root = g_host_root;
+    const char *subdir = "";
+    for (size_t i = 0; i < sizeof(g_external) / sizeof(g_external[0]); ++i) {
+        if (has_prefix(path, g_external[i])) {
+            suffix = path + strlen(g_external[i]);
+            subdir = "/ext";
+            break;
+        }
+    }
+    if (suffix == NULL) {
+        for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+            if (has_prefix(path, prefixes[i])) {
+                suffix = path + strlen(prefixes[i]);
+                if (prefixes[i] == g_prefix_userde || prefixes[i] == g_prefix_de_current)
+                    root = g_host_de_root;
+                break;
+            }
+        }
+    }
+    if (suffix == NULL) return 0;
+    size_t parent_len = strlen(root);
+    if (parent_len == 0) return 0;
+    size_t subdir_len = strlen(subdir);
+    size_t tail_len = strlen(suffix);
+    if (parent_len + subdir_len >= out_size || tail_len >= out_size - parent_len - subdir_len)
+        return -1;
+    memcpy(out, root, parent_len);
+    memcpy(out + parent_len, subdir, subdir_len);
+    memcpy(out + parent_len + subdir_len, suffix, tail_len + 1);
+    if (preserved_tail != NULL) *preserved_tail = tail_len;
+    return 1;
+}
+
 /*
  * 纯栈操作：hook 内不能 malloc / 调 JNI。
  * 命中返回 out（宿主路径），否则返回 NULL。
@@ -133,34 +183,7 @@ static const char *redirect_path(const char *path, char *out, size_t out_size) {
         }
         return NULL;
     }
-    for (size_t i = 0; i < sizeof(g_external) / sizeof(g_external[0]); ++i) {
-        if (has_prefix(path, g_external[i])) {
-            const char *suffix = path + strlen(g_external[i]);
-            int n = snprintf(out, out_size, "%s/ext%s", g_host_root, suffix);
-            return n > 0 && (size_t)n < out_size ? out : NULL;
-        }
-    }
-    const char *prefixes[] = {g_prefix_data, g_prefix_user0, g_guest_canonical,
-                              g_prefix_userde, g_prefix_de_current};
-    const char *suffix = NULL;
-    const char *host_root = g_host_root;
-    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
-        if (has_prefix(path, prefixes[i])) {
-            suffix = path + strlen(prefixes[i]);
-            if (prefixes[i] == g_prefix_userde || prefixes[i] == g_prefix_de_current)
-                host_root = g_host_de_root;
-            break;
-        }
-    }
-    if (suffix == NULL) return NULL;
-    size_t root = strlen(host_root);
-    size_t rest = strlen(suffix);
-    if (root == 0 || root + rest + 1 > out_size) {
-        return NULL;
-    }
-    memcpy(out, host_root, root);
-    memcpy(out + root, suffix, rest + 1);
-    return out;
+    return map_guest_path(path, out, out_size, NULL) == 1 ? out : NULL;
 }
 
 /* 反向：宿主 guests 路径 -> 客体规范路径（readlink / getcwd 用）。 */
@@ -244,7 +267,8 @@ typedef struct {
     int prot;
 } PatchRec;
 
-static PatchRec g_patches[512];
+/* Sized for the aggregate transaction, not the imports of a single module. */
+static PatchRec g_patches[2048];
 static int g_patch_count;
 static int page_prot_from_maps(uintptr_t page, int *prot);
 static int page_prot_from_maps_ex(uintptr_t page, int *prot, int use_cache);
@@ -369,6 +393,36 @@ static int hook_lstat(const char *path, struct stat *st);
 static int hook_fstatat(int dirfd, const char *path, struct stat *st, int flags);
 static int hook_statx(int dirfd, const char *path, int flags, unsigned int mask, void *buf);
 static int hook_fchmodat(int dirfd, const char *path, mode_t mode, int flags);
+static int hook_fchmod(int fd, mode_t mode);
+static int hook_chmod(const char *path, mode_t mode);
+static FILE *hook_fopen(const char *path, const char *mode);
+static FILE *hook_freopen(const char *path, const char *mode, FILE *stream);
+static int hook_creat(const char *path, mode_t mode);
+static int hook_remove(const char *path);
+static int hook_rmdir(const char *path);
+static int hook_chown(const char *path, uid_t owner, gid_t group);
+static int hook_lchown(const char *path, uid_t owner, gid_t group);
+static int hook_stat64(const char *path, struct stat64 *st);
+static int hook_lstat64(const char *path, struct stat64 *st);
+static int hook_fstatat64(int dirfd, const char *path, struct stat64 *st, int flags);
+static int hook_statfs(const char *path, struct statfs *st);
+static int hook_statvfs(const char *path, struct statvfs *st);
+static int hook_truncate(const char *path, off_t length);
+static int hook_truncate64(const char *path, off64_t length);
+static int hook_utime(const char *path, const struct utimbuf *times);
+static int hook_utimes(const char *path, const struct timeval times[2]);
+static int hook_utimensat(int dirfd, const char *path, const struct timespec times[2], int flags);
+static int hook_symlink(const char *target, const char *linkpath);
+static int hook_symlinkat(const char *target, int dirfd, const char *linkpath);
+static int hook_link(const char *old_path, const char *new_path);
+static int hook_mkstemp(char *tmpl);
+static char *hook_mkdtemp(char *tmpl);
+static int hook_inotify_add_watch(int fd, const char *path, uint32_t mask);
+static int hook_scandir(const char *path, struct dirent ***namelist,
+                        int (*filter)(const struct dirent *),
+                        int (*compare)(const struct dirent **, const struct dirent **));
+static int hook_mkfifo(const char *path, mode_t mode);
+static int hook_mknod(const char *path, mode_t mode, dev_t dev);
 static int hook_renameat2(int olddirfd, const char *old_path, int newdirfd,
                           const char *new_path, unsigned int flags);
 static DIR *hook_opendir(const char *path);
@@ -429,6 +483,36 @@ static const HookEntry kHooks[] = {
         {"__realpath_chk", (void *) hook_realpath_chk},
         {"dlopen",         (void *) hook_dlopen},
         {"android_dlopen_ext", (void *) hook_android_dlopen_ext},
+        {"fopen",          (void *) hook_fopen},
+        {"freopen",        (void *) hook_freopen},
+        {"creat",          (void *) hook_creat},
+        {"remove",         (void *) hook_remove},
+        {"rmdir",          (void *) hook_rmdir},
+        {"chmod",          (void *) hook_chmod},
+        {"fchmod",         (void *) hook_fchmod},
+        {"chown",          (void *) hook_chown},
+        {"lchown",         (void *) hook_lchown},
+        {"stat64",         (void *) hook_stat64},
+        {"lstat64",        (void *) hook_lstat64},
+        {"fstatat64",      (void *) hook_fstatat64},
+        {"statfs",         (void *) hook_statfs},
+        {"statvfs",        (void *) hook_statvfs},
+        {"truncate",       (void *) hook_truncate},
+        {"truncate64",     (void *) hook_truncate64},
+        {"utime",          (void *) hook_utime},
+        {"utimes",         (void *) hook_utimes},
+        {"utimensat",      (void *) hook_utimensat},
+        {"symlink",        (void *) hook_symlink},
+        {"symlinkat",      (void *) hook_symlinkat},
+        {"link",           (void *) hook_link},
+        {"mkstemp",        (void *) hook_mkstemp},
+        {"mkdtemp",        (void *) hook_mkdtemp},
+        {"inotify_add_watch", (void *) hook_inotify_add_watch},
+        {"scandir",        (void *) hook_scandir},
+        {"mkfifo",         (void *) hook_mkfifo},
+        {"mknod",          (void *) hook_mknod},
+        /* nftw: requires callback path/FTW.base translation, including FTW_CHDIR.
+         * execl: keep libc's variadic ABI and argument limits unchanged. */
 };
 
 /*
@@ -1607,6 +1691,8 @@ static int patch_transaction_ex(int publish_enabled) {
         if (!failed) {
             if (publish_enabled) {
                 __atomic_store_n(&g_enabled, 1, __ATOMIC_RELEASE);
+                DLOGI("io_hook install slots=%d capacity=%zu", g_patch_count,
+                      sizeof(g_patches) / sizeof(g_patches[0]));
             }
             g_patch_count = 0;
         }
@@ -1771,20 +1857,6 @@ static int hook_statx(int dirfd, const char *path, int flags, unsigned int mask,
                          flags, mask, buf);
 }
 
-static int hook_fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
-    char tmp[CONTAINER_PATH_MAX];
-    const char *p = redirect_path(path, tmp, sizeof(tmp));
-    if (flags != 0) {
-        if (real_fchmodat != NULL) {
-            return real_fchmodat(p != NULL ? AT_FDCWD : dirfd, p != NULL ? p : path,
-                                 mode, flags);
-        }
-        errno = EINVAL;
-        return -1;
-    }
-    return (int) syscall(SYS_fchmodat, p != NULL ? AT_FDCWD : dirfd, p != NULL ? p : path, mode);
-}
-
 static int dcl_fd_path(int fd, char *out, size_t size) {
     char proc[64];
     snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
@@ -1814,7 +1886,73 @@ static int dcl_directory(const char *path) {
             || has_prefix(suffix, "/code_cache") || has_prefix(suffix, "/dex"));
 }
 
-/* Resolve only for classification. The actual rename still uses the original dirfds/paths. */
+static int dcl_fd_sealed(int fd) {
+    struct stat st;
+    char actual[CONTAINER_PATH_MAX];
+    return fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0444
+            && dcl_fd_path(fd, actual, sizeof(actual)) && dcl_directory(actual)
+            && dcl_name(actual);
+}
+
+/* Resolve the effective target, not just the caller's spelling. In particular,
+ * a chmod through a symlink must see the sealed file rather than the symlink. */
+static int dcl_path_sealed(int dirfd, const char *path, int flags) {
+    if (!__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE) || path == NULL) return 0;
+    int saved_errno = errno;
+    int sealed = 0;
+    if (path[0] == '\0') {
+        if ((flags & AT_EMPTY_PATH) != 0) sealed = dcl_fd_sealed(dirfd);
+    } else {
+        int open_flags = O_PATH | O_CLOEXEC;
+        if ((flags & AT_SYMLINK_NOFOLLOW) != 0) open_flags |= O_NOFOLLOW;
+        int fd = openat(dirfd, path, open_flags);
+        if (fd >= 0) {
+            sealed = dcl_fd_sealed(fd);
+            close(fd);
+        }
+    }
+    errno = saved_errno;
+    return sealed;
+}
+
+static int hook_fchmod(int fd, mode_t mode) {
+    if ((mode & 07777) != 0444 && __atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) {
+        int saved_errno = errno;
+        if (dcl_fd_sealed(fd)) {
+            errno = EACCES;
+            return -1;
+        }
+        errno = saved_errno;
+    }
+    return fchmod(fd, mode);
+}
+
+static int hook_fchmodat(int dirfd, const char *path, mode_t mode, int flags) {
+    char tmp[CONTAINER_PATH_MAX];
+    const char *p = redirect_path(path, tmp, sizeof(tmp));
+    if (p != NULL) {
+        path = p;
+        dirfd = AT_FDCWD;
+    }
+    if ((mode & 07777) != 0444 && (flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) == 0
+            && dcl_path_sealed(dirfd, path, flags)) {
+        errno = EACCES;
+        return -1;
+    }
+    if (flags != 0) {
+        if (real_fchmodat != NULL) return real_fchmodat(dirfd, path, mode, flags);
+        errno = EINVAL;
+        return -1;
+    }
+    return (int) syscall(SYS_fchmodat, dirfd, path, mode);
+}
+
+static int hook_chmod(const char *path, mode_t mode) {
+    return hook_fchmodat(AT_FDCWD, path, mode, 0);
+}
+
+/* Resolve the parent only for classification. The caller passes the effective
+ * dirfd/path after redirection, and rename uses those same operands. */
 static int dcl_destination(int dirfd, const char *path) {
     if (!__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE) || path == NULL || !dcl_name(path)) {
         return 0;
@@ -1943,6 +2081,217 @@ static int hook_renameat(int olddirfd, const char *old_path, int newdirfd, const
                          p1 != NULL ? p1 : old_path,
                          p2 != NULL ? AT_FDCWD : newdirfd,
                          p2 != NULL ? p2 : new_path, 0);
+}
+
+/* Forward through the unpatched libc/own DSO, not another module's GOT.
+ * No symbol lookup or logging here, including while the linker is iterating.
+ * Let libc keep its stream semantics (especially freopen(NULL, ...)) and let
+ * the kernel enforce 0444 on new writable opens, just as it does for openat. */
+static const char *path_or_original(const char *path, char buf[CONTAINER_PATH_MAX]) {
+    const char *p = redirect_path(path, buf, CONTAINER_PATH_MAX);
+    return p != NULL ? p : path;
+}
+
+static FILE *hook_fopen(const char *path, const char *mode) {
+    char buf[CONTAINER_PATH_MAX];
+    return fopen(path_or_original(path, buf), mode);
+}
+
+static FILE *hook_freopen(const char *path, const char *mode, FILE *stream) {
+    char buf[CONTAINER_PATH_MAX];
+    return freopen(path_or_original(path, buf), mode, stream);
+}
+
+static int hook_creat(const char *path, mode_t mode) {
+    char buf[CONTAINER_PATH_MAX];
+    return creat(path_or_original(path, buf), mode);
+}
+
+static int hook_remove(const char *path) {
+    char buf[CONTAINER_PATH_MAX];
+    return remove(path_or_original(path, buf));
+}
+
+static int hook_rmdir(const char *path) {
+    char buf[CONTAINER_PATH_MAX];
+    return rmdir(path_or_original(path, buf));
+}
+
+static int hook_chown(const char *path, uid_t owner, gid_t group) {
+    char buf[CONTAINER_PATH_MAX];
+    return chown(path_or_original(path, buf), owner, group);
+}
+
+static int hook_lchown(const char *path, uid_t owner, gid_t group) {
+    char buf[CONTAINER_PATH_MAX];
+    return lchown(path_or_original(path, buf), owner, group);
+}
+
+/* Bionic builds both structs from the same AArch64 layout. Use the exact
+ * stat64 prototypes regardless, without casting between distinct C types. */
+static int hook_stat64(const char *path, struct stat64 *st) {
+    char buf[CONTAINER_PATH_MAX];
+    return stat64(path_or_original(path, buf), st);
+}
+
+static int hook_lstat64(const char *path, struct stat64 *st) {
+    char buf[CONTAINER_PATH_MAX];
+    return lstat64(path_or_original(path, buf), st);
+}
+
+static int hook_fstatat64(int dirfd, const char *path, struct stat64 *st, int flags) {
+    char buf[CONTAINER_PATH_MAX];
+    const char *p = redirect_path(path, buf, sizeof(buf));
+    return fstatat64(p != NULL ? AT_FDCWD : dirfd, p != NULL ? p : path, st, flags);
+}
+
+static int hook_statfs(const char *path, struct statfs *st) {
+    char buf[CONTAINER_PATH_MAX];
+    return statfs(path_or_original(path, buf), st);
+}
+
+static int hook_statvfs(const char *path, struct statvfs *st) {
+    char buf[CONTAINER_PATH_MAX];
+    return statvfs(path_or_original(path, buf), st);
+}
+
+static int hook_truncate64(const char *path, off64_t length) {
+    char buf[CONTAINER_PATH_MAX];
+    path = path_or_original(path, buf);
+    if (length >= 0 && dcl_path_sealed(AT_FDCWD, path, 0)) {
+        errno = EACCES;
+        return -1;
+    }
+    return truncate64(path, length);
+}
+
+static int hook_truncate(const char *path, off_t length) {
+    return hook_truncate64(path, length);
+}
+
+static int hook_utime(const char *path, const struct utimbuf *times) {
+    char buf[CONTAINER_PATH_MAX];
+    return utime(path_or_original(path, buf), times);
+}
+
+static int hook_utimes(const char *path, const struct timeval times[2]) {
+    char buf[CONTAINER_PATH_MAX];
+    return utimes(path_or_original(path, buf), times);
+}
+
+static int hook_utimensat(int dirfd, const char *path, const struct timespec times[2], int flags) {
+    char buf[CONTAINER_PATH_MAX];
+    const char *p = redirect_path(path, buf, sizeof(buf));
+    return utimensat(p != NULL ? AT_FDCWD : dirfd, p != NULL ? p : path, times, flags);
+}
+
+static int map_link_operand(const char **path, char buf[CONTAINER_PATH_MAX]) {
+    int rc = map_guest_path(*path, buf, CONTAINER_PATH_MAX, NULL);
+    if (rc < 0) errno = ENAMETOOLONG;
+    if (rc > 0) *path = buf;
+    return rc;
+}
+
+static int hook_symlinkat(const char *target, int dirfd, const char *linkpath) {
+    char target_buf[CONTAINER_PATH_MAX], link_buf[CONTAINER_PATH_MAX];
+    /* target is link text. Map only absolute guest prefixes, never relative
+     * text, unrelated absolute paths, or the synthetic /proc cmdline mapping. */
+    if (map_link_operand(&target, target_buf) < 0) return -1;
+    int mapped = map_link_operand(&linkpath, link_buf);
+    if (mapped < 0) return -1;
+    return symlinkat(target, mapped ? AT_FDCWD : dirfd, linkpath);
+}
+
+static int hook_symlink(const char *target, const char *linkpath) {
+    return hook_symlinkat(target, AT_FDCWD, linkpath);
+}
+
+static int hook_link(const char *old_path, const char *new_path) {
+    char old_buf[CONTAINER_PATH_MAX], new_buf[CONTAINER_PATH_MAX];
+    if (map_link_operand(&old_path, old_buf) < 0
+            || map_link_operand(&new_path, new_buf) < 0) return -1;
+    /* link() does not follow the final source symlink. Refuse a new hard
+     * alias of the sealed inode outside the reach of name-based DCL. */
+    if (dcl_path_sealed(AT_FDCWD, old_path, AT_SYMLINK_NOFOLLOW)) {
+        errno = EPERM;
+        return -1;
+    }
+    return link(old_path, new_path);
+}
+
+enum { TEMP_SUFFIX_LEN = 6 };
+
+/* No mapping: libc may modify the original buffer as usual. On a mapped
+ * path, make sure all six placeholders belong to the unchanged input
+ * suffix, not to the substituted host prefix. */
+static int map_temp_template(const char *tmpl, char tmp[PATH_MAX]) {
+    if (tmpl == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    size_t tail = 0;
+    int mapped = map_guest_path(tmpl, tmp, PATH_MAX, &tail);
+    if (mapped < 0) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if (mapped != 0) {
+        /* Bionic replaces the entire trailing run of Xs. Reject its >6
+         * extension on mapped paths, or the name on disk and the returned
+         * template could disagree after the six-byte copy-back. */
+        size_t len = strlen(tmp);
+        if (tail < TEMP_SUFFIX_LEN
+                || memcmp(tmp + len - TEMP_SUFFIX_LEN, "XXXXXX", TEMP_SUFFIX_LEN) != 0
+                || (len > TEMP_SUFFIX_LEN && tmp[len - TEMP_SUFFIX_LEN - 1] == 'X')) {
+            errno = EINVAL;
+            return -1;
+        }
+    }
+    return mapped;
+}
+
+static int hook_mkstemp(char *tmpl) {
+    char tmp[PATH_MAX];
+    int mapped = map_temp_template(tmpl, tmp);
+    if (mapped <= 0) return mapped == 0 ? mkstemp(tmpl) : -1;
+    size_t orig_len = strlen(tmpl), tmp_len = strlen(tmp);
+    int fd = mkstemp(tmp);
+    if (fd >= 0) {
+        memcpy(tmpl + orig_len - TEMP_SUFFIX_LEN, tmp + tmp_len - TEMP_SUFFIX_LEN, TEMP_SUFFIX_LEN);
+    }
+    return fd;
+}
+
+static char *hook_mkdtemp(char *tmpl) {
+    char tmp[PATH_MAX];
+    int mapped = map_temp_template(tmpl, tmp);
+    if (mapped <= 0) return mapped == 0 ? mkdtemp(tmpl) : NULL;
+    size_t orig_len = strlen(tmpl), tmp_len = strlen(tmp);
+    if (mkdtemp(tmp) == NULL) return NULL;
+    memcpy(tmpl + orig_len - TEMP_SUFFIX_LEN, tmp + tmp_len - TEMP_SUFFIX_LEN, TEMP_SUFFIX_LEN);
+    return tmpl;
+}
+
+static int hook_inotify_add_watch(int fd, const char *path, uint32_t mask) {
+    char buf[CONTAINER_PATH_MAX];
+    return inotify_add_watch(fd, path_or_original(path, buf), mask);
+}
+
+static int hook_scandir(const char *path, struct dirent ***namelist,
+                        int (*filter)(const struct dirent *),
+                        int (*compare)(const struct dirent **, const struct dirent **)) {
+    char buf[CONTAINER_PATH_MAX];
+    return scandir(path_or_original(path, buf), namelist, filter, compare);
+}
+
+static int hook_mkfifo(const char *path, mode_t mode) {
+    char buf[CONTAINER_PATH_MAX];
+    return mkfifo(path_or_original(path, buf), mode);
+}
+
+static int hook_mknod(const char *path, mode_t mode, dev_t dev) {
+    char buf[CONTAINER_PATH_MAX];
+    return mknod(path_or_original(path, buf), mode, dev);
 }
 
 /* readlink 语义：返回写入字节数（不含 NUL），缓冲不足时截断且不加 NUL。 */
