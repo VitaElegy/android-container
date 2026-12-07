@@ -851,30 +851,33 @@ public final class GuestLoader {
         try {
             String digest = sha256(src);
             File side = new File(dataDir, "dlopen_probe.so.sha256");
-            if (out.isFile() && side.isFile()) {
+            if (java.nio.file.Files.isRegularFile(out.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    && side.isFile()) {
                 String old = new String(java.nio.file.Files.readAllBytes(side.toPath()),
                         java.nio.charset.StandardCharsets.US_ASCII).trim();
                 if (digest.equals(old) && digest.equals(sha256(out))) {
+                    NativeExtraction.sealExecutable(out.toPath());
                     return;
                 }
             }
-            File tmp = new File(dataDir, "dlopen_probe.so." + Process.myPid() + ".tmp");
-            try (java.io.FileInputStream in = new java.io.FileInputStream(src);
-                 java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
-                byte[] buf = new byte[8192];
-                int r;
-                while ((r = in.read(buf)) > 0) {
-                    fos.write(buf, 0, r);
+            File tmp = File.createTempFile(".dlopen-probe-", ".tmp", dataDir);
+            try {
+                try (java.io.FileInputStream in = new java.io.FileInputStream(src);
+                     java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = in.read(buf)) > 0) fos.write(buf, 0, r);
+                    NativeExtraction.sealExecutable(tmp.toPath());
+                    fos.getFD().sync();
                 }
-                fos.getFD().sync();
-            }
-            //noinspection ResultOfMethodCallIgnored
-            tmp.setReadable(true, false);
-            if (!digest.equals(sha256(tmp))) {
-                throw new java.io.IOException("copied so sha mismatch");
-            }
-            if (!tmp.renameTo(out)) {
-                throw new java.io.IOException("rename failed: " + tmp);
+                if (!digest.equals(sha256(tmp))) {
+                    throw new java.io.IOException("copied so sha mismatch");
+                }
+                java.nio.file.Files.move(tmp.toPath(), out.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                java.nio.file.Files.deleteIfExists(tmp.toPath());
             }
             File sideTmp = new File(dataDir, "dlopen_probe.so.sha256." + Process.myPid() + ".tmp");
             java.nio.file.Files.write(sideTmp.toPath(),
@@ -1143,7 +1146,16 @@ public final class GuestLoader {
             Class<?> holderCls = Class.forName("android.app.ContentProviderHolder");
             Object holder = holderCls.getConstructor(ProviderInfo.class).newInstance(norm);
             HiddenApi.setField(holder, "provider", iProvider);
-            HiddenApi.setField(holder, "noReleaseNeeded", true);
+            try {
+                HiddenApi.setField(holder, "noReleaseNeeded", true);
+            } catch (NoSuchFieldException absent) {
+                try {
+                    HiddenApi.setField(holder, "mNoReleaseNeeded", true);
+                } catch (NoSuchFieldException ignored) {
+                    // This framework has no holder flag. installProvider still receives
+                    // noReleaseNeeded=true below for the in-process transport.
+                }
+            }
             HiddenApi.call(at, null, "installProvider",
                     new Class<?>[]{Context.class, holderCls, ProviderInfo.class,
                             boolean.class, boolean.class, boolean.class},

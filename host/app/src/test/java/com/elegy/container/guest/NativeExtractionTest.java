@@ -5,6 +5,9 @@ import static org.junit.Assert.*;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.Rule;
@@ -52,14 +55,41 @@ public class NativeExtractionTest {
                 try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk.toFile())) {
                     NativeExtraction.extract(zip, dir.toFile(), "arm64-v8a", installed);
                 }
+                assertEquals(PosixFilePermissions.fromString("r-x------"),
+                        Files.getPosixFilePermissions(dir.resolve("libapp.so")));
+                assertFalse(Files.exists(dir.resolve(".extract_stamp")));
                 NativeExtraction.prune(dir, installed);
                 return installed.size();
             }));
             assertArrayEquals(new byte[]{(byte) version}, Files.readAllBytes(dir.resolve("libapp.so")));
+            assertEquals(PosixFilePermissions.fromString("rwx------"), Files.getPosixFilePermissions(dir));
             assertFalse(Files.exists(dir.resolve("libother.so")));
             assertEquals(version == 1, Files.exists(dir.resolve("removed.so")));
             assertArrayEquals(new byte[]{42}, Files.readAllBytes(dir.resolve("guest-plugin.so")));
         }
+    }
+
+    @Test public void legacyWritableLibraryReceiptForcesReextraction() throws Exception {
+        Path dir = temporary.newFolder().toPath();
+        Path so = Files.write(dir.resolve("libold.so"), new byte[]{0});
+        Files.setPosixFilePermissions(so, PosixFilePermissions.fromString("rwx------"));
+        byte[] oldIdentity = "native-v1\narm64-v8a\nbase".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        String oldStamp = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(oldIdentity));
+        Files.writeString(dir.resolve(".extract_stamp"), oldStamp + "\n1");
+        Path apk = temporary.newFile().toPath();
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(apk))) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/libold.so"));
+            zip.write(9);
+        }
+        assertEquals(1, NativeExtraction.ensure(dir, "base", "arm64-v8a", () -> {
+            java.util.Set<String> installed = new java.util.HashSet<>();
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk.toFile())) {
+                NativeExtraction.extract(zip, dir.toFile(), "arm64-v8a", installed);
+            }
+            return installed.size();
+        }));
+        assertArrayEquals(new byte[]{9}, Files.readAllBytes(so));
+        assertEquals(PosixFilePermissions.fromString("r-x------"), Files.getPosixFilePermissions(so));
     }
 
     public static class SlotWorker {

@@ -2,7 +2,12 @@ package com.elegy.container.proxy;
 
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.os.Process;
+import android.os.RemoteException;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
@@ -12,11 +17,14 @@ import com.elegy.container.manifest.BinaryManifest;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 final class PackageManagerProxy implements InvocationHandler {
 
     private static final String TAG = "Container";
+    private static final Object UNHANDLED = new Object();
 
     private final GuestRuntime mRt;
     private final Object mBase;
@@ -206,20 +214,140 @@ final class PackageManagerProxy implements InvocationHandler {
         return true;
     }
 
+    private boolean ownUser(Object[] args, int index) {
+        return args.length == index + 1 && args[index] instanceof Integer user && mRt.isCurrentUser(user);
+    }
+
+    private Object guestPackageState(Method method, Object[] args) throws Throwable {
+        if (args == null || args.length == 0 || !mRt.pkg.equals(args[0])) return UNHANDLED;
+        String name = method.getName();
+        boolean installer = "getInstallerPackageName".equals(name) && args.length == 1;
+        // S and T did not have an explicit user argument on getInstallSourceInfo.
+        if (installer || ("getInstallSourceInfo".equals(name) && (args.length == 1 || ownUser(args, 1)))) {
+            // Install provenance belongs to the Android installation that runs the guest.
+            // These two read-only methods are the only package-subject calls remapped here.
+            Object[] host = args.clone();
+            host[0] = mRt.hostPkg;
+            try {
+                Object source = ProxySupport.invoke(mBase, method, host);
+                if (installer || source != null) return source;
+            } catch (IllegalArgumentException | PackageManager.NameNotFoundException | RemoteException e) {
+                if (installer) return null;
+            }
+            // ApplicationPackageManager throws NameNotFoundException for a null result.
+            // Report unknown provenance, not a missing guest. This constructor exists on 31–36.
+            return InstallSourceInfo.class.getConstructor(
+                    String.class, SigningInfo.class, String.class, String.class)
+                    .newInstance(null, null, null, null);
+        }
+        if ("getTargetSdkVersion".equals(name) && args.length == 1) return mRt.ai.targetSdkVersion;
+        if (ownUser(args, 1)) {
+            return switch (name) {
+                case "getApplicationEnabledSetting" -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+                case "isPackageAvailable" -> true;
+                case "getApplicationHiddenSettingAsUser", "isInstantApp", "isPackageSuspendedForUser" -> false;
+                case "getSuspendedPackageAppExtras" -> null;
+                case "getInstallReason" -> PackageManager.INSTALL_REASON_UNKNOWN;
+                default -> UNHANDLED;
+            };
+        }
+        if (ownUser(args, 2) && args[1] instanceof Number) {
+            if ("getPackageUid".equals(name)) return Process.myUid();
+            if ("getPackageGids".equals(name)) return new int[0];
+        }
+        return UNHANDLED;
+    }
+
+    private static Signature[] currentSigners(android.content.pm.PackageInfo info) {
+        if (info.signingInfo != null) {
+            Signature[] signers = info.signingInfo.getApkContentsSigners();
+            if (signers != null && signers.length > 0) return signers;
+        }
+        return info.signatures;
+    }
+
+    private boolean guestHasSigningCertificate(Object certificate, Object type) {
+        if (!(certificate instanceof byte[] expected) || !(type instanceof Integer format)
+                || (format != PackageManager.CERT_INPUT_RAW_X509 && format != PackageManager.CERT_INPUT_SHA256)) {
+            return false;
+        }
+        Signature[] signers = currentSigners(mRt.pi);
+        if (mRt.pi.signingInfo != null && !mRt.pi.signingInfo.hasMultipleSigners()) {
+            Signature[] history = mRt.pi.signingInfo.getSigningCertificateHistory();
+            if (history != null && history.length > 0) signers = history;
+        }
+        if (signers == null) return false;
+        try {
+            java.security.MessageDigest digest = format == PackageManager.CERT_INPUT_SHA256
+                    ? java.security.MessageDigest.getInstance("SHA-256") : null;
+            for (Signature signer : signers) {
+                byte[] encoded = signer.toByteArray();
+                if (Arrays.equals(expected, digest == null ? encoded : digest.digest(encoded))) return true;
+            }
+        } catch (java.security.NoSuchAlgorithmException ignored) {
+            // No verified certificate match.
+        }
+        return false;
+    }
+
+    private int checkGuestSignatures(String other) {
+        Signature[] own = currentSigners(mRt.pi);
+        if (own == null || own.length == 0 || other == null) return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+        if (mRt.pkg.equals(other)) return PackageManager.SIGNATURE_MATCH;
+        // Never compare against the host's credentials or use host UID signing identity.
+        if (mRt.hostPkg.equals(other)) return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+        try {
+            Signature[] theirs = currentSigners(mRt.appContext.getPackageManager()
+                    .getPackageInfo(other, PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES));
+            // Compare current signer sets. Android's privileged lineage capabilities are not
+            // inferred from certificate history when comparing separately installed packages.
+            return theirs != null && own.length == theirs.length
+                    && new java.util.HashSet<>(Arrays.asList(own)).equals(new java.util.HashSet<>(Arrays.asList(theirs)))
+                    ? PackageManager.SIGNATURE_MATCH : PackageManager.SIGNATURE_NO_MATCH;
+        } catch (PackageManager.NameNotFoundException | IllegalArgumentException e) {
+            return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+        }
+    }
+
+    private String[] guestPackagesForUid(String[] packages) {
+        LinkedHashSet<String> visible = new LinkedHashSet<>();
+        if (packages != null) {
+            for (String pkg : packages) {
+                if (pkg != null) visible.add(mRt.hostPkg.equals(pkg) ? mRt.pkg : pkg);
+            }
+        }
+        visible.add(mRt.pkg);
+        return visible.toArray(new String[0]);
+    }
+
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         String name = method.getName();
         Class<?> ret = method.getReturnType();
 
-        if (args != null && args.length == 1 && Integer.valueOf(android.os.Process.myUid()).equals(args[0])) {
+        Object guestState = guestPackageState(method, args);
+        if (guestState != UNHANDLED) return guestState;
+        if ("checkSignatures".equals(name) && args != null && args.length >= 2
+                && (args.length == 2 || ownUser(args, 2))) {
+            if (mRt.pkg.equals(args[0])) return checkGuestSignatures((String) args[1]);
+            if (mRt.pkg.equals(args[1])) return checkGuestSignatures((String) args[0]);
+        }
+        if (args != null && args.length == 3) {
+            if (("hasSigningCertificate".equals(name) && mRt.pkg.equals(args[0]))
+                    || ("hasUidSigningCertificate".equals(name) && Integer.valueOf(Process.myUid()).equals(args[0]))) {
+                return guestHasSigningCertificate(args[1], args[2]);
+            }
+        }
+        if ("checkUidSignatures".equals(name) && args != null && args.length == 2) {
+            Integer uid = Process.myUid();
+            if (uid.equals(args[0]) || uid.equals(args[1])) {
+                return uid.equals(args[0]) && uid.equals(args[1]) ? checkGuestSignatures(mRt.pkg)
+                        : PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+            }
+        }
+        if (args != null && args.length == 1 && Integer.valueOf(Process.myUid()).equals(args[0])) {
             if ("getPackagesForUid".equals(name) && ret == String[].class) {
-                String[] packages = (String[]) ProxySupport.invoke(mBase, method, args);
-                if (packages == null) return null;
-                String[] copy = packages.clone();
-                for (int i = 0; i < copy.length; i++) {
-                    if (mRt.hostPkg.equals(copy[i])) copy[i] = mRt.pkg;
-                }
-                return copy;
+                return guestPackagesForUid((String[]) ProxySupport.invoke(mBase, method, args));
             }
             if ("getNameForUid".equals(name) && ret == String.class) {
                 Object actual = ProxySupport.invoke(mBase, method, args);
@@ -340,9 +468,6 @@ final class PackageManagerProxy implements InvocationHandler {
             if (name.startsWith("getApplicationInfo")
                     && ret == android.content.pm.ApplicationInfo.class) {
                 return new android.content.pm.ApplicationInfo(mRt.ai);
-            }
-            if (name.startsWith("getPackageUid") && ret == int.class) {
-                return android.os.Process.myUid();
             }
         }
         try {

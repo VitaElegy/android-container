@@ -119,16 +119,34 @@ public final class GuestRuntime {
         return user >= 0 && user == userId;
     }
 
-    /** S's withPackageName() loses a non-default token. Copy the platform's own wire
-     * representation so tags, PID, renounced permissions, device ID and delegates survive. */
-    public AttributionSource callerAttribution(AttributionSource source) throws Exception {
-        if (source.getUid() != android.os.Process.myUid() || !pkg.equals(source.getPackageName())) {
+    /** Rewrites only the caller package, retaining token, PID, permissions and delegation. */
+    public AttributionSource callerAttribution(AttributionSource source) {
+        if (source == null || source.getUid() != android.os.Process.myUid()
+                || !pkg.equals(source.getPackageName())) {
             return source;
         }
-        Parcelable state = (Parcelable) HiddenApi.call(source, null, "asState", new Class<?>[0]);
-        Object copy = copyAttributionState(state);
-        HiddenApi.setField(copy, "packageName", hostPkg);
-        return AttributionSource.class.getConstructor(state.getClass()).newInstance(copy);
+        // Android 16's public copy builder preserves the whole source, without hidden members
+        // that can be absent on vendor builds. Keep the wire copy on older frameworks, where
+        // the public helper does not consistently preserve a non-default token.
+        if (android.os.Build.VERSION.SDK_INT < 36) {
+            try {
+                Parcelable state = attributionState(source);
+                Object copy = copyAttributionState(state);
+                HiddenApi.setField(copy, "packageName", hostPkg);
+                return AttributionSource.class.getConstructor(state.getClass()).newInstance(copy);
+            } catch (Exception | LinkageError ignored) {
+                // Hidden state may be inaccessible on an OEM build.
+            }
+        }
+        return new AttributionSource.Builder(source).setPackageName(hostPkg).build();
+    }
+
+    public static Parcelable attributionState(AttributionSource source) throws Exception {
+        try {
+            return (Parcelable) HiddenApi.call(source, null, "asState", new Class<?>[0]);
+        } catch (NoSuchMethodException | IllegalAccessException | LinkageError ignored) {
+            return (Parcelable) HiddenApi.getField(source, "mAttributionSourceState");
+        }
     }
 
     public static Object copyAttributionState(Parcelable state) throws Exception {

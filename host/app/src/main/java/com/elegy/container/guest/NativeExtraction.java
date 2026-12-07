@@ -10,11 +10,21 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 /** Shares completed native extraction between processes. A failed writer leaves no valid stamp. */
 final class NativeExtraction {
+    private static final Set<PosixFilePermission> LIBRARY_MODE = PosixFilePermissions.fromString("r-x------");
+    private static final Set<PosixFilePermission> DIRECTORY_MODE = PosixFilePermissions.fromString("rwx------");
+
     private NativeExtraction() {}
+
+    static void sealExecutable(Path library) throws java.io.IOException {
+        Files.setPosixFilePermissions(library, LIBRARY_MODE);
+    }
 
     static void extract(java.util.zip.ZipFile zip, File dir, String abi,
                         java.util.Set<String> installed) throws java.io.IOException {
@@ -33,16 +43,18 @@ final class NativeExtraction {
                     byte[] buffer = new byte[64 * 1024];
                     int read;
                     while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+                    if (temp.length() != entry.getSize()) {
+                        throw new java.io.IOException("incomplete native library " + name);
+                    }
+                    // Change mode on the unpublished inode and sync bytes and metadata together.
+                    sealExecutable(temp.toPath());
                     out.getFD().sync();
-                }
-                if (temp.length() != entry.getSize() || !temp.setExecutable(true, true)) {
-                    throw new java.io.IOException("incomplete native library " + name);
                 }
                 // Record ownership before publication so a failed update can be rolled back
                 // without deleting libraries created by the guest itself.
                 owned.resolve(name).toFile().createNewFile();
                 Files.move(temp.toPath(), new File(dir, name).toPath(),
-                        StandardCopyOption.ATOMIC_MOVE);
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 installed.add(name);
             } finally {
                 Files.deleteIfExists(temp.toPath());
@@ -64,10 +76,14 @@ final class NativeExtraction {
 
     static synchronized int ensure(Path dir, String digest, String abi, Callable<Integer> extract)
             throws Exception {
-        Files.createDirectories(dir);
+        Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(DIRECTORY_MODE));
+        if (!Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new java.io.IOException("native extraction directory is not a directory");
+        }
         Path stamp = dir.resolve(".extract_stamp");
         // The registry digest is an ordered chain of fixed-width, verified APK hashes.
-        byte[] identity = ("native-v1\n" + abi + "\n" + digest).getBytes(StandardCharsets.US_ASCII);
+        // v1 receipts can describe writable files. Re-extract instead of trusting them.
+        byte[] identity = ("native-v2\n" + abi + "\n" + digest).getBytes(StandardCharsets.US_ASCII);
         byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(identity);
         StringBuilder hex = new StringBuilder(65);
         for (byte value : hash) {
@@ -78,6 +94,9 @@ final class NativeExtraction {
         try (FileChannel channel = FileChannel.open(dir.resolve(".extract.lock"),
                      StandardOpenOption.CREATE, StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS);
              FileLock ignored = channel.lock()) {
+            if (!DIRECTORY_MODE.equals(Files.getPosixFilePermissions(dir))) {
+                Files.setPosixFilePermissions(dir, DIRECTORY_MODE);
+            }
             if (Files.isRegularFile(stamp, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.size(stamp) <= key.length() + 11) {
                 String value = new String(Files.readAllBytes(stamp), StandardCharsets.US_ASCII);
                 if (value.startsWith(key)) {

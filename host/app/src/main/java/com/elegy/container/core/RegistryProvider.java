@@ -11,7 +11,10 @@ import com.elegy.container.diag.DiagReport;
 
 import android.app.Application;
 import android.content.ContentProvider;
+import android.content.ContentProviderClient;
+import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -23,6 +26,7 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.RemoteException;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -48,23 +52,50 @@ public class RegistryProvider extends ContentProvider {
         return Boolean.TRUE.equals(registryLookup.get());
     }
 
-    public static Bundle callFromSlot(android.content.Context context, String method, String arg, Bundle extras)
-            throws android.os.RemoteException {
-        android.content.ContentResolver resolver = context.getContentResolver();
-        if (resolver.getClass().getClassLoader() != android.content.ContentResolver.class.getClassLoader()) {
+    public static Bundle callFromSlot(Context context, String method, String arg, Bundle extras)
+            throws RemoteException {
+        ContentResolver resolver = context.getContentResolver();
+        if (resolver.getClass().getClassLoader() != ContentResolver.class.getClassLoader()) {
             throw new SecurityException("ERR_DENIED:registry");
         }
-        android.content.ContentProviderClient client;
+        return callUnstable(resolver, URI, method, arg, extras, true);
+    }
+
+    private static ContentProviderClient acquireUnstable(ContentResolver resolver, Uri uri,
+                                                         boolean fromSlot) {
+        if (!fromSlot) return resolver.acquireUnstableContentProviderClient(uri);
         registryLookup.set(true);
         try {
-            client = resolver.acquireContentProviderClient(URI);
+            return resolver.acquireUnstableContentProviderClient(uri);
         } finally {
             registryLookup.remove();
         }
-        if (client == null) return null;
-        try (client) {
-            return client.call(method, arg, extras);
+    }
+
+    private static Bundle callUnstable(ContentResolver resolver, Uri uri, String method,
+                                       String arg, Bundle extras, boolean fromSlot) throws RemoteException {
+        // A stable AMS reference can kill the caller when the provider dies, even in the middle
+        // of call(). The control Binder already owns slot liveness and generation cleanup.
+        try (ContentProviderClient client = acquireUnstable(resolver, uri, fromSlot)) {
+            return client == null ? null : client.call(method, arg, extras);
         }
+    }
+
+    static Bundle callUnstableSlot(ContentResolver resolver, Uri uri, String method, String arg,
+                                   Bundle extras) {
+        try {
+            return callUnstable(resolver, uri, method, arg, extras, false);
+        } catch (RemoteException e) {
+            // Never replay mutations or one-use dispatch tickets. The caller handles a missing
+            // receipt while the generation-scoped death recipient recycles the dead slot.
+            Log.i(TAG, "SLOT_RPC_UNAVAILABLE authority=" + uri.getAuthority()
+                    + " method=" + method + " error=" + e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private Bundle callSlot(Uri uri, String method, String arg, Bundle extras) {
+        return callUnstableSlot(getContext().getContentResolver(), uri, method, arg, extras);
     }
 
     public static final String M_BROADCAST_TICKET = "broadcastTicket";
@@ -1426,7 +1457,7 @@ public class RegistryProvider extends ContentProvider {
                 in.putParcelableArray("split_pfds", splitPfds);
             }
             long t0 = System.currentTimeMillis();
-            Bundle res = getContext().getContentResolver().call(slotUri,
+            Bundle res = callSlot(slotUri,
                     com.elegy.container.stub.BaseStubProvider.M_LOAD_GUEST, null, in);
             if (res == null) {
                 throw new IllegalStateException("ERR_RECEIPT:slot");
@@ -1873,7 +1904,7 @@ public class RegistryProvider extends ContentProvider {
 
     private android.os.IBinder bindSlotProcess(final SlotRecord rec, Uri slotUri) {
         try {
-            Bundle hs = getContext().getContentResolver().call(slotUri,
+            Bundle hs = callSlot(slotUri,
                     com.elegy.container.stub.BaseStubProvider.M_HANDSHAKE, null, null);
             android.os.IBinder token = hs != null ? hs.getBinder("control") : null;
             if (token == null) {
@@ -1986,7 +2017,7 @@ public class RegistryProvider extends ContentProvider {
             return;
         }
         try {
-            Bundle res = getContext().getContentResolver().call(slotUri,
+            Bundle res = callSlot(slotUri,
                     com.elegy.container.stub.BaseStubProvider.M_HANDSHAKE_AUTH, null, null);
             boolean ok = res != null && res.getBoolean("ok")
                     && slotTokenForPid(hsPid) != null;
@@ -2272,7 +2303,7 @@ public class RegistryProvider extends ContentProvider {
             launch.putString(EXTRA_DISPATCH_ID, issueDispatchLocked(
                     com.elegy.container.stub.BaseStubProvider.M_LAUNCH_GUEST, rec, caller));
         }
-        Bundle res = getContext().getContentResolver().call(slotUri,
+        Bundle res = callSlot(slotUri,
                 com.elegy.container.stub.BaseStubProvider.M_LAUNCH_GUEST, null, launch);
         Bundle out = new Bundle();
         if (res != null) {
@@ -2817,8 +2848,7 @@ public class RegistryProvider extends ContentProvider {
             request.putInt("slot", target.slot);
             request.putInt("generation", target.generation);
         }
-        Bundle reply = getContext().getContentResolver().call(
-                Uri.parse("content://com.elegy.container.slot.p" + target.slot),
+        Bundle reply = callSlot(slotUri(target.slot),
                 M_ACQUIRE_GUEST_PROVIDER, authority, request);
         synchronized (sStateLock) {
             requireCallerReservationLocked(caller);
@@ -2901,7 +2931,7 @@ public class RegistryProvider extends ContentProvider {
         // 只拷贝探针业务白名单，再单独附加该槽位的 _c_slot_token。
         Bundle in = copyProbeWhitelist(extras);
         in.putString(EXTRA_SLOT_TOKEN, token);
-        Bundle res = getContext().getContentResolver().call(
+        Bundle res = callSlot(
                 slotUri(rec.slot), slotMethod, null, in);
         boolean dispatchOk = res != null;
         boolean slotOk = dispatchOk && res.containsKey("ok") && res.getBoolean("ok");
@@ -3159,7 +3189,7 @@ public class RegistryProvider extends ContentProvider {
         }
         in.putString(EXTRA_SLOT_TOKEN, token);
         try {
-            return getContext().getContentResolver().call(
+            return callSlot(
                     slotUri(r.slot),
                     com.elegy.container.stub.BaseStubProvider.M_REFRESH_LOCATION_PROFILE,
                     null, in);

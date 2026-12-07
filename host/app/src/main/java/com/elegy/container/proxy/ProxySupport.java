@@ -175,8 +175,7 @@ final class ProxySupport {
                 Object copy = rt.callerAttribution(source);
                 return copy == src ? null : copy;
             }
-            android.os.Parcelable state = (android.os.Parcelable) HiddenApi.call(
-                    src, null, "asState", new Class<?>[0]);
+            android.os.Parcelable state = GuestRuntime.attributionState(source);
             Object copy = GuestRuntime.copyAttributionState(state);
             if (!rewriteAttributionState(rt, copy, 0)) return null;
             Log.i(TAG, "ATTR_CHAIN rewritten");

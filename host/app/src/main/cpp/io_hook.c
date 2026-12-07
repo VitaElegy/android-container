@@ -904,7 +904,6 @@ static int patch_module(uintptr_t base, uintptr_t end, ElfW(Dyn) *dyn, uintptr_t
     if (dyn == NULL || name == NULL) {
         return 0;
     }
-    const int required = module_is_required(name);
     // 与 phdr_cb 使用同一筛选：未选中模块（含 libc/linker 自身）直接跳过。
     if (!module_selected(name)) {
         return 0;
@@ -1105,8 +1104,17 @@ static int patch_module(uintptr_t base, uintptr_t end, ElfW(Dyn) *dyn, uintptr_t
     } else if (has_android_relasz) {
         return hard_table_error(name, "DT_ANDROID_RELASZ without DT_ANDROID_RELA");
     }
-    if (required && !has_rela && !has_jmprel && !has_android_rela) {
-        return hard_table_error(name, "required module has no relocation table");
+    if (!has_rela && !has_jmprel && !has_android_rela) {
+        /* Pure AOT/data objects can have no symbol-based relocations to patch.
+         * Still reject dynamic pointers that fall in holes between readable segments. */
+        if ((has_symtab && !in_load_segment(base, phdr, phnum, symtab_addr, sizeof(ElfW(Sym))))
+                || (has_strtab && (strsz == 0
+                        || !in_load_segment(base, phdr, phnum, strtab_addr, strsz)))
+                || (has_hash && !in_load_segment(base, phdr, phnum, hash_addr, 8))
+                || (has_gnu_hash && !in_load_segment(base, phdr, phnum, gnu_hash_addr, 16))) {
+            return hard_table_error(name, "dynamic symbols outside PT_LOAD");
+        }
+        return 0;
     }
     /* 指针非零但不在任何可读 PT_LOAD 内（含零长空表）也是非法。 */
     if (has_jmprel && jmprel_addr != 0
@@ -2167,55 +2175,28 @@ static void *hook_android_dlopen_ext(const char *filename, int flags,
             && (extinfo->flags & ANDROID_DLEXT_USE_LIBRARY_FD) != 0;
     int has_ns = extinfo != NULL
             && (extinfo->flags & ANDROID_DLEXT_USE_NAMESPACE) != 0;
-    if (p == NULL) {
-        if (has_fd && hook_log_allowed()) {
-            LOGI("GUEST_DLOPEN_FD filename=%s redirected=<none> fd=%d flags=0x%llx passthrough=1",
-                 filename != NULL ? filename : "<null>", extinfo->library_fd,
-                 (unsigned long long) extinfo->flags);
-        }
-        if (has_ns) {
-            if (hook_log_allowed()) {
-                LOGI("GUEST_DLOPEN_NS filename=%s redirected=<none> ns=0x%llx flags=0x%llx passthrough=1",
-                     filename != NULL ? filename : "<null>",
-                     (unsigned long long) (uintptr_t) extinfo->library_namespace,
-                     (unsigned long long) extinfo->flags);
-            }
-            publish_namespace((uintptr_t) extinfo->library_namespace);
-        }
-        void *h = real_android_dlopen_ext(filename, flags, extinfo);
-        if (h != NULL && patch_rescan_or_disable("dlopen_ext") != 0) {
-            dlclose(h);
-            errno = ENOEXEC;
-            return NULL;
-        }
-        return h;
-    }
+    const char *original = filename != NULL ? filename : "<null>";
+    const char *redirected = p != NULL ? p : "<none>";
     if (has_fd && hook_log_allowed()) {
         LOGI("GUEST_DLOPEN_FD filename=%s redirected=%s fd=%d flags=0x%llx passthrough=1",
-             filename != NULL ? filename : "<null>", p, extinfo->library_fd,
+             original, redirected, extinfo->library_fd,
              (unsigned long long) extinfo->flags);
     }
     if (has_ns) {
         if (hook_log_allowed()) {
-            LOGI("GUEST_DLOPEN_NS filename=%s redirected=%s ns=0x%llx flags=0x%llx passthrough=1",
-                 filename != NULL ? filename : "<null>", p,
+            LOGI("GUEST_DLOPEN_NS filename=%s redirected=%s ns=0x%llx flags=0x%llx passthrough=%d",
+                 original, redirected,
                  (unsigned long long) (uintptr_t) extinfo->library_namespace,
-                 (unsigned long long) extinfo->flags);
+                 (unsigned long long) extinfo->flags,
+                 has_fd || p == NULL);
         }
         publish_namespace((uintptr_t) extinfo->library_namespace);
     }
-    if (has_fd || has_ns) {
-        /* FD/namespace 模式必须按原 filename/flags/extinfo 透传给 linker。 */
-        void *h = real_android_dlopen_ext(filename, flags, extinfo);
-        if (h != NULL && patch_rescan_or_disable("dlopen_ext fd/ns") != 0) {
-            dlclose(h);
-            errno = ENOEXEC;
-            return NULL;
-        }
-        return h;
-    }
-    void *handle = real_android_dlopen_ext(p, flags, extinfo);
-    if (handle != NULL && patch_rescan_or_disable("dlopen_ext") != 0) {
+    /* An FD supplies the bytes and keeps its original linker name/offset. A namespace
+     * selects a lookup scope, not a filename; redirect guest paths even in that mode. */
+    const char *load_path = has_fd || p == NULL ? filename : p;
+    void *handle = real_android_dlopen_ext(load_path, flags, extinfo);
+    if (handle != NULL && patch_rescan_or_disable(has_fd ? "dlopen_ext fd" : "dlopen_ext") != 0) {
         dlclose(handle);
         errno = ENOEXEC;
         return NULL;

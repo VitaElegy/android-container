@@ -61,12 +61,18 @@ final class SystemServiceProxies {
         String name = policy.service;
         String descriptor = policy.descriptor;
         try {
-            Class<?> api = Class.forName(descriptor);
             Object binder = HiddenApi.callStatic("android.os.ServiceManager", "checkService",
                     new Class<?>[]{String.class}, name);
             if (binder == null) {
+                if (policy == ServicePolicy.NFC || policy == ServicePolicy.USB
+                        || policy == ServicePolicy.WIFI_AWARE || policy == ServicePolicy.WIFI_RTT) {
+                    DiagRecorder.recordProxyStatus(policy.name(), false, "optional service absent");
+                    Log.i(TAG, "PROXY_SERVICE skipped service=" + name + " reason=absent");
+                    return;
+                }
                 throw new IllegalStateException("missing service " + name);
             }
+            Class<?> api = Class.forName(descriptor);
             if (!descriptor.equals(((android.os.IBinder) binder).getInterfaceDescriptor())) {
                 throw new IllegalStateException("unexpected service descriptor " + name);
             }
