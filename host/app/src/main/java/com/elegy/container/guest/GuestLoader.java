@@ -202,6 +202,12 @@ public final class GuestLoader {
             }
             ClassLoader parentCl = buildGuestParentClassLoader();
             resourceParent = openClasspathResources(parentCl, apkPath, splits, basePfd, spfds);
+            int sensorCalls = 0;
+            for (ByteBuffer db : dexBuffers) {
+                int n = com.elegy.container.guest.DexCallSiteScanner.countSensorCalls(db);
+                if (n > 0) sensorCalls += n;
+            }
+            log("DEX_ADAPT sensor_registerlistener_sites=" + sensorCalls);
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
                     resourceParent);
