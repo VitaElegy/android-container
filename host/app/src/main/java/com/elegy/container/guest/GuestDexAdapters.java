@@ -393,7 +393,8 @@ final class GuestDexAdapters {
             case "policy" -> hasCustomPolicy || DebugFlags.on("debug.container.policy")
                     || DebugFlags.on("debug.container.l3l5_probe")
                     || (config != null && config.policyEnabled());
-            case "identity" -> true;
+            case "identity" -> DebugFlags.on("debug.container.identity")
+                    || (config != null && (config.identityEnabled() || config.hasCustomModel()));
             default -> false;
         };
     }

@@ -1645,7 +1645,7 @@ public class BaseStubProvider extends ContentProvider {
             boolean committed = false;
             Bundle committedResult = null;
             synchronized (stateLock) {
-                long deadline = android.os.SystemClock.elapsedRealtime() + 60000L;
+                long deadline = android.os.SystemClock.elapsedRealtime() + 120000L;
                 while (finish[0] == 0) {
                     long left = deadline - android.os.SystemClock.elapsedRealtime();
                     if (left <= 0) {

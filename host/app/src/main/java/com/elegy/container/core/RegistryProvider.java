@@ -1540,7 +1540,7 @@ public class RegistryProvider extends ContentProvider {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("ERR_INTERRUPTED:load", e);
                 }
-                if (waitMs > 60000) {
+                if (waitMs > 120000) {
                     throw new IllegalStateException("ERR_TIMEOUT:load");
                 }
             }
