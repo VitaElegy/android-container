@@ -2456,6 +2456,20 @@ public class RegistryProvider extends ContentProvider {
             // A recovery-created launcher may itself self-kill. Only a normal host launch
             // re-arms recovery for this incarnation, never a guest-issued launch.
             if (caller == null) rec.recoveryLaunch = recoveryDigest != null;
+            String targetClass = extras != null ? extras.getString("target_class") : null;
+            if (targetClass != null) {
+                ContentVersion version = sPublished.get(pkg);
+                if (version == null || !version.activities.containsKey(targetClass)) {
+                    throw new SecurityException("ERR_TARGET_CLASS");
+                }
+                launch.putString("target_class", targetClass);
+            }
+            if (extras != null) {
+                String linkUri = extras.getString("link_uri");
+                if (linkUri != null) launch.putString("link_uri", linkUri);
+                String callerPkg = extras.getString("caller_pkg");
+                if (callerPkg != null) launch.putString("caller_pkg", callerPkg);
+            }
             launch.putString(EXTRA_DISPATCH_ID, issueDispatchLocked(
                     com.elegy.container.stub.BaseStubProvider.M_LAUNCH_GUEST, rec, caller));
         }

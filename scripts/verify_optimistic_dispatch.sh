@@ -24,6 +24,7 @@ $ADB shell am force-stop "$PKG" || true
 NONCE="$($ADB shell content call --uri content://com.elegy.container.diag --method mintLaunchNonce --extra "target:s:$TARGET" | sed -n 's/.*nonce=\([0-9a-f]\{64\}\).*/\1/p')"
 [[ -n "$NONCE" ]] || die nonce
 $ADB shell setprop debug.container.force_dispatch_fail 1 || die setprop
+$ADB shell setprop debug.container.force_dispatch_target com.elegy.guestapp.GuestDispatchService || die setprop_target
 $ADB logcat -c
 $ADB shell am start -W -n "$ACT" --es guest_apk /data/data/$PKG/files/guest.apk --es guest_apk_sha256 "$SHA" \
   --es guest_pkg com.elegy.guestapp --ez load_guest true --ez launch_guest true --es run_id "$TS" \
@@ -31,6 +32,7 @@ $ADB shell am start -W -n "$ACT" --es guest_apk /data/data/$PKG/files/guest.apk 
 grep -q "Status: ok" "$OUT/am.txt" || die reject
 sleep 15
 $ADB shell setprop debug.container.force_dispatch_fail 0 || true
+$ADB shell setprop debug.container.force_dispatch_target "" || true
 $ADB logcat -d -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E > "$OUT/log.txt" 2>&1 || die logcat
 python3 "$ROOT/scripts/verify_optimistic_dispatch.py" --log "$OUT/log.txt" --run-id "$TS" | tee "$OUT/assert.txt"
 RC=${PIPESTATUS[0]}

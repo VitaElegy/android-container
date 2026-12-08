@@ -29,6 +29,7 @@ UNRESOLVED_BIND = re.compile(r"GUEST_SVC_UNRESOLVED_BIND ret=(\w+)")
 UNRESOLVED_CB = re.compile(r"GUEST_SVC_UNRESOLVED_CALLBACK")
 DISABLED_BIND = re.compile(r"GUEST_DISABLED_BIND ret=(\w+)")
 DISABLED_CB = re.compile(r"GUEST_DISABLED_CALLBACK")
+SLOT_BIND = re.compile(r"SLOT_BIND pkg=(\S+) slot=(\d+) gen=(\d+) pid=(\d+)")
 SLOT_DEATH = re.compile(r"SLOT_DEATH pkg=(\S+) .*slot=(\d+) gen=(\d+) pid=(\d+)")
 LOAD = re.compile(r"SMOKE load_guest=ok=true slot=(\d+) pkg=(\S+)")
 RUN = re.compile(r"SMOKE BEGIN run_id=(\S+)")
@@ -101,9 +102,25 @@ def check(pre, post, run_id, kill_rc, before_ms, after_ms):
             errors.append(f"remote ComponentName is not host stub: {rc.group(1)}")
         if int(oncreate.group(1)) == int(rc.group(2)):
             errors.append("remote service and client share one pid")
+    if rc:
+        hp = [header_pid(line) for line in pre if "GUEST_REMOTE_SVC_CONNECTED" in line]
+        hp = [h for h in hp if h is not None]
+        if not hp:
+            errors.append("remote connect line has no logcat header pid")
+        elif hp[0] != int(rc.group(2)):
+            errors.append("remote connect header pid != message pid")
     if any(DROP.search(line) for line in pre):
         errors.append("disconnect before kill")
 
+    bind = None
+    if oncreate:
+        for line in pre:
+            m = SLOT_BIND.search(line)
+            if m and int(m.group(4)) == int(oncreate.group(1)):
+                bind = m
+                break
+    if bind is None:
+        errors.append("no SLOT_BIND record for service pid")
     death = one(post, SLOT_DEATH)
     if not death:
         errors.append("SLOT_DEATH missing/duplicated")
@@ -112,10 +129,13 @@ def check(pre, post, run_id, kill_rc, before_ms, after_ms):
             errors.append(f"SLOT_DEATH slot {death.group(2)} != remote stub slot {rslot}")
         if death.group(1) != "com.elegy.guestapp":
             errors.append(f"SLOT_DEATH pkg {death.group(1)}")
-        if oncreate and int(death.group(4)) != int(oncreate.group(1)):
-            errors.append(f"SLOT_DEATH pid {death.group(4)} != service pid {oncreate.group(1)}")
-        if int(death.group(3)) < 1:
-            errors.append(f"SLOT_DEATH gen {death.group(3)} invalid")
+        if bind is not None:
+            if int(death.group(4)) != int(bind.group(4)):
+                errors.append(f"SLOT_DEATH pid {death.group(4)} != SLOT_BIND pid {bind.group(4)}")
+            if int(death.group(3)) != int(bind.group(3)):
+                errors.append(f"SLOT_DEATH gen {death.group(3)} != SLOT_BIND gen {bind.group(3)}")
+            if int(death.group(2)) != int(bind.group(2)):
+                errors.append(f"SLOT_DEATH slot {death.group(2)} != SLOT_BIND slot {bind.group(2)}")
 
     drops = [m for line in post for m in [DROP.search(line)] if m]
     if drops and rc and drops[0].group(1) != rc.group(1):
@@ -128,15 +148,20 @@ def check(pre, post, run_id, kill_rc, before_ms, after_ms):
             drop_epoch = line_epoch(line)
             break
     post_conn = []
+    early_conn = []
     for i, line in enumerate(post):
         if "GUEST_REMOTE_SVC_CONNECTED" not in line:
             continue
         ts = line_epoch(line)
-        if drop_epoch is not None:
-            if ts is not None and ts > drop_epoch:
+        if drop_epoch is not None and ts is not None:
+            if ts > drop_epoch:
                 post_conn.append(i)
+            elif before_ms and ts >= before_ms:
+                early_conn.append(i)
         elif before_ms and ts is not None and ts >= before_ms:
             post_conn.append(i)
+    if early_conn:
+        errors.append(f"reconnect before disconnect in kill window: {len(early_conn)}")
     drop_idx = [i for i, line in enumerate(post) if "GUEST_REMOTE_SVC_DISCONNECTED" in line]
     if len(post_conn) > 1:
         errors.append(f"duplicate reconnect after kill: {len(post_conn)}")

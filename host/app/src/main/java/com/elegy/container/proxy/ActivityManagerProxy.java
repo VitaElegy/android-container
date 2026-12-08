@@ -576,7 +576,9 @@ final class ActivityManagerProxy implements InvocationHandler {
             try {
                 // 设备门禁专用：debug.container.force_dispatch_fail=1 时在派发前失败，
                 // 触发下面的 connected(name, null, true) 失败回调（onBindingDied）。
-                if (optimistic && com.elegy.container.debug.TestHooks.forceDispatchFailure()) {
+                if (optimistic && method.getName().startsWith("bind")
+                        && com.elegy.container.debug.TestHooks.forceDispatchFailure(
+                                target != null ? target.name : null)) {
                     throw new IllegalStateException("injected dispatch failure");
                 }
                 if (target != null) {

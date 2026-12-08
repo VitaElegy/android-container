@@ -15,19 +15,25 @@ public final class TestHooks {
 
     private static final String TAG = "Container";
     private static final String PROP = "debug.container.force_dispatch_fail";
+    private static final String TARGET = "debug.container.force_dispatch_target";
 
     private TestHooks() {
     }
 
-    public static boolean forceDispatchFailure() {
+    /** targetClass 为空表示只按开关；非空时仅注入到该客体组件，避免误伤 startService/其它绑定。 */
+    public static boolean forceDispatchFailure(String targetClass) {
         try {
             Class<?> sp = Class.forName("android.os.SystemProperties");
             Method get = sp.getDeclaredMethod("get", String.class);
             get.setAccessible(true);
             Object v = get.invoke(null, PROP);
             boolean on = v instanceof String && ("1".equals(v) || "true".equals(v));
-            if (on) Log.i(TAG, "TESTHOOK force_dispatch_fail=1");
-            return on;
+            if (!on) return false;
+            Object t = get.invoke(null, TARGET);
+            String want = t instanceof String ? (String) t : "";
+            boolean match = want.isEmpty() || want.equals(targetClass);
+            if (match) Log.i(TAG, "TESTHOOK force_dispatch_fail=1 target=" + targetClass);
+            return match;
         } catch (Throwable t) {
             return false;
         }

@@ -16,6 +16,16 @@
         </activity>
 
         <activity
+            android:name="com.elegy.guestapp.LinkTargetActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="elegy" android:host="guest" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name="com.elegy.guestapp.SecondActivity"
             android:exported="true">
             <intent-filter>

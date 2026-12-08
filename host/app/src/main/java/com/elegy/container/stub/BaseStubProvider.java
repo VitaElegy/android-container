@@ -603,10 +603,34 @@ public class BaseStubProvider extends ContentProvider {
                 if (runRt == null) {
                     throw new IllegalStateException("guest not loaded");
                 }
-                android.content.pm.ActivityInfo info = runRt.launcherActivity();
+                String targetCls = extras.getString("target_class");
+                android.content.pm.ActivityInfo info = null;
+                if (targetCls != null) {
+                    if (runRt.pi.activities != null) {
+                        for (android.content.pm.ActivityInfo a : runRt.pi.activities) {
+                            if (targetCls.equals(a.name) && runRt.components.enabled(a.name)) {
+                                info = a;
+                                break;
+                            }
+                        }
+                    }
+                    if (info == null) {
+                        throw new IllegalStateException("target class not declared/enabled: " + targetCls);
+                    }
+                } else {
+                    info = runRt.launcherActivity();
+                }
                 android.content.Intent i = new android.content.Intent();
                 if (info == null) throw new IllegalStateException("未找到可启动的 Activity");
                 i.setClassName(runRt.pkg, info.name);
+                String linkUri = extras.getString("link_uri");
+                if (linkUri != null) {
+                    i.setAction(android.content.Intent.ACTION_VIEW);
+                    i.setData(android.net.Uri.parse(linkUri));
+                    i.putExtra("_c_link_uri", linkUri);
+                }
+                String callerPkg = extras.getString("caller_pkg");
+                if (callerPkg != null) i.putExtra("_c_link_caller", callerPkg);
                 i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                 Log.i("Container", "GUEST_START_ACTIVITY " + i);
                 DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "START_ACTIVITY", info.name, true);

@@ -64,9 +64,21 @@ def main():
             disp = [l for l in post_text.splitlines() if "REMOTE_SVC_DISCONNECTED" in l][0]
             dpid = disp.split()[1]
             for name, swaps in {
+                "unresolved bind true": (("GUEST_SVC_UNRESOLVED_BIND ret=false",
+                                          "GUEST_SVC_UNRESOLVED_BIND ret=true"),),
+                "wrong connect class": ((".P1Service", ".P0Service"),),
+                "strip header": (("21854 21854 I GuestApp: GUEST_REMOTE_SVC_CONNECTED",
+                                  "GuestApp: GUEST_REMOTE_SVC_CONNECTED"),),
+            }.items():
+                mut2 = Path(tmp) / "pre.txt"
+                mut2.write_text(mutate(pre.read_text(errors="replace"), swaps=swaps))
+                r = run([PY, SVC, "--pre", str(mut2), "--post", str(post),
+                         "--run-id", run_id])
+                ok &= expect(f"service tamper {name}", r.returncode, 1)
+            for name, swaps in {
                 "SLOT_DEATH slot": ((f" slot={sm.group(1)} ", f" slot={int(sm.group(1)) + 1} "),),
                 "SLOT_DEATH pid": ((f"pid={dm.group(1)}", "pid=1"),),
-                "SLOT_DEATH gen": ((f"gen={gm.group(1)}", "gen=0"),),
+                "SLOT_DEATH gen": ((f"gen={gm.group(1)}", "gen=99"),),
                 "disconnect component": ((".P1Service", ".P0Service"),),
                 "header pid": ((f" {dpid} {dpid} I", " 9999 9999 I"),),
             }.items():
@@ -76,7 +88,7 @@ def main():
                          "--run-id", run_id])
                 ok &= expect(f"service tamper {name}", r.returncode, 1)
     else:
-        print("SKIP  service archive missing")
+        print("FAIL  service archive missing"); ok = False
 
     # 3) 真实归档：isolation 142717（正例）
     wv = ROOT / "artifacts/webview-20261208-142717"
@@ -104,7 +116,7 @@ def main():
                      "--run-id-1", run_id])
             ok &= expect("webview tamper INIT pid", r.returncode, 1)
     else:
-        print("SKIP  webview archive missing")
+        print("FAIL  webview archive missing"); ok = False
 
     # 4) 144749 四参正例；用仅三参的临时表回放 144435 必须失败
     opt = ROOT / "artifacts/optimistic-20261208-144749"
