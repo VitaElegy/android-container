@@ -202,6 +202,12 @@ static long rewrite_path(const char *path, size_t len, char *out, size_t cap,
     return (long) used;
 }
 
+int proc_view_rewrite_path(const char *path, char *out, size_t cap) {
+    if (path == NULL || out == NULL || cap == 0 || path[0] != '/') return 0;
+    long n = rewrite_path(path, strlen(path), out, cap, &g_rules);
+    return n >= 0 && strcmp(out, path) != 0;
+}
+
 static int replace_all(char *dst, size_t cap, const char *src, const char *needle,
                        const char *repl) {
     size_t nlen = strlen(needle);

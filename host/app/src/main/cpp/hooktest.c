@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <dlfcn.h>
+#include <link.h>
 #include <fcntl.h>
 #include <dlfcn.h>
 #include <sys/stat.h>
@@ -251,4 +252,19 @@ int ht_read_file(const char *path, char *buf, size_t cap) {
     }
     close(fd);
     return (int) off;
+}
+
+static int phdr_count(struct dl_phdr_info *info, size_t size, void *data) {
+    (void) size;
+    int *hits = (int *) data;
+    if (info->dlpi_name != NULL && strstr(info->dlpi_name, "com.elegy.container") != NULL) {
+        (*hits)++;
+    }
+    return 0;
+}
+
+int ht_iterate_host_prefix(void) {
+    int hits = 0;
+    dl_iterate_phdr(phdr_count, &hits);
+    return hits;
 }

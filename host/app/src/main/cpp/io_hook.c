@@ -464,9 +464,34 @@ static ssize_t hook_readlinkat(int dirfd, const char *path, char *buf, size_t si
 static int hook_execve(const char *path, char *const argv[], char *const envp[]);
 static char *hook_realpath(const char *path, char *resolved);
 static void *hook_dlopen(const char *filename, int flags);
+static int (*real_dl_iterate_phdr)(int (*)(struct dl_phdr_info *, size_t, void *), void *);
 static void *hook_android_dlopen_ext(const char *filename, int flags,
                                      const android_dlextinfo *extinfo);
 
+
+
+typedef struct {
+    int (*cb)(struct dl_phdr_info *, size_t, void *);
+    void *data;
+} phdr_iter_ctx;
+
+static int phdr_iter_trampoline(struct dl_phdr_info *info, size_t size, void *data) {
+    phdr_iter_ctx *ctx = (phdr_iter_ctx *) data;
+    struct dl_phdr_info copy = *info;
+    char mapped[PATH_MAX];
+    if (info->dlpi_name != NULL && info->dlpi_name[0] == '/') {
+        if (proc_view_rewrite_path(info->dlpi_name, mapped, sizeof(mapped))
+                || reverse_path(info->dlpi_name, mapped, sizeof(mapped))) {
+            copy.dlpi_name = mapped;
+        }
+    }
+    return ctx->cb(&copy, size, ctx->data);
+}
+
+static int hook_dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *), void *data) {
+    phdr_iter_ctx ctx = {cb, data};
+    return real_dl_iterate_phdr(phdr_iter_trampoline, &ctx);
+}
 
 static const HookEntry kHooks[] = {
         {"open",           (void *) hook_open},
@@ -499,6 +524,7 @@ static const HookEntry kHooks[] = {
         {"execve",         (void *) hook_execve},
         {"realpath",       (void *) hook_realpath},
         {"__realpath_chk", (void *) hook_realpath_chk},
+        {"dl_iterate_phdr", (void *) hook_dl_iterate_phdr},
         {"dlopen",         (void *) hook_dlopen},
         {"android_dlopen_ext", (void *) hook_android_dlopen_ext},
         {"fopen",          (void *) hook_fopen},
@@ -2782,6 +2808,8 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
         }
         g_page_size = (size_t) ps;
 
+        real_dl_iterate_phdr = (int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *))
+                dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
         real_dlopen = (void *(*)(const char *, int)) dlsym(RTLD_DEFAULT, "dlopen");
         real_android_dlopen_ext = (void *(*)(const char *, int, const android_dlextinfo *))
                 dlsym(RTLD_DEFAULT, "android_dlopen_ext");
@@ -2927,6 +2955,19 @@ Java_com_elegy_container_core_NativeIo_nativeProcView(JNIEnv *env, jclass clazz)
     snprintf(result, sizeof(result), "ok=1 lines=%d leak=%d readlink=%d sample=%s",
              lines, leaked, link_ok, sample);
     return (*env)->NewStringUTF(env, result);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_elegy_container_core_NativeIo_nativeLinkerPrefixCount(JNIEnv *env, jclass clazz) {
+    (void) env; (void) clazz;
+    if (!__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) return -1;
+    void *h = dlopen("libhooktest.so", RTLD_NOW);
+    if (h == NULL) return -2;
+    if (patch_rescan_or_disable("linkercheck") != 0) { dlclose(h); return -3; }
+    int (*f)(void) = (int (*)(void)) dlsym(h, "ht_iterate_host_prefix");
+    int n = f != NULL ? f() : -4;
+    dlclose(h);
+    return n;
 }
 
 JNIEXPORT jboolean JNICALL

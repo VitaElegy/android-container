@@ -40,6 +40,9 @@ int proc_view_configure(const char *host_root, const char *host_root_alias,
 
 const proc_view_rules *proc_view_current(void);
 
+/* 复用 maps 规则改写单条路径（dl_iterate_phdr/solist 用）；返回 1 表示已改写。 */
+int proc_view_rewrite_path(const char *path, char *out, size_t cap);
+
 /* pid 由调用方给出，便于宿主侧单测；proc_view_kind() 用 getpid()。 */
 int proc_view_kind_for(const char *path, long pid);
 int proc_view_kind(const char *path);

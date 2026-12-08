@@ -30,4 +30,7 @@ public final class NativeIo {
 
     /** /proc 虚拟视图自检：ok/lines/leak/readlink/sample。 */
     public static native String nativeProcView();
+
+    /** dl_iterate_phdr 投影后仍含宿主前缀的条目数；<0 表示探针不可用。 */
+    public static native int nativeLinkerPrefixCount();
 }
