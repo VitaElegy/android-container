@@ -28,15 +28,18 @@ import java.util.concurrent.RejectedExecutionException;
 /** Standard camera call sites retain their Android types and argument registers after rewriting. */
 @SuppressWarnings("deprecation")
 public final class GuestCameraBridge {
-    private static final boolean ENABLED = DebugFlags.on("debug.container.camera");
     private static final boolean PROBE = DebugFlags.on("debug.container.camera_probe");
     static final long FRAME_INTERVAL_MS = 33;
 
     private GuestCameraBridge() {}
 
+    private static boolean isEnabled() {
+        return DebugFlags.on("debug.container.camera") || GuestRuntime.configFlag("camera");
+    }
+
     private static void trace(String entry) {
         if (PROBE) Log.i("Container", "CAMERA_API entry=" + entry + " mode="
-                + (ENABLED ? "synthetic" : "platform"));
+                + (isEnabled() ? "synthetic" : "platform"));
     }
 
     static boolean validSize(int width, int height) {
@@ -69,25 +72,25 @@ public final class GuestCameraBridge {
     public static String[] getCameraIdList(CameraManager manager) throws CameraAccessException {
         Objects.requireNonNull(manager);
         trace("CameraManager.getCameraIdList");
-        return ENABLED ? new String[] {GuestCamera2.ID} : manager.getCameraIdList();
+        return isEnabled() ? new String[] {GuestCamera2.ID} : manager.getCameraIdList();
     }
 
     public static CameraCharacteristics getCameraCharacteristics(CameraManager manager, String id)
             throws CameraAccessException {
         Objects.requireNonNull(manager);
         trace("CameraManager.getCameraCharacteristics");
-        return ENABLED ? GuestCamera2.characteristics(id) : manager.getCameraCharacteristics(id);
+        return isEnabled() ? GuestCamera2.characteristics(id) : manager.getCameraCharacteristics(id);
     }
 
     public static <T> T get(CameraCharacteristics characteristics, CameraCharacteristics.Key<T> key) {
-        return ENABLED ? GuestCamera2.get(characteristics, key) : characteristics.get(key);
+        return GuestCamera2.get(characteristics, key);
     }
 
     public static void openCamera(CameraManager manager, String id, CameraDevice.StateCallback callback,
             Handler handler) throws CameraAccessException {
         Objects.requireNonNull(manager);
         trace("CameraManager.openCamera");
-        if (ENABLED) GuestCamera2.open(manager, id, executor(handler), callback);
+        if (isEnabled()) GuestCamera2.open(manager, id, executor(handler), callback);
         else manager.openCamera(id, callback, handler);
     }
 
@@ -95,12 +98,13 @@ public final class GuestCameraBridge {
             CameraDevice.StateCallback callback) throws CameraAccessException {
         Objects.requireNonNull(manager);
         trace("CameraManager.openCamera");
-        if (ENABLED) GuestCamera2.open(manager, id, executor, callback);
+        if (isEnabled()) GuestCamera2.open(manager, id, executor, callback);
         else manager.openCamera(id, executor, callback);
     }
 
     private static boolean synthetic(CameraDevice camera) {
-        return ENABLED && GuestCamera2.owns(Objects.requireNonNull(camera));
+        // Open devices keep their backend until close, even after a hot push.
+        return GuestCamera2.owns(Objects.requireNonNull(camera));
     }
 
     public static CaptureRequest.Builder createCaptureRequest(CameraDevice camera, int template)
@@ -155,44 +159,44 @@ public final class GuestCameraBridge {
     }
 
     public static void close(AutoCloseable receiver) throws Exception {
-        if (ENABLED && receiver instanceof CameraDevice camera) close(camera);
+        if (receiver instanceof CameraDevice camera) close(camera);
         else receiver.close();
     }
 
     public static Surface getSurface(ImageReader reader) {
-        return ENABLED ? GuestCamera2.surface(reader) : reader.getSurface();
+        return isEnabled() ? GuestCamera2.surface(reader) : reader.getSurface();
     }
 
     public static void setOnImageAvailableListener(ImageReader reader,
             ImageReader.OnImageAvailableListener callback, Handler handler) {
-        if (ENABLED) GuestCamera2.listen(reader, callback, handler);
+        if (isEnabled()) GuestCamera2.listen(reader, callback, handler);
         else reader.setOnImageAvailableListener(callback, handler);
     }
 
     public static Image acquireNextImage(ImageReader reader) {
-        return ENABLED ? GuestCamera2.acquire(reader, false) : reader.acquireNextImage();
+        return GuestCamera2.acquire(reader, false);
     }
 
     public static Image acquireLatestImage(ImageReader reader) {
-        return ENABLED ? GuestCamera2.acquire(reader, true) : reader.acquireLatestImage();
+        return GuestCamera2.acquire(reader, true);
     }
 
     public static Camera open() {
         trace("Camera.open");
-        return ENABLED ? GuestCamera1.open(0) : Camera.open();
+        return isEnabled() ? GuestCamera1.open(0) : Camera.open();
     }
 
     public static Camera open(int id) {
         trace("Camera.open(int)");
-        return ENABLED ? GuestCamera1.open(id) : Camera.open(id);
+        return isEnabled() ? GuestCamera1.open(id) : Camera.open(id);
     }
 
     public static int getNumberOfCameras() {
-        return ENABLED ? 1 : Camera.getNumberOfCameras();
+        return isEnabled() ? 1 : Camera.getNumberOfCameras();
     }
 
     public static void getCameraInfo(int id, Camera.CameraInfo info) {
-        if (ENABLED) {
+        if (isEnabled()) {
             GuestCamera1.checkId(id);
             info.facing = Camera.CameraInfo.CAMERA_FACING_BACK;
             info.orientation = 90;
@@ -203,7 +207,7 @@ public final class GuestCameraBridge {
     }
 
     private static GuestCamera1 legacy(Camera camera) {
-        return ENABLED ? GuestCamera1.find(camera) : null;
+        return GuestCamera1.find(camera);
     }
 
     public static Camera.Parameters getParameters(Camera camera) {

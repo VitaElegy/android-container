@@ -27,6 +27,7 @@ import android.util.Log;
 import com.elegy.container.core.HiddenApi;
 import com.elegy.container.core.RegistryProvider;
 import com.elegy.container.core.ActivityStubPool;
+import com.elegy.container.core.VirtualConfiguration;
 import com.elegy.container.manifest.BinaryManifest;
 
 import java.util.HashMap;
@@ -449,15 +450,20 @@ public final class GuestRuntime {
 
     public record ConfigReceipt(long version, String model) {}
 
+    static boolean configFlag(String key) {
+        GuestRuntime runtime = get();
+        GuestIdentityBridge.Snapshot current = runtime == null ? null : runtime.identity;
+        return current != null && current.config.flag(key);
+    }
+
     /** Slot-local serialization. Never call :hs or wait on the guest main looper here. */
-    public synchronized ConfigReceipt applyConfiguration(
-            com.elegy.container.core.VirtualConfiguration config) {
-        if (config.version() < identity.configVersion) return null;
+    public synchronized ConfigReceipt applyConfiguration(VirtualConfiguration config) {
+        if (config.version() < identity.config.version()) return null;
         String model = config.model();
-        if (config.version() > identity.configVersion) {
-            identity = GuestIdentityBridge.updateModel(identity, model, config.version());
+        if (config.version() > identity.config.version()) {
+            identity = GuestIdentityBridge.updateConfiguration(identity, model, config);
         }
-        return new ConfigReceipt(identity.configVersion,
+        return new ConfigReceipt(identity.config.version(),
                 GuestIdentityBridge.readAppliedModel(identity, model));
     }
 

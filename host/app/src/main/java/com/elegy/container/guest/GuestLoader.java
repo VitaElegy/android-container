@@ -303,7 +303,8 @@ public final class GuestLoader {
                 DiagRecorder.step(stage, "IO_HOOK_NATIVE", "已安装", true);
             }
             String model = nativeIo ? prepared.config.model() : null;
-            GuestIdentityBridge.Snapshot identity = GuestIdentityBridge.snapshot(hostCtx, pkg, model, prepared.config.version());
+            GuestIdentityBridge.Snapshot identity =
+                    GuestIdentityBridge.snapshot(hostCtx, pkg, model, prepared.config);
             if (nativeIo) log("CONFIG_PROP model=" + identity.properties.get("ro.product.model"));
             log("CONFIG_APPLIED slot=" + slot + " gen=" + generation
                     + " version=" + prepared.config.version());

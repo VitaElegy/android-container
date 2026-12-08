@@ -5,6 +5,7 @@ import android.media.MediaDrm;
 import android.util.AtomicFile;
 
 import com.elegy.container.core.NativeIo;
+import com.elegy.container.core.VirtualConfiguration;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -23,6 +24,7 @@ import javax.crypto.spec.SecretKeySpec;
 public final class GuestIdentityBridge {
     private static final String MODEL = "ro.product.model";
     private static final String DRM_ID = "deviceUniqueId";
+    private static final String IDENTITY_MODE = "debug.container.identity";
     private static final String SYSTEM_PROPERTIES = "android.os.SystemProperties";
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
@@ -31,23 +33,24 @@ public final class GuestIdentityBridge {
     static final class Snapshot {
         final Map<String, String> properties;
         private final byte[] drmId;
-        final long configVersion;
+        final VirtualConfiguration config;
 
-        Snapshot(Map<String, String> properties, byte[] drmId, long configVersion) {
+        Snapshot(Map<String, String> properties, byte[] drmId, VirtualConfiguration config) {
             this.properties = Map.copyOf(properties);
             this.drmId = drmId;
-            this.configVersion = configVersion;
+            this.config = config;
         }
     }
 
-    static Snapshot snapshot(Context host, String pkg, String model, long version) throws Exception {
+    static Snapshot snapshot(Context host, String pkg, String model, VirtualConfiguration config)
+            throws Exception {
         Map<String, String> values = new HashMap<>();
         if (model != null) values.put(MODEL, setModel(model));
         for (String key : new String[]{"ro.product.brand", "ro.product.manufacturer", "ro.product.device",
                 "ro.product.name", "ro.build.fingerprint"}) {
             values.put(key, platformGet(key, ""));
         }
-        return new Snapshot(values, deriveId(loadSeed(host), pkg), version);
+        return new Snapshot(values, deriveId(loadSeed(host), pkg), config);
     }
 
     private static String setModel(String model) {
@@ -59,12 +62,12 @@ public final class GuestIdentityBridge {
         return nativeModel;
     }
 
-    static Snapshot updateModel(Snapshot old, String model, long version) {
+    static Snapshot updateConfiguration(Snapshot old, String model, VirtualConfiguration config) {
         Map<String, String> values = new HashMap<>(old.properties);
         if (values.containsKey(MODEL) && !model.equals(values.get(MODEL))) {
             values.put(MODEL, setModel(model));
         }
-        return new Snapshot(values, old.drmId, version);
+        return new Snapshot(values, old.drmId, config);
     }
 
     /** Read the installed model through the same Java, Build and PLT paths as guest code. */
@@ -173,9 +176,13 @@ public final class GuestIdentityBridge {
     }
 
     private static byte[] virtualId(String property) {
-        if (!DRM_ID.equals(property) || "0".equals(platformGet("debug.container.identity", ""))) return null;
+        if (!DRM_ID.equals(property)) return null;
+        // The probe's explicit disable overrides the live config, just as before.
+        String mode = platformGet(IDENTITY_MODE, "");
+        if ("0".equals(mode)) return null;
         Snapshot snapshot = currentSnapshot();
-        return snapshot == null ? null : snapshot.drmId;
+        return snapshot != null && ("1".equals(mode) || snapshot.config.identityEnabledOrLegacyDefault())
+                ? snapshot.drmId : null;
     }
 
     static GuestPolicyBridge.Decision dispatchReflection(Method method, Object receiver, Object[] args) {

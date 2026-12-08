@@ -30,19 +30,27 @@ import static android.media.AudioRecord.*;
 /** Receiver-first entry points exported to rewritten guest DEX. */
 public final class GuestAudioBridge {
     private static final String TAG = "Container";
-    // One mode per slot process. A property change takes effect on the next launch,
-    // never by sending a synthetic object (or half a recording) to the platform.
-    private static final boolean ENABLED = DebugFlags.on("debug.container.audio");
+    // Choose a mode for each receiver, so a config push never sends half a recording
+    // (or a synthetic object with no platform peer) down the other path.
+    private static final Runnable PLATFORM = () -> {};
     private static final boolean PROBE = DebugFlags.on("debug.container.audio_probe");
     static final int DEFAULT_RATE = 48000;
     static final int PCM_CHUNK = 2048;
 
     private GuestAudioBridge() {}
 
+    private static boolean isEnabled() {
+        return DebugFlags.on("debug.container.audio") || GuestRuntime.configFlag("audio");
+    }
+
     public static AudioRecord build(AudioRecord.Builder builder) {
         Objects.requireNonNull(builder);
         trace("AudioRecord.build");
-        if (!ENABLED) return builder.build();
+        if (!isEnabled()) {
+            AudioRecord record = builder.build();
+            StateTable.get(record, () -> PLATFORM);
+            return record;
+        }
         try {
             if (HiddenApi.getField(builder, "mAudioPlaybackCaptureConfiguration") != null) {
                 throw new UnsupportedOperationException("Playback capture is not synthetic microphone input");
@@ -98,35 +106,38 @@ public final class GuestAudioBridge {
     // object with config fields filled even if native setup is denied. Adopt it without
     // calling platform start/read, and release any native resources on explicit release.
     private static Capture capture(AudioRecord r) {
-        return (Capture) StateTable.get(r, () -> {
-            int rate = r.getSampleRate() > 0 ? r.getSampleRate() : DEFAULT_RATE;
-            int channels = r.getChannelCount();
-            int encoding = r.getAudioFormat();
-            int bytes = bytesPerSample(encoding);
-            int frames = 0;
-            if (channels > 0 && bytes > 0) {
-                try {
-                    frames = (int) HiddenApi.getField(r, "mNativeBufferSizeInBytes") / (channels * bytes);
-                } catch (Exception ignored) {
-                    frames = Math.max(1, rate / 50);
-                }
+        Runnable state = StateTable.get(r, () -> isEnabled() ? legacyCapture(r) : PLATFORM);
+        return state instanceof Capture capture ? capture : null;
+    }
+
+    private static Capture legacyCapture(AudioRecord r) {
+        int rate = r.getSampleRate() > 0 ? r.getSampleRate() : DEFAULT_RATE;
+        int channels = r.getChannelCount();
+        int encoding = r.getAudioFormat();
+        int bytes = bytesPerSample(encoding);
+        int frames = 0;
+        if (channels > 0 && bytes > 0) {
+            try {
+                frames = (int) HiddenApi.getField(r, "mNativeBufferSizeInBytes") / (channels * bytes);
+            } catch (Exception ignored) {
+                frames = Math.max(1, rate / 50);
             }
-            return new Capture(rate, channels, encoding, frames);
-        });
+        }
+        return new Capture(rate, channels, encoding, frames);
     }
 
     static void trace(String entry) {
         if (PROBE) Log.i(TAG, "AUDIO_API entry=" + entry + " mode="
-                + (ENABLED ? "synthetic" : "platform"));
+                + (isEnabled() ? "synthetic" : "platform"));
     }
 
     public static void startRecording(AudioRecord r) {
-        if (!ENABLED) r.startRecording();
+        if (capture(r) == null) r.startRecording();
         else synchronized (r) { capture(r).start(); }
     }
 
     public static void startRecording(AudioRecord r, MediaSyncEvent event) {
-        if (!ENABLED) r.startRecording(event);
+        if (capture(r) == null) r.startRecording(event);
         else if (Objects.requireNonNull(event).getType() == MediaSyncEvent.SYNC_EVENT_NONE) {
             startRecording(r);
         } else {
@@ -135,12 +146,12 @@ public final class GuestAudioBridge {
     }
 
     public static void stop(AudioRecord r) {
-        if (!ENABLED) r.stop();
+        if (capture(r) == null) r.stop();
         else synchronized (r) { capture(r).stop(); }
     }
 
     public static void release(AudioRecord r) {
-        if (!ENABLED) r.release();
+        if (capture(r) == null) r.release();
         else synchronized (r) {
             Capture state = capture(r);
             if (!state.released) {
@@ -152,19 +163,19 @@ public final class GuestAudioBridge {
     }
 
     public static int getState(AudioRecord r) {
-        if (!ENABLED) return r.getState();
+        if (capture(r) == null) return r.getState();
         synchronized (r) { return capture(r).initialized() ? STATE_INITIALIZED : STATE_UNINITIALIZED; }
     }
 
     public static int getRecordingState(AudioRecord r) {
-        if (!ENABLED) return r.getRecordingState();
+        if (capture(r) == null) return r.getRecordingState();
         synchronized (r) {
             return capture(r).session == 0 ? RECORDSTATE_STOPPED : RECORDSTATE_RECORDING;
         }
     }
 
     public static int getBufferSizeInFrames(AudioRecord r) {
-        if (!ENABLED) return r.getBufferSizeInFrames();
+        if (capture(r) == null) return r.getBufferSizeInFrames();
         synchronized (r) {
             Capture state = capture(r);
             return state.initialized() ? state.bufferFrames : ERROR_INVALID_OPERATION;
@@ -172,11 +183,11 @@ public final class GuestAudioBridge {
     }
 
     public static int read(AudioRecord r, short[] out, int offset, int size) {
-        return ENABLED ? read(r, out, offset, size, READ_BLOCKING) : r.read(out, offset, size);
+        return capture(r) != null ? read(r, out, offset, size, READ_BLOCKING) : r.read(out, offset, size);
     }
 
     public static int read(AudioRecord r, short[] out, int offset, int size, int mode) {
-        if (!ENABLED) return r.read(out, offset, size, mode);
+        if (capture(r) == null) return r.read(out, offset, size, mode);
         synchronized (r) {
             Capture c = capture(r);
             if (!c.initialized() || c.encoding != ENCODING_PCM_16BIT) return ERROR_INVALID_OPERATION;
@@ -190,11 +201,11 @@ public final class GuestAudioBridge {
     }
 
     public static int read(AudioRecord r, byte[] out, int offset, int size) {
-        return ENABLED ? read(r, out, offset, size, READ_BLOCKING) : r.read(out, offset, size);
+        return capture(r) != null ? read(r, out, offset, size, READ_BLOCKING) : r.read(out, offset, size);
     }
 
     public static int read(AudioRecord r, byte[] out, int offset, int size, int mode) {
-        if (!ENABLED) return r.read(out, offset, size, mode);
+        if (capture(r) == null) return r.read(out, offset, size, mode);
         synchronized (r) {
             Capture c = capture(r);
             if (!c.initialized() || c.encoding == ENCODING_PCM_FLOAT) return ERROR_INVALID_OPERATION;
@@ -204,7 +215,7 @@ public final class GuestAudioBridge {
     }
 
     public static int read(AudioRecord r, float[] out, int offset, int size, int mode) {
-        if (!ENABLED) return r.read(out, offset, size, mode);
+        if (capture(r) == null) return r.read(out, offset, size, mode);
         synchronized (r) {
             Capture c = capture(r);
             if (!c.initialized() || c.encoding != ENCODING_PCM_FLOAT) return ERROR_INVALID_OPERATION;
@@ -218,11 +229,11 @@ public final class GuestAudioBridge {
     }
 
     public static int read(AudioRecord r, ByteBuffer out, int size) {
-        return ENABLED ? read(r, out, size, READ_BLOCKING) : r.read(out, size);
+        return capture(r) != null ? read(r, out, size, READ_BLOCKING) : r.read(out, size);
     }
 
     public static int read(AudioRecord r, ByteBuffer out, int size, int mode) {
-        if (!ENABLED) return r.read(out, size, mode);
+        if (capture(r) == null) return r.read(out, size, mode);
         synchronized (r) {
             Capture c = capture(r);
             if (!c.initialized()) return ERROR_INVALID_OPERATION;
@@ -327,80 +338,94 @@ public final class GuestAudioBridge {
     }
 
     private static GuestAudioRecorder recorder(MediaRecorder r) {
-        return (GuestAudioRecorder) StateTable.get(r, GuestAudioRecorder::new);
+        Runnable state = StateTable.get(r, () -> isEnabled() ? new GuestAudioRecorder() : PLATFORM);
+        return state instanceof GuestAudioRecorder recorder ? recorder : null;
     }
 
     public static void setAudioSource(MediaRecorder r, int value) {
         Objects.requireNonNull(r);
         trace("MediaRecorder.setAudioSource");
-        if (!ENABLED) r.setAudioSource(value);
-        else synchronized (r) { recorder(r).setSource(value); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setAudioSource(value);
+        else synchronized (r) { state.setSource(value); }
     }
 
     public static void setOutputFormat(MediaRecorder r, int value) {
-        if (!ENABLED) r.setOutputFormat(value);
-        else synchronized (r) { recorder(r).setFormat(value); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setOutputFormat(value);
+        else synchronized (r) { state.setFormat(value); }
     }
 
     public static void setAudioEncoder(MediaRecorder r, int value) {
-        if (!ENABLED) r.setAudioEncoder(value);
-        else synchronized (r) { recorder(r).setEncoder(value); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setAudioEncoder(value);
+        else synchronized (r) { state.setEncoder(value); }
     }
 
     public static void setAudioSamplingRate(MediaRecorder r, int value) {
-        if (!ENABLED) r.setAudioSamplingRate(value);
-        else synchronized (r) { recorder(r).setRate(value); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setAudioSamplingRate(value);
+        else synchronized (r) { state.setRate(value); }
     }
 
     public static void setAudioChannels(MediaRecorder r, int value) {
-        if (!ENABLED) r.setAudioChannels(value);
-        else synchronized (r) { recorder(r).setChannels(value); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setAudioChannels(value);
+        else synchronized (r) { state.setChannels(value); }
     }
 
     public static void setAudioEncodingBitRate(MediaRecorder r, int value) {
-        if (!ENABLED) r.setAudioEncodingBitRate(value);
-        else synchronized (r) { recorder(r).setBitRate(value); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setAudioEncodingBitRate(value);
+        else synchronized (r) { state.setBitRate(value); }
     }
 
     public static void setOutputFile(MediaRecorder r, String file) {
-        if (!ENABLED) r.setOutputFile(file);
-        else synchronized (r) { recorder(r).setOutput(file, null); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setOutputFile(file);
+        else synchronized (r) { state.setOutput(file, null); }
     }
 
     public static void setOutputFile(MediaRecorder r, File file) {
-        if (!ENABLED) r.setOutputFile(file);
-        else synchronized (r) { recorder(r).setOutput(file == null ? null : file.getPath(), null); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setOutputFile(file);
+        else synchronized (r) { state.setOutput(file == null ? null : file.getPath(), null); }
     }
 
     public static void setOutputFile(MediaRecorder r, FileDescriptor fd) {
-        if (!ENABLED) r.setOutputFile(fd);
-        else synchronized (r) { recorder(r).setOutput(null, fd); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.setOutputFile(fd);
+        else synchronized (r) { state.setOutput(null, fd); }
     }
 
     public static void prepare(MediaRecorder r) throws IOException {
-        if (!ENABLED) r.prepare();
-        else synchronized (r) { recorder(r).prepare(); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.prepare();
+        else synchronized (r) { state.prepare(); }
     }
 
     public static void start(MediaRecorder r) {
-        if (!ENABLED) r.start();
-        else synchronized (r) { recorder(r).start(); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.start();
+        else synchronized (r) { state.start(); }
     }
 
     public static void stop(MediaRecorder r) {
-        if (!ENABLED) r.stop();
-        else synchronized (r) { recorder(r).stop(); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.stop();
+        else synchronized (r) { state.stop(); }
     }
 
     public static void reset(MediaRecorder r) {
-        if (!ENABLED) r.reset();
-        else synchronized (r) { recorder(r).reset(); }
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.reset();
+        else synchronized (r) { state.reset(); }
     }
 
     public static void release(MediaRecorder r) {
-        if (!ENABLED) r.release();
+        GuestAudioRecorder state = recorder(r);
+        if (state == null) r.release();
         else synchronized (r) {
-            GuestAudioRecorder state = recorder(r);
             if (!state.isReleased()) {
                 try {
                     state.release();
