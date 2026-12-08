@@ -15,5 +15,10 @@ int container_camera_read(uint8_t *scratch, int cap, container_camera_sink sink,
 void container_audio_start(void);
 void container_audio_stop(void);
 int container_audio_read(int16_t *scratch, int frames, container_audio_sink sink, void *ctx);
+/* A nonzero handle owns an independent PCM cursor until close. Handles are never reused. */
+uint64_t container_audio_session_open(int sample_rate);
+void container_audio_session_close(uint64_t id);
+int container_audio_session_read(uint64_t id, int16_t *scratch, int frames,
+                                 container_audio_sink sink, void *ctx);
 
 #endif

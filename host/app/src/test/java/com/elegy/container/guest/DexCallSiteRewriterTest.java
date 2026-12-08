@@ -16,14 +16,19 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethod;
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation;
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11x;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction21c;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc;
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference;
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableTypeReference;
 import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore;
 import com.android.tools.smali.dexlib2.writer.pool.DexPool;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.security.MessageDigest;
@@ -116,6 +121,143 @@ public class DexCallSiteRewriterTest {
         assertEquals('4', output[5]);
         assertEquals('0', output[6]);
         verifyTablesAndDigests(output);
+    }
+
+    @Test public void audioAndSensorPassesComposeWithVerifierCompatibleBridgeSignatures()
+            throws Exception {
+        String audio = "Landroid/media/AudioRecord;";
+        String builder = "Landroid/media/AudioRecord$Builder;";
+        String recorder = "Landroid/media/MediaRecorder;";
+        String buffer = "Ljava/nio/ByteBuffer;";
+        String audioFixture = "Lfixture/AudioCalls;";
+        List<MethodReference> targets = List.of(
+                media(builder, "build", audio),
+                media(audio, "startRecording", "V"),
+                media(audio, "startRecording", "V", "Landroid/media/MediaSyncEvent;"),
+                media(audio, "stop", "V"), media(audio, "release", "V"),
+                media(audio, "getRecordingState", "I"), media(audio, "getState", "I"),
+                media(audio, "getBufferSizeInFrames", "I"),
+                media(audio, "read", "I", "[S", "I", "I"),
+                media(audio, "read", "I", "[B", "I", "I"),
+                media(audio, "read", "I", "[S", "I", "I", "I"),
+                media(audio, "read", "I", "[B", "I", "I", "I"),
+                media(audio, "read", "I", "[F", "I", "I", "I"),
+                media(audio, "read", "I", buffer, "I"), media(audio, "read", "I", buffer, "I", "I"),
+                media(recorder, "setAudioSource", "V", "I"), media(recorder, "setOutputFormat", "V", "I"),
+                media(recorder, "setAudioEncoder", "V", "I"),
+                media(recorder, "setAudioSamplingRate", "V", "I"), media(recorder, "setAudioChannels", "V", "I"),
+                media(recorder, "setAudioEncodingBitRate", "V", "I"),
+                media(recorder, "setOutputFile", "V", "Ljava/lang/String;"),
+                media(recorder, "setOutputFile", "V", "Ljava/io/File;"),
+                media(recorder, "setOutputFile", "V", "Ljava/io/FileDescriptor;"),
+                media(recorder, "prepare", "V"), media(recorder, "start", "V"),
+                media(recorder, "stop", "V"), media(recorder, "reset", "V"),
+                media(recorder, "release", "V"));
+        DexPool pool = new DexPool(Opcodes.forDexVersion(39));
+        new DexBackedDexFile(null, fixture(true, false)).getClasses().forEach(pool::internClass);
+        List<ImmutableMethod> methods = new ArrayList<>();
+        for (int i = 0; i < targets.size(); i++) {
+            MethodReference target = targets.get(i);
+            List<CharSequence> args = new ArrayList<>();
+            args.add(target.getDefiningClass());
+            args.addAll(target.getParameterTypes());
+            List<Instruction> code = new ArrayList<>();
+            boolean range = (i & 1) != 0;
+            code.add(range ? new ImmutableInstruction3rc(Opcode.INVOKE_VIRTUAL_RANGE, 1, args.size(), target)
+                    : new ImmutableInstruction35c(Opcode.INVOKE_VIRTUAL, args.size(), 1, 2, 3, 4, 5, target));
+            if (!"V".equals(target.getReturnType())) {
+                code.add(new ImmutableInstruction11x("I".equals(target.getReturnType())
+                        ? Opcode.MOVE_RESULT : Opcode.MOVE_RESULT_OBJECT, 0));
+            }
+            code.add(new ImmutableInstruction10x(Opcode.RETURN_VOID));
+            methods.add(audioMethod(audioFixture, "call" + i, args, code));
+        }
+        MethodReference constructor = media(audio, "<init>", "V", "I", "I", "I", "I", "I");
+        methods.add(audioMethod(audioFixture, "legacy", constructor.getParameterTypes(), List.of(
+                new ImmutableInstruction21c(Opcode.NEW_INSTANCE, 0, new ImmutableTypeReference(audio)),
+                new ImmutableInstruction3rc(Opcode.INVOKE_DIRECT_RANGE, 0, 6, constructor),
+                new ImmutableInstruction10x(Opcode.RETURN_VOID))));
+        pool.internClass(new ImmutableClassDef(audioFixture, 1, "Ljava/lang/Object;", List.of(),
+                "Audio.java", Set.of(), List.of(), methods));
+        MemoryDataStore data = new MemoryDataStore();
+        pool.writeTo(data);
+        ByteBuffer original = ByteBuffer.wrap(data.getData());
+        ByteBuffer adapted = original;
+        for (GuestDexAdapters.Adapter adapter : GuestDexAdapters.ADAPTERS) {
+            DexCallSiteRewriter.Result result = adapter.rewriter().rewrite(adapted);
+            assertEquals("sensor".equals(adapter.name()) ? 6 : targets.size(), result.sites);
+            adapted = result.buffer;
+        }
+        byte[] output = read(adapted);
+        verifyTablesAndDigests(output);
+        DexBackedDexFile dex = new DexBackedDexFile(null, output);
+        assertTrue(dex.getTypeSection().contains(BRIDGE));
+        ClassLoader loader = getClass().getClassLoader();
+        Class<?> bridge = Class.forName(AudioDexRules.BRIDGE_CLASS, false, loader);
+        for (var cls : dex.getClasses()) {
+            if (!audioFixture.equals(cls.getType())) continue;
+            for (var method : cls.getMethods()) {
+                MethodImplementation code = method.getImplementation();
+                List<Instruction> ops = new ArrayList<>();
+                code.getInstructions().forEach(ops::add);
+                if (method.getName().equals("legacy")) {
+                    assertEquals(Opcode.NEW_INSTANCE, ops.get(0).getOpcode());
+                    assertEquals(Opcode.INVOKE_DIRECT_RANGE, ops.get(1).getOpcode());
+                    assertEquals(constructor, reference(ops.get(1)));
+                    continue;
+                }
+                int i = Integer.parseInt(method.getName().substring(4));
+                MethodReference source = targets.get(i);
+                Instruction call = ops.get(0);
+                MethodReference target = reference(call);
+                assertEquals("L" + AudioDexRules.BRIDGE_CLASS.replace('.', '/') + ";", target.getDefiningClass());
+                assertEquals(source.getName(), target.getName());
+                assertEquals(source.getReturnType(), target.getReturnType());
+                List<CharSequence> params = new ArrayList<>();
+                params.add(source.getDefiningClass());
+                params.addAll(source.getParameterTypes());
+                assertEquals(params, target.getParameterTypes());
+                assertEquals(1 + params.size(), code.getRegisterCount());
+                assertEquals(3, call.getCodeUnits());
+                if ((i & 1) != 0) {
+                    assertEquals(Opcode.INVOKE_STATIC_RANGE, call.getOpcode());
+                    assertEquals(1, ((Instruction3rc) call).getStartRegister());
+                    assertEquals(params.size(), ((Instruction3rc) call).getRegisterCount());
+                } else {
+                    assertEquals(Opcode.INVOKE_STATIC, call.getOpcode());
+                    int[] operands = registers((Instruction35c) call);
+                    assertEquals(params.size(), operands[0]);
+                    for (int r = 1; r <= params.size(); r++) assertEquals(r, operands[r]);
+                }
+                assertEquals(switch (target.getReturnType()) {
+                    case "V" -> Opcode.RETURN_VOID;
+                    case "I" -> Opcode.MOVE_RESULT;
+                    default -> Opcode.MOVE_RESULT_OBJECT;
+                }, ops.get(1).getOpcode());
+                String descriptor = "(" + String.join("", params) + ")" + target.getReturnType();
+                MethodType type = MethodType.fromMethodDescriptorString(descriptor, loader);
+                var javaMethod = bridge.getDeclaredMethod(target.getName(), type.parameterArray());
+                assertEquals(type.returnType(), javaMethod.getReturnType());
+                assertTrue(Modifier.isPublic(javaMethod.getModifiers()) && Modifier.isStatic(javaMethod.getModifiers()));
+            }
+        }
+        for (GuestDexAdapters.Adapter adapter : GuestDexAdapters.ADAPTERS) {
+            assertSame(adapted, adapter.rewriter().rewrite(adapted).buffer);
+        }
+    }
+
+    private static MethodReference media(String owner, String name, String result, String... params) {
+        return new ImmutableMethodReference(owner, name, List.of(params), result);
+    }
+
+    private static ImmutableMethod audioMethod(String owner, String name, List<? extends CharSequence> args,
+            List<Instruction> code) {
+        List<ImmutableMethodParameter> params = new ArrayList<>();
+        for (CharSequence type : args) {
+            params.add(new ImmutableMethodParameter(type.toString(), Set.of(), null));
+        }
+        return new ImmutableMethod(owner, name, params, "V", 0x9, Set.of(), Set.of(),
+                new ImmutableMethodImplementation(args.size() + 1, code, List.of(), List.of()));
     }
 
     private static List<Instruction> calls(MethodImplementation code) {

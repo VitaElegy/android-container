@@ -204,18 +204,7 @@ public final class GuestLoader {
             }
             ClassLoader parentCl = buildGuestParentClassLoader();
             resourceParent = openClasspathResources(parentCl, apkPath, splits, basePfd, spfds);
-            int sensorCalls = 0;
-            for (int i = 0; i < dexBuffers.size(); i++) {
-                DexCallSiteRewriter.Result adapted =
-                        SensorDexRules.REWRITER.rewrite(dexBuffers.get(i));
-                dexBuffers.set(i, adapted.buffer);
-                sensorCalls += adapted.sites;
-                if (adapted.unsupportedVersion != 0) {
-                    Log.w(TAG, "DEX_ADAPT unsupported_version=" + adapted.unsupportedVersion
-                            + " buffer=" + i + " (unmodified)");
-                }
-            }
-            log("DEX_ADAPT sensor_sites_rewritten=" + sensorCalls);
+            GuestDexAdapters.rewrite(dexBuffers);
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
                     resourceParent);
@@ -1141,6 +1130,7 @@ public final class GuestLoader {
             @Override protected Class<?> loadClass(String name, boolean resolve)
                     throws ClassNotFoundException {
                 if (SensorDexRules.BRIDGE_CLASS.equals(name)) return GuestSensorBridge.class;
+                if (AudioDexRules.BRIDGE_CLASS.equals(name)) return GuestAudioBridge.class;
                 return super.loadClass(name, resolve);
             }
         };
