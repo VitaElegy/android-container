@@ -2,11 +2,13 @@
 /* /proc 虚拟视图（见 docs/14 §2.3）。
  *
  * 只做"把宿主路径换成客体路径"的逐行重写，不伪造 perms、不增删段。
- * 可移植部分不分配堆内存：16 KiB 读取块 + 8 KiB 行缓冲 + 调用方 sink。
+ * 每次流式重写共用一个有界堆缓冲区。
  */
 #include "proc_view.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -147,86 +149,43 @@ const proc_view_rules *proc_view_current(void) {
     return &g_rules;
 }
 
-/* path 去掉尾部 " (deleted)"，返回主体长度；内核会给已删除映射加这个后缀。 */
-static size_t strip_deleted(const char *path, size_t len, int *deleted) {
-    static const char suffix[] = " (deleted)";
-    size_t n = sizeof(suffix) - 1;
-    *deleted = 0;
-    if (len > n && memcmp(path + len - n, suffix, n) == 0) {
-        *deleted = 1;
-        return len - n;
-    }
-    return len;
-}
-
-static const char *apk_relative(const char *path, const char *host_pkg, char *needle,
-                                size_t needle_size) {
-    snprintf(needle, needle_size, "/%s-", host_pkg);
-    const char *p = strstr(path, needle);
-    if (p == NULL) return NULL;
-    p += strlen(needle);
-    const char *slash = strchr(p, '/');
-    return slash != NULL ? slash + 1 : NULL;
-}
-
-/* 把 maps 行尾的路径重写成客体视角；返回新长度，-1 表示放不下。 */
+/* The input is NUL-terminated. Keep the kernel's " (deleted)" suffix verbatim. */
 static long rewrite_path(const char *path, size_t len, char *out, size_t cap,
                          const proc_view_rules *r) {
-    int deleted = 0;
-    size_t core = strip_deleted(path, len, &deleted);
-
-    char tmp[PROC_VIEW_LINE_MAX];
-    if (core >= sizeof(tmp)) return -1;
-    memcpy(tmp, path, core);
-    tmp[core] = '\0';
-
-    const char *rest = NULL;
-    size_t base = 0;
-    if (has_dir_prefix(tmp, r->host_root)) {
-        rest = tmp + strlen(r->host_root);
-        base = strlen(r->guest_canonical);
-    } else if (has_dir_prefix(tmp, r->host_root_alias)) {
-        rest = tmp + strlen(r->host_root_alias);
-        base = strlen(r->guest_canonical);
-    } else if (has_dir_prefix(tmp, r->host_data)) {
-        rest = tmp + strlen(r->host_data);
-        base = strlen(r->guest_canonical);
-    } else if (has_dir_prefix(tmp, r->host_data_alias)) {
-        rest = tmp + strlen(r->host_data_alias);
-        base = strlen(r->guest_canonical);
+    static const char deleted[] = " (deleted)";
+    const char *rest = path;
+    const char *base = "";
+    const char *roots[] = {r->host_root, r->host_root_alias, r->host_data, r->host_data_alias};
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+        size_t n = strlen(roots[i]);
+        if (n && n <= len && memcmp(path, roots[i], n) == 0
+                && (path[n] == '/' || path[n] == '\0' || strcmp(path + n, deleted) == 0)) {
+            base = r->guest_canonical;
+            rest = path + n;
+            break;
+        }
     }
-
-    char rebuilt[PROC_VIEW_LINE_MAX];
-    size_t used = 0;
-    if (rest != NULL) {
-        size_t tail_n = strlen(rest);
-        if (base + tail_n + 1 > sizeof(rebuilt)) return -1;
-        memcpy(rebuilt, r->guest_canonical, base);
-        memcpy(rebuilt + base, rest, tail_n + 1);
-        used = base + tail_n;
-    } else if (has_prefix(tmp, "/data/app/") && r->host_pkg[0] != '\0') {
-        char needle[300];
-        const char *rel = apk_relative(tmp, r->host_pkg, needle, sizeof(needle));
-        if (rel == NULL) return -1;
-        int n = snprintf(rebuilt, sizeof(rebuilt), "%s/%s", r->guest_apk_dir, rel);
-        if (n < 0 || (size_t) n >= sizeof(rebuilt)) return -1;
-        used = (size_t) n;
-    } else {
-        if (core + 1 > sizeof(rebuilt)) return -1;
-        memcpy(rebuilt, tmp, core + 1);
-        used = core;
+    if (rest == path && has_prefix(path, "/data/app/") && r->host_pkg[0]) {
+        const char *pkg = path + sizeof("/data/app/") - 1;
+        if (has_prefix(pkg, "~~")) {
+            const char *slash = strchr(pkg, '/');
+            if (slash != NULL) pkg = slash + 1;
+        }
+        size_t n = strlen(r->host_pkg);
+        if (strncmp(pkg, r->host_pkg, n) == 0 && pkg[n] == '-') {
+            const char *slash = strchr(pkg + n, '/');
+            if (slash != NULL) {
+                base = r->guest_apk_dir;
+                rest = slash;
+            }
+        }
     }
-
-    if (deleted) {
-        static const char dsuffix[] = " (deleted)";
-        size_t n = sizeof(dsuffix) - 1;
-        if (used + n + 1 > sizeof(rebuilt)) return -1;
-        memcpy(rebuilt + used, dsuffix, n + 1);
-        used += n;
-    }
-    if (used + 1 > cap) return -1;
-    memcpy(out, rebuilt, used + 1);
-    return (long) used;
+    size_t head = strlen(base);
+    size_t tail = len - (size_t) (rest - path);
+    if (head >= cap || tail >= cap - head) return -1;
+    memcpy(out, base, head);
+    memcpy(out + head, rest, tail + 1);
+    return (long) (head + tail);
 }
 
 int proc_view_rewrite_path(const char *path, char *out, size_t cap) {
@@ -262,7 +221,7 @@ static int replace_all(char *dst, size_t cap, const char *src, const char *needl
     return 0;
 }
 
-static long rewrite_line(int kind, const char *line, size_t len, char *out, size_t cap,
+static long rewrite_line(int kind, char *line, size_t len, char *out, size_t cap,
                          const proc_view_rules *r) {
     if (kind == PROC_VIEW_MAPS) {
         /* 段行：5 个字段后是路径；只有以 '/' 开头才可能是宿主路径。 */
@@ -285,65 +244,68 @@ static long rewrite_line(int kind, const char *line, size_t len, char *out, size
         return (long) (head + (size_t) tail);
     }
 
-    char a[PROC_VIEW_LINE_MAX];
-    char b[PROC_VIEW_LINE_MAX];
-    if (len >= sizeof(a)) return -1;
-    memcpy(a, line, len);
-    a[len] = '\0';
-
-    const char *cur = a;
-    if (r->host_root[0] != '\0') {
-        if (replace_all(b, sizeof(b), cur, r->host_root, r->guest_canonical) != 0) return -1;
-        cur = b;
-    }
-    if (r->host_root_alias[0] != '\0') {
-        if (replace_all(a, sizeof(a), cur, r->host_root_alias, r->guest_canonical) != 0) return -1;
-        cur = a;
-    }
-    if (r->host_data[0] != '\0') {
-        if (replace_all(b, sizeof(b), cur, r->host_data, r->guest_canonical) != 0) return -1;
-        cur = b;
+    const char *roots[] = {r->host_root, r->host_root_alias, r->host_data};
+    char *cur = line;
+    for (size_t i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+        if (roots[i][0] == '\0') continue;
+        char *next = cur == line ? out : line;
+        if (replace_all(next, cap, cur, roots[i], r->guest_canonical) != 0) return -1;
+        cur = next;
     }
     size_t used = strlen(cur);
-    if (used + 1 > cap) return -1;
-    memcpy(out, cur, used + 1);
+    if (cur != out) memcpy(out, cur, used + 1);
     return (long) used;
 }
 
-int proc_view_pump(int kind, proc_view_source source, void *source_ctx,
-                   const proc_view_rules *rules, proc_view_sink sink, void *sink_ctx) {
-    if (kind == PROC_VIEW_NONE || source == NULL || rules == NULL || sink == NULL) {
-        return -1;
-    }
+typedef struct {
     char chunk[16384];
     char line[PROC_VIEW_LINE_MAX];
     char rewritten[PROC_VIEW_LINE_MAX];
+} proc_scratch;
+
+static int pump_lines(int kind, proc_view_source source, void *source_ctx,
+                      const proc_view_rules *rules, proc_view_sink sink, void *sink_ctx,
+                      proc_scratch *scratch) {
+    char *line = scratch->line;
+    char *rewritten = scratch->rewritten;
     size_t line_len = 0;
 
     for (;;) {
-        long got = source(source_ctx, chunk, sizeof(chunk));
+        long got = source(source_ctx, scratch->chunk, sizeof(scratch->chunk));
         if (got < 0) return -1;
         if (got == 0) break;
         for (long i = 0; i < got; i++) {
-            char c = chunk[i];
+            char c = scratch->chunk[i];
             if (c == '\n') {
-                long n = rewrite_line(kind, line, line_len, rewritten, sizeof(rewritten), rules);
+                line[line_len] = '\0';
+                long n = rewrite_line(kind, line, line_len, rewritten, sizeof(scratch->rewritten), rules);
                 if (n < 0) return -1;
                 if (sink(sink_ctx, rewritten, (size_t) n) != 0) return -1;
                 if (sink(sink_ctx, "\n", 1) != 0) return -1;
                 line_len = 0;
                 continue;
             }
-            if (line_len + 1 >= sizeof(line)) return -1;
+            if (line_len + 1 >= sizeof(scratch->line)) return -1;
             line[line_len++] = c;
         }
     }
     if (line_len > 0) {
-        long n = rewrite_line(kind, line, line_len, rewritten, sizeof(rewritten), rules);
+        line[line_len] = '\0';
+        long n = rewrite_line(kind, line, line_len, rewritten, sizeof(scratch->rewritten), rules);
         if (n < 0) return -1;
         if (sink(sink_ctx, rewritten, (size_t) n) != 0) return -1;
     }
     return 0;
+}
+
+int proc_view_pump(int kind, proc_view_source source, void *source_ctx,
+                   const proc_view_rules *rules, proc_view_sink sink, void *sink_ctx) {
+    if (kind == PROC_VIEW_NONE || source == NULL || rules == NULL || sink == NULL) return -1;
+    proc_scratch *scratch = malloc(sizeof(*scratch));
+    if (scratch == NULL) return -ENOMEM;
+    int rc = pump_lines(kind, source, source_ctx, rules, sink, sink_ctx, scratch);
+    free(scratch);
+    return rc;
 }
 
 typedef struct {
@@ -370,7 +332,6 @@ int proc_view_stream(int kind, const char *in, size_t in_len,
 
 #if defined(__linux__)
 
-#include <errno.h>
 #include <fcntl.h>
 #include <linux/memfd.h>
 #include <sys/syscall.h>
@@ -438,7 +399,7 @@ int proc_view_open(int kind, const char *path, int flags) {
     close(in);
     int result = -1;
     if (rc != 0) {
-        errno = EIO;
+        errno = rc == -ENOMEM ? ENOMEM : EIO;
     } else if (fcntl(out, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) == 0) {
         char fdlink[64];
         snprintf(fdlink, sizeof(fdlink), "/proc/thread-self/fd/%d", out);

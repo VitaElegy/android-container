@@ -154,6 +154,8 @@ public final class GuestSensorBridge {
         }
 
         @Override public void run() {
+            SensorEvent event = null;
+            boolean first = false;
             synchronized (LOCK) {
                 if (!ACTIVE.contains(this)) return;
                 if (!isEnabled()) {
@@ -162,7 +164,6 @@ public final class GuestSensorBridge {
                 }
                 long timestamp = SystemClock.elapsedRealtimeNanos();
                 if (timestamp > lastTimestamp) {
-                    SensorEvent event;
                     try {
                         event = EventFactory.CONSTRUCTOR.newInstance(3);
                     } catch (ReflectiveOperationException e) {
@@ -177,11 +178,17 @@ public final class GuestSensorBridge {
                     event.values[1] = 0.25f;
                     event.values[2] = 9.8f;
 
-                    // Linearize dispatch with cancellation, including unregister from the handler
-                    // itself. When unregister returns there is no pending callback of this generation.
-                    if (sample == 1) listener.onAccuracyChanged(sensor, event.accuracy);
-                    if (ACTIVE.contains(this)) listener.onSensorChanged(event);
+                    first = sample == 1;
                 }
+            }
+            if (event != null) {
+                if (first) listener.onAccuracyChanged(sensor, event.accuracy);
+                synchronized (LOCK) {
+                    if (!ACTIVE.contains(this)) return;
+                }
+                listener.onSensorChanged(event);
+            }
+            synchronized (LOCK) {
                 if (ACTIVE.contains(this) && !handler.postDelayed(this, period)) ACTIVE.remove(this);
             }
         }

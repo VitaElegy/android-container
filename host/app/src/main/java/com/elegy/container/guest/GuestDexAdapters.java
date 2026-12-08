@@ -12,7 +12,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
-import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,12 +21,14 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.zip.Adler32;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -43,6 +44,15 @@ final class GuestDexAdapters {
     private static final String CACHE_VERSION = "v1";
     private static final int MAX_CACHE_KEYS = 4;
     private static final int MAX_CACHE_TEXT_BYTES = 256;
+
+    private static final int DEX_HEADER_BYTES = 0x70;
+    private static final int MAX_CACHE_DEX_BYTES = 64 * 1024 * 1024;
+    private static final String OWNER_MARKER = ".container_dex_cache";
+    // Bounded stripes serialize cold misses for the same canonical lock path.
+    private static final ReentrantLock[] CACHE_LOCKS = new ReentrantLock[64];
+    static {
+        Arrays.setAll(CACHE_LOCKS, i -> new ReentrantLock());
+    }
 
     static final List<Adapter> ADAPTERS = adapters(PolicyDexRules.REWRITER);
 
@@ -85,6 +95,7 @@ final class GuestDexAdapters {
                 ByteBuffer input = buffers.get(i);
                 int inputLen = input.remaining();
                 FileChannel lock = null;
+                ReentrantLock localLock = null;
                 try {
                     CacheEntry entry = cache == null ? null : new CacheEntry(cache, "dex_" + i);
                     if (entry != null) {
@@ -92,7 +103,10 @@ final class GuestDexAdapters {
                         if (hit == null) {
                             // The warm path never locks. On a cold launch, wait for a competing
                             // slot to finish this DEX, then check again before invoking dexlib2.
-                            lock = lock(entry.file(".lock"));
+                            File lockFile = entry.file(".lock");
+                            localLock = CACHE_LOCKS[Math.floorMod(lockFile.hashCode(), CACHE_LOCKS.length)];
+                            localLock.lock();
+                            lock = lock(lockFile);
                             if (lock != null) hit = entry.read(inputLen, all, activeTags);
                         }
                         if (hit != null) {
@@ -112,7 +126,7 @@ final class GuestDexAdapters {
                         Log.w("Container", "DEX_ADAPT overflow_fallback buffer=" + i
                                 + " bytes=" + inputLen + " (unmodified)");
                     }
-                    if (entry != null) entry.publish(inputLen, adapted, all);
+                    if (lock != null) entry.publish(inputLen, adapted, all);
                     if (adapted.sites > 0) {
                         buffers.set(i, adapted.buffer);
                         for (int j = 0; j < all.size(); j++) {
@@ -125,6 +139,7 @@ final class GuestDexAdapters {
                             + " bytes=" + inputLen, oom);
                 } finally {
                     closeLock(lock);
+                    if (localLock != null) localLock.unlock();
                 }
             }
             misses = buffers.size() - hits;
@@ -169,10 +184,14 @@ final class GuestDexAdapters {
         String prefix = apkDigest + "_";
         File dir = new File(root, prefix + rulesFingerprint);
         try {
+            Path parent = root.toPath().toAbsolutePath().getParent();
+            if (parent == null) return null;
+            Files.createDirectories(parent);
+            if (!Files.isDirectory(parent, NOFOLLOW_LINKS)) return null;
             if (!Files.isDirectory(root.toPath(), NOFOLLOW_LINKS)) Files.createDirectories(root.toPath());
             if (!Files.isDirectory(root.toPath(), NOFOLLOW_LINKS)) return null;
-            return Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS) || createCacheDir(root, dir, prefix)
-                    ? dir : null;
+            return ownsCacheDir(dir) || createCacheDir(root, dir, prefix)
+                    ? dir.getCanonicalFile() : null;
         } catch (IOException | SecurityException ignored) {
             return null;
         }
@@ -183,9 +202,17 @@ final class GuestDexAdapters {
         try (FileChannel channel = FileChannel.open(new File(root, ".prune.lock").toPath(),
                      CREATE, WRITE, NOFOLLOW_LINKS)) {
             channel.lock();
-            if (dir.mkdir()) pruneCache(root, dir, prefix);
-            return Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS);
+            if (dir.mkdir()) {
+                Files.createFile(new File(dir, OWNER_MARKER).toPath());
+                pruneCache(root, dir, prefix);
+            }
+            return ownsCacheDir(dir);
         }
+    }
+
+    private static boolean ownsCacheDir(File dir) {
+        return Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)
+                && Files.isRegularFile(new File(dir, OWNER_MARKER).toPath(), NOFOLLOW_LINKS);
     }
 
     private record CacheKey(File dir, long modified) {}
@@ -195,7 +222,7 @@ final class GuestDexAdapters {
         if (entries == null) return;
         List<CacheKey> matching = new ArrayList<>();
         for (File entry : entries) {
-            if (entry.equals(current) || !Files.isDirectory(entry.toPath(), NOFOLLOW_LINKS)) continue;
+            if (entry.equals(current) || !ownsCacheDir(entry)) continue;
             if (entry.getName().startsWith(prefix)) matching.add(new CacheKey(entry, entry.lastModified()));
             else deleteCacheDir(entry);
         }
@@ -230,8 +257,8 @@ final class GuestDexAdapters {
             channel.lock();
             locked = true;
             return channel;
-        } catch (IOException | SecurityException | OverlappingFileLockException ignored) {
-            // The cache is optional. Atomic publication is safe even without the lock.
+        } catch (IOException | SecurityException ignored) {
+            // Storage failure leaves the in-memory rewrite available.
             return null;
         } finally {
             if (!locked) closeLock(channel);
@@ -283,11 +310,18 @@ final class GuestDexAdapters {
                 if (!Files.isRegularFile(bin, NOFOLLOW_LINKS)) return null;
                 try (FileChannel channel = FileChannel.open(bin, READ, NOFOLLOW_LINKS)) {
                     long size = channel.size();
-                    if (size < 0x70 || size > Integer.MAX_VALUE) return null;
+                    if (size < DEX_HEADER_BYTES || size > MAX_CACHE_DEX_BYTES) return null;
+                    ByteBuffer header = ByteBuffer.allocate(DEX_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+                    if (!readFully(channel, header)) return null;
+                    header.flip();
+                    if (!DexCallSiteRewriter.supportsVersion(DexCallSiteScanner.version(header))
+                            || header.getInt(0x20) != size || header.getInt(0x24) != DEX_HEADER_BYTES
+                            || header.getInt(0x28) != 0x12345678) return null;
                     ByteBuffer dex = ByteBuffer.allocateDirect((int) size);
+                    dex.put(header);
                     if (!readFully(channel, dex)) return null;
                     dex.flip();
-                    return isIntactDex(dex) ? new CachedDex(dex, sites) : null;
+                    return checksumMatches(dex) ? new CachedDex(dex, sites) : null;
                 }
             } catch (IOException | IllegalArgumentException | SecurityException ignored) {
                 return null;
@@ -299,6 +333,7 @@ final class GuestDexAdapters {
             File textTemp = null;
             try {
                 boolean rewritten = adapted.sites > 0;
+                if (rewritten && adapted.buffer.remaining() > MAX_CACHE_DEX_BYTES) return;
                 File textFile = file(rewritten ? ".meta" : ".skip");
                 String text = Integer.toString(inputLen);
                 if (rewritten) {
@@ -352,10 +387,8 @@ final class GuestDexAdapters {
         return true;
     }
 
-    private static boolean isIntactDex(ByteBuffer dex) {
-        if (!DexCallSiteRewriter.supportsVersion(DexCallSiteScanner.version(dex))) return false;
+    private static boolean checksumMatches(ByteBuffer dex) {
         ByteBuffer data = dex.duplicate().order(ByteOrder.LITTLE_ENDIAN);
-        if (data.getInt(0x20) != dex.remaining()) return false;
         long expected = Integer.toUnsignedLong(data.getInt(8));
         data.position(12);
         Adler32 checksum = new Adler32();
