@@ -383,6 +383,27 @@ public final class GuestLoader {
                     for (int i = 0; i < 50000; i++) hot.invoke(null);
                     log("ART_PAIR " + com.elegy.container.core.NativeIo.nativeArtPairProbe(
                             cold, hot));
+                    try {
+                        Object before = cold.invoke(null);
+                        int ins = com.elegy.container.core.NativeIo.nativeHookJavaMethod(
+                                cold, true);
+                        Object during = cold.invoke(null);
+                        int rem = com.elegy.container.core.NativeIo.nativeHookJavaMethod(
+                                cold, false);
+                        Object after = cold.invoke(null);
+                        log("ART_JAVA_HOOK before=" + before + " install=" + ins
+                                + " during=" + during + " remove=" + rem + " after=" + after);
+                    } catch (Throwable t) {
+                        log("ART_JAVA_HOOK_FAIL " + t);
+                    }
+                    java.lang.reflect.Method nativeValue =
+                            targets.getDeclaredMethod("nativeValue");
+                    try {
+                        log("ART_COMPARE " + com.elegy.container.core.NativeIo.nativeArtCompare(
+                                cold, nativeValue));
+                    } catch (Throwable t) {
+                        log("ART_COMPARE_FAIL " + t);
+                    }
                 }
             } catch (Throwable t) {
                 log("ART_PAIR_FAIL " + t);
@@ -400,6 +421,13 @@ public final class GuestLoader {
                         + com.elegy.container.core.NativeIo.nativeRegisterSdkAdapter(sdk));
             } catch (ClassNotFoundException ignored) {
                 // 无 SDK 样本的客体不注册。
+            }
+            try {
+                Class<?> sensor = cl.loadClass("com.elegy.guestapp.VirtualSensor");
+                log("SENSOR register="
+                        + com.elegy.container.core.NativeIo.nativeRegisterSensor(sensor));
+            } catch (ClassNotFoundException ignored) {
+                // 无传感器样本的客体不注册。
             }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);

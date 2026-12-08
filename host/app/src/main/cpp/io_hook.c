@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <pthread.h>
+#include <sys/system_properties.h>
 
 #define FORTIFY_EXPORT __attribute__((visibility("default"), noinline))
 #include <stdio.h>
@@ -516,24 +517,26 @@ static int hook_system_property_get(const char *name, char *value) {
  * CLOCK_MONOTONIC/CLOCK_BOOTTIME 叠加固定偏移，供虚拟传感器/轨迹使用。 */
 static int (*real_clock_gettime)(clockid_t, struct timespec *);
 static long long g_clock_offset_ns;
-static int g_clock_offset_loaded;
+static pthread_once_t g_clock_once = PTHREAD_ONCE_INIT;
+
+static void clock_offset_load_once(void) {
+    char buf[CONTAINER_PROP_VALUE_MAX] = {0};
+    if (real_system_property_get != NULL
+            && real_system_property_get("debug.container.clock_offset_ms", buf) > 0) {
+        long ms = strtol(buf, NULL, 10);
+        if (ms > 0 && ms < 3600000L) g_clock_offset_ns = ms * 1000000LL;
+    }
+}
 
 static long long clock_offset_ns(void) {
-    if (!g_clock_offset_loaded) {
-        g_clock_offset_loaded = 1;
-        char buf[32] = {0};
-        if (real_system_property_get != NULL
-                && real_system_property_get("debug.container.clock_offset_ms", buf) > 0) {
-            long ms = strtol(buf, NULL, 10);
-            if (ms > 0 && ms < 3600000L) g_clock_offset_ns = ms * 1000000LL;
-        }
-    }
-    return g_clock_offset_ns;
+    pthread_once(&g_clock_once, clock_offset_load_once);
+    return __atomic_load_n(&g_clock_offset_ns, __ATOMIC_ACQUIRE);
 }
 
 static int hook_clock_gettime(clockid_t id, struct timespec *tp) {
     int rc = real_clock_gettime != NULL ? real_clock_gettime(id, tp) : -1;
-    if (rc == 0 && tp != NULL && (id == CLOCK_MONOTONIC || id == CLOCK_BOOTTIME)) {
+    if (rc == 0 && tp != NULL && g_enabled
+            && id == CLOCK_BOOTTIME) {
         long long off = clock_offset_ns();
         if (off > 0) {
             long long ns = (long long) tp->tv_sec * 1000000000LL + tp->tv_nsec + off;

@@ -381,3 +381,90 @@ Java_com_elegy_container_core_NativeIo_nativeRegisterSdkAdapter(JNIEnv *env, jcl
     int rc = (*env)->RegisterNatives(env, target, methods, 3);
     return rc == 0 ? JNI_TRUE : JNI_FALSE;
 }
+
+extern int container_art_probe_compare(void *, void *, int *, unsigned long *,
+                                       unsigned long *, int);
+
+JNIEXPORT jstring JNICALL
+Java_com_elegy_container_core_NativeIo_nativeArtCompare(JNIEnv *env, jclass c,
+                                                        jobject jm, jobject nm) {
+    (void) c;
+    void *j = NULL, *n = NULL;
+    if (jm != NULL) {
+        jfieldID f = (*env)->GetFieldID(env, (*env)->GetObjectClass(env, jm), "artMethod", "J");
+        if (f != NULL) j = (void *) (uintptr_t) (*env)->GetLongField(env, jm, f);
+    }
+    if (nm != NULL) {
+        jfieldID f = (*env)->GetFieldID(env, (*env)->GetObjectClass(env, nm), "artMethod", "J");
+        if (f != NULL) n = (void *) (uintptr_t) (*env)->GetLongField(env, nm, f);
+    }
+    int offs[8];
+    unsigned long nv[8], jv[8];
+    int k = container_art_probe_compare(n, j, offs, nv, jv, 8);
+    char out[512];
+    int pos = snprintf(out, sizeof(out), "k=%d", k);
+    for (int i = 0; i < k && pos < (int) sizeof(out); i++) {
+        pos += snprintf(out + pos, sizeof(out) - pos, " <%d n=%lx j=%lx>",
+                        offs[i] % 1000, nv[i], jv[i]);
+    }
+    return (*env)->NewStringUTF(env, out);
+}
+
+extern int container_art_java_hook(void *, void *, int);
+
+static int32_t java_hook_stub(void *method) {
+    (void) method;
+    __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "JAVA_HOOK_HIT");
+    return 42;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_elegy_container_core_NativeIo_nativeHookJavaMethod(JNIEnv *env, jclass c,
+                                                            jobject m, jboolean install) {
+    (void) c;
+    if (m == NULL) return -1;
+    jfieldID f = (*env)->GetFieldID(env, (*env)->GetObjectClass(env, m), "artMethod", "J");
+    if (f == NULL) return -2;
+    void *art = (void *) (uintptr_t) (*env)->GetLongField(env, m, f);
+    return container_art_java_hook(art, (void *) java_hook_stub, install ? 1 : 0);
+}
+
+extern void container_sensor_start(int64_t);
+extern void container_sensor_stop(void);
+extern int container_sensor_read(int64_t *, double *, double *, double *);
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_guestapp_VirtualSensor_start(JNIEnv *env, jclass c, jint periodMs) {
+    (void) env; (void) c;
+    container_sensor_start((int64_t) periodMs);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_elegy_guestapp_VirtualSensor_stop(JNIEnv *env, jclass c) {
+    (void) env; (void) c;
+    container_sensor_stop();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_guestapp_VirtualSensor_read(JNIEnv *env, jclass c, jlongArray out) {
+    (void) c;
+    if (out == NULL || (*env)->GetArrayLength(env, out) < 4) return JNI_FALSE;
+    int64_t ts;
+    double x, y, z;
+    if (!container_sensor_read(&ts, &x, &y, &z)) return JNI_FALSE;
+    jlong v[4] = {(jlong) ts, (jlong) (x * 1000), (jlong) (y * 1000), (jlong) (z * 1000)};
+    (*env)->SetLongArrayRegion(env, out, 0, 4, v);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_container_core_NativeIo_nativeRegisterSensor(JNIEnv *env, jclass c, jclass target) {
+    (void) c;
+    JNINativeMethod methods[] = {
+        {"start", "(I)Z", (void *) Java_com_elegy_guestapp_VirtualSensor_start},
+        {"stop", "()V", (void *) Java_com_elegy_guestapp_VirtualSensor_stop},
+        {"read", "([J)Z", (void *) Java_com_elegy_guestapp_VirtualSensor_read},
+    };
+    return (*env)->RegisterNatives(env, target, methods, 3) == 0 ? JNI_TRUE : JNI_FALSE;
+}

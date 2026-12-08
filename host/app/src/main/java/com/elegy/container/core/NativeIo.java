@@ -59,10 +59,20 @@ public final class NativeIo {
     /** L3 SDK 适配点：注册客体 SdkLocation 的取值入口。 */
     public static native boolean nativeRegisterSdkAdapter(Class<?> target);
 
+    /** L4：注册客体虚拟传感器入口（start/stop/read）。 */
+    public static native boolean nativeRegisterSensor(Class<?> target);
+
     /** 只读 ArtMethod 布局探测：返回可执行区间内的疑似 entry 偏移。 */
     public static native String nativeArtProbe(java.lang.reflect.Method m);
 
     /** 冷/热两个方法的入口对比，返回不同偏移（即 quick entry 候选）。 */
     public static native String nativeArtPairProbe(java.lang.reflect.Method cold,
                                                    java.lang.reflect.Method hot);
+
+    /** 原生方法 vs Java 方法的 ArtMethod 字段对比（定位 entry_jni/entry_quick）。 */
+    public static native String nativeArtCompare(java.lang.reflect.Method javaMethod,
+                                                 java.lang.reflect.Method nativeMethod);
+
+    /** L3：对自有 Java 方法替换 quick entry（install=true）或恢复。 */
+    public static native int nativeHookJavaMethod(java.lang.reflect.Method m, boolean install);
 }

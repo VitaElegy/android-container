@@ -8,4 +8,6 @@ public class ArtTargets {
     public static int hot() {
         return 2;
     }
+
+    public native int nativeValue();
 }

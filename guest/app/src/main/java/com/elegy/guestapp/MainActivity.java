@@ -218,6 +218,11 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 Log.e("GuestApp", "GUEST_SDK_FAIL", t);
             }
+            try {
+                VirtualSensor.run();
+            } catch (Throwable t) {
+                Log.e("GuestApp", "GUEST_SENSOR_FAIL", t);
+            }
             MediaProbe.run(this, "GUEST_MEDIA");
             WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
             WebViewProbe.concurrent(this, "GUEST_WEBVIEW_MAIN", 8);
