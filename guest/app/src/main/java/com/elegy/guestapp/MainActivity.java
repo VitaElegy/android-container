@@ -212,6 +212,78 @@ public class MainActivity extends Activity {
             };
             boolean bindRet = bindService(bi, conn, 0);
             Log.i("GuestApp", "GUEST_SERVICE_START_SENT bind=" + bindRet);
+
+            // 探针 A：真实空绑定（onBind 返回 null）。独立标记 + BIND_AUTO_CREATE，
+            // 不复用正常绑定探针的回调标记。
+            final android.content.Intent nsi = new android.content.Intent();
+            nsi.setClassName(getPackageName(), "com.elegy.guestapp.GuestNullService");
+            boolean nullBindRet = bindService(nsi, new android.content.ServiceConnection() {
+                @Override
+                public void onServiceConnected(android.content.ComponentName name,
+                                               android.os.IBinder service) {
+                    Log.i("GuestApp", "GUEST_NULLBIND_CONNECTED_UNEXPECTED name=" + name);
+                    unbindService(this);
+                }
+
+                @Override
+                public void onServiceDisconnected(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_NULLBIND_DISCONNECTED_UNEXPECTED name=" + name);
+                }
+
+                @Override
+                public void onNullBinding(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_NULLBIND_HIT name=" + name);
+                    unbindService(this);
+                }
+            }, android.content.Context.BIND_AUTO_CREATE);
+            Log.i("GuestApp", "GUEST_NULLBIND_BIND ret=" + nullBindRet);
+
+            // 探针 B：组件未解析。bind 应失败，且不得出现任何回调。
+            final android.content.Intent missing = new android.content.Intent();
+            missing.setClassName(getPackageName(), "com.elegy.guestapp.NoSuchService");
+            boolean missingRet = bindService(missing, new android.content.ServiceConnection() {
+                @Override
+                public void onServiceConnected(android.content.ComponentName name,
+                                               android.os.IBinder service) {
+                    Log.i("GuestApp", "GUEST_SVC_UNRESOLVED_CALLBACK connected");
+                }
+
+                @Override
+                public void onServiceDisconnected(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_SVC_UNRESOLVED_CALLBACK disconnected");
+                }
+
+                @Override
+                public void onNullBinding(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_SVC_UNRESOLVED_CALLBACK null");
+                }
+            }, android.content.Context.BIND_AUTO_CREATE);
+            Log.i("GuestApp", "GUEST_SVC_UNRESOLVED_BIND ret=" + missingRet);
+
+            // 探针 C：跨进程（:remote）服务，保持连接；宿主脚本杀该进程后
+            // 应回调 onServiceDisconnected（而不是 onBindingDied）。
+            final android.content.Intent remote = new android.content.Intent();
+            remote.setClassName(getPackageName(), "com.elegy.guestapp.GuestRemoteService");
+            boolean remoteRet = bindService(remote, new android.content.ServiceConnection() {
+                @Override
+                public void onServiceConnected(android.content.ComponentName name,
+                                               android.os.IBinder service) {
+                    Log.i("GuestApp", "GUEST_REMOTE_SVC_CONNECTED pid="
+                            + android.os.Process.myPid() + " name=" + name
+                            + " alive=" + (service != null && service.isBinderAlive()));
+                }
+
+                @Override
+                public void onServiceDisconnected(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_REMOTE_SVC_DISCONNECTED name=" + name);
+                }
+
+                @Override
+                public void onBindingDied(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_REMOTE_SVC_BINDING_DIED name=" + name);
+                }
+            }, android.content.Context.BIND_AUTO_CREATE);
+            Log.i("GuestApp", "GUEST_REMOTE_BIND ret=" + remoteRet);
         } catch (Throwable t) {
             android.util.Log.e("GuestApp", "GUEST_SERVICE_FAIL", t);
         }

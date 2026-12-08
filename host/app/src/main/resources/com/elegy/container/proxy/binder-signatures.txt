@@ -1,0 +1,8 @@
+# 关键回调接口的已知签名表（docs/14 v2 §2.1）。
+# 格式：<interface>#<method> <method descriptor> <roles>
+# descriptor 用 java.lang.invoke.MethodType#toMethodDescriptorString 的形态。
+# 只登记有上游版本来源的签名；AOSP 8/15/16 的 IServiceConnection.aidl 均为三参。
+# 只允许精确命中；未命中记 BINDER_SIGNATURE_DRIFT，禁止按参数个数补默认值。
+# 校验：python3 scripts/verify_binder_signatures.py --selftest
+
+android.app.IServiceConnection#connected (Landroid/content/ComponentName;Landroid/os/IBinder;Z)V name,service,dead

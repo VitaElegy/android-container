@@ -1,0 +1,12 @@
+﻿ID,类别,证据级别,源码事实/语义,缺口或待验证,计划动作,优先级,状态,门禁
+BASE,基线,A1,main@bdd145a; probe APK c46e73d4…3fa4; API36 设备 <serial>; 4KiB 页; WebView 152.0.7977.64,后续门禁以此为对照,-,-,已记录
+B1,v0.8 主线,A1/A2/B,"connected 三参在 :592-603；组件未解析直接返回 0(:515-518,631-633)；AOSP 8/15/16 均三参",派发失败无等价回调（null+dead→onBindingDied）；二参条目无来源已移除,5 场景拆分；ACTUAL/OK/DRIFT 对账；派发失败记 bindingDied,P0,已验证 a/b/c/d/f；e 未验证,G2.1-a~f
+W1,v0.8 主线,A1,"后缀按 (pkg,process) 在 Application 前设置(:283-284/1107-1126)；数据根 :1052-1067",并发首次初始化/双进程独立后缀/重启 Cookie 未回归,四场景回归；必要时补首次初始化目录锁；profile 宿主前缀记为已知暴露面,P0,未验证,G2.2-a~d
+R1,v0.8 主线,A1/B,外部显式 Intent 指向未安装组件不可达；进程内 resolveGuestActivity :498-513,缺宿主 exported 入口与白名单路由；浏览器不保证 callingPackage,LinkEntryActivity + RouteTable + caller 透传；不伪造 PM 可见性,P0,未验证,G2.3-a~c
+P1,v0.8 主线,A1/B,requestCode 原样透传；身份用 identifier(:491-496)；AOSP Key 含 requestCode；UPDATE_CURRENT 为创建时,发送时 fill-in、mutable/immutable、跨槽、NO_CREATE/cancel 未验证,以验证为主；必要时按 Intent.fillIn 重建壳层,P0,未验证,G2.4-a~d
+M1,v0.8 主线,A1,权限已声明 :28-31；checkPermission 按真实授予 :427-434；flags 回填 :162-186,requestPermissions 路由/回注；三态；Picker 授权链；撤权重启后行为,最小补齐请求路由+回注+三态；不引入虚拟 MediaProvider,P1,未验证,G2.5-a~d
+T1,v0.9 主线,A1,5 桶/4 显式 affinity；溢出 floorMod 复用 :23-26；documentLaunchMode 无 create,桶碰撞串栈；intoExisting 不能等价 moveTaskToFront；冷恢复双实例,桶耗尽显式诊断；三态映射；TaskRegistry 复用壳 task,P1,未验证,G3.1-a~c
+C1,v0.9 主线,A1,定位已有 registryVersion+ApplyReceipt+ack :428-500/357-410,媒体/策略开关无通道；旧版本写入无拒绝,抽 VirtualConfigStore（原子替换+版本单调+逐槽回执）,P1,未验证,G3.2-a~c
+E1,隔离实验,B/D,ADDFD 仅交付 fd；CONTINUE 有 TOCTOU；filter 不可撤销,对 statx/newfstatat/readlinkat/faccessat 不可行,仅保留 openat 类可行性验证；不排期,P3,未验证,E1-a
+E2,隔离实验,D,静态 shim 未证明 x8 保留/GC 扫描/BTI-PAC；jmethodID 可能非指针,设计需重做,独立 per-ROM 方案后再评估；不排期,P3,未验证,E2-a
+E3,关闭,A1/B,expectations/02 §1 不做 /proc 隐藏；io_hook.c:316-318 用真实 maps 判 W^X,合成 memfd 不能自证,原型隔离在 experiment/proc-view 分支,-,关闭（非目标）,-

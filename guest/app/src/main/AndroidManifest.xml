@@ -64,6 +64,15 @@
         <service
             android:name="com.elegy.guestapp.GuestService"
             android:exported="false" />
+
+        <service
+            android:name="com.elegy.guestapp.GuestNullService"
+            android:exported="false" />
+
+        <service
+            android:name="com.elegy.guestapp.GuestRemoteService"
+            android:exported="false"
+            android:process=":remote" />
     </application>
 
 </manifest>

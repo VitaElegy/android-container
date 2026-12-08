@@ -970,6 +970,8 @@ public final class GuestLoader {
             }
             log("GUEST_IO installed=" + ok + " probe=" + probe
                     + " hostFile=" + new File(ai.dataDir, "probe.txt").exists());
+            log("BINDER_SIG_SELFTEST ok="
+                    + com.elegy.container.proxy.BinderSignatures.selftest());
         } catch (Throwable t) {
             Log.e(TAG, "GUEST_IO failed", t);
             throw new IllegalStateException("native IO hook install failed", t);

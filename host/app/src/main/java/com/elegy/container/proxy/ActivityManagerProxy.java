@@ -593,13 +593,14 @@ final class ActivityManagerProxy implements InvocationHandler {
                 completion.completeExceptionally(failure);
                 Log.w(TAG, "GUEST_SERVICE_DISPATCH_FAIL " + method.getName(), failure);
                 if (optimistic && target != null && connection != null) {
-                    try {
-                        HiddenApi.call(connection, null, "connected",
-                                new Class<?>[]{ComponentName.class, IBinder.class, boolean.class},
-                                new ComponentName(mRt.pkg, target.name), null, false);
-                    } catch (Throwable callbackError) {
-                        Log.w(TAG, "GUEST_SERVICE_CALLBACK_FAIL", callbackError);
-                    }
+                    // 乐观派发失败没有等价的框架回调。connected(null, dead=true) 在
+                    // Android 16 LoadedApk 中落到 onBindingDied，不是 onServiceDisconnected
+                    // （后者只用于已建立连接的断开）。null+false 才是 onNullBinding。
+                    boolean delivered = BinderSignatures.call(connection,
+                            "android.app.IServiceConnection", "connected",
+                            new ComponentName(mRt.pkg, target.name), null, Boolean.TRUE);
+                    Log.w(TAG, "SERVICE_DISPATCH_FAIL " + method.getName()
+                            + " callback=" + (delivered ? "bindingDied" : "dropped"));
                 }
             } finally {
                 synchronized (pendingServices) {
