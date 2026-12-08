@@ -183,7 +183,7 @@ public class MainActivity extends Activity {
         }
         try {
             // WebView 探针：主进程 + :web 进程各自初始化，Cookie 用于跨客体重启校验。
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < 17; i++) {
                 try {
                     android.content.Intent ai = new android.content.Intent();
                     ai.setClassName(getPackageName(), "com.elegy.guestapp.AffinityActivity" + i);

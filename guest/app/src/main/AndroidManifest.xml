@@ -52,6 +52,72 @@
             android:taskAffinity="com.elegy.guestapp.aff5" />
 
         <activity
+            android:name="com.elegy.guestapp.AffinityActivity6"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff6" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity7"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff7" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity8"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff8" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity9"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff9" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity10"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff10" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity11"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff11" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity12"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff12" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity13"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff13" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity14"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff14" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity15"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff15" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity16"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff16" />
+
+        <activity
             android:name="com.elegy.guestapp.PiTargetActivity"
             android:exported="false" />
 
