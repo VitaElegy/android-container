@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Binder 关键回调签名表校验与设备日志对账（docs/14 v2 §2.1）。
+"""Binder 回调签名对账（严格，按 PID/来源）。
 
-严格判定：空日志、缺 ACTUAL/OK、未知键、表外 descriptor、DRIFT/THROW、
-未命中 --require 的键，一律非零退出。只有正向证据齐全才返回 0。
+只接受 framework 来源的 ACTUAL/OK：本地自测（SELFTEST_*）不计入设备对账。
+缺 ACTUAL/OK、表外 descriptor、跨 PID 拼接、DRIFT/THROW 一律非零退出。
 """
 
 import argparse
@@ -13,13 +13,12 @@ from pathlib import Path
 TABLE = Path(__file__).resolve().parent.parent / (
     "host/app/src/main/resources/com/elegy/container/proxy/binder-signatures.txt"
 )
+DESC = re.compile(r"^\((?:\[*(?:[ZBCSIJFD]|L[^;]+;))*\)(?:V|\[*(?:[ZBCSIJFD]|L[^;]+;))$")
+ACTUAL = re.compile(r"BINDER_SIG_ACTUAL (\S+) pid=(\d+) src=framework \[(.*)\]")
+OK = re.compile(r"BINDER_SIG_OK (\S+) pid=(\d+) src=framework (\S+)")
 
-DESC = re.compile(
-    r"^\((?:\[*(?:[ZBCSIJFD]|L[^;]+;))*\)(?:V|\[*(?:[ZBCSIJFD]|L[^;]+;))$"
-)
 
-
-def params_of(desc: str) -> int:
+def params_of(desc):
     body = desc[1:desc.rindex(")")]
     count = i = 0
     while i < len(body):
@@ -35,7 +34,7 @@ def params_of(desc: str) -> int:
     return count
 
 
-def parse(text: str):
+def parse(text):
     table, errors = {}, []
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
@@ -63,72 +62,75 @@ def parse(text: str):
     return table, errors
 
 
-def check_log(text: str, table, required=()):
-    """返回错误列表；空列表表示通过。"""
-    errors = []
+def check_log(text, table, required=()):
     lines = text.splitlines()
     if not lines:
         return ["empty logcat"]
-    actual, ok, drift, throws = {}, [], [], []
+    actual, ok, bad = {}, [], []
     for line in lines:
-        if "BINDER_SIG_ACTUAL " in line:
-            tail = line.split("BINDER_SIG_ACTUAL ", 1)[1].strip()
-            key, _, rest = tail.partition(" ")
-            descs = [d for d in rest.strip().strip("[]").split(", ") if d]
-            actual.setdefault(key, set()).update(descs)
-        elif "BINDER_SIG_OK " in line:
-            tail = line.split("BINDER_SIG_OK ", 1)[1].strip()
-            key, _, desc = tail.partition(" ")
-            ok.append((key, desc.strip()))
-        elif "BINDER_SIGNATURE_DRIFT" in line:
-            drift.append(line.strip())
-        elif "BINDER_SIG_THROW" in line or "BINDER_SIG_INVOKE_FAIL" in line:
-            throws.append(line.strip())
+        m = ACTUAL.search(line)
+        if m:
+            descs = [d for d in m.group(3).split(", ") if d]
+            actual.setdefault((m.group(1), int(m.group(2))), set()).update(descs)
+            continue
+        m = OK.search(line)
+        if m:
+            ok.append((m.group(1), int(m.group(2)), m.group(3)))
+            continue
+        if "BINDER_SIGNATURE_DRIFT" in line or "BINDER_SIG_THROW" in line \
+                or "BINDER_SIG_INVOKE_FAIL" in line:
+            bad.append(line.strip())
 
+    errors = [f"drift/failure: {b}" for b in bad]
     if not actual:
-        errors.append("no BINDER_SIG_ACTUAL (signature path not exercised)")
-    for key in actual:
+        errors.append("no framework BINDER_SIG_ACTUAL (dispatch path not exercised)")
+    if not ok:
+        errors.append("no framework BINDER_SIG_OK")
+    for (key, pid), descs in actual.items():
         if key not in table:
             errors.append(f"actual key not in table: {key}")
-    if not ok:
-        errors.append("no BINDER_SIG_OK (no known signature matched)")
-    for key, desc in ok:
+            continue
+        for d in descs:
+            if d not in table[key]:
+                errors.append(f"actual descriptor not in table: {key} pid={pid} {d}")
+    for key, pid, desc in ok:
         if key not in table:
             errors.append(f"ok key not in table: {key}")
             continue
         if desc not in table[key]:
             errors.append(f"ok descriptor not in table: {key} {desc}")
-        if key in actual and desc not in actual[key]:
-            errors.append(f"ok descriptor absent from actual: {key} {desc}")
-    for d in drift:
-        errors.append(f"drift: {d}")
-    for t in throws:
-        errors.append(f"invoke failure: {t}")
+        if (key, pid) not in actual:
+            errors.append(f"ok pid={pid} has no ACTUAL for {key} (cross-pid stitch)")
+        elif desc not in actual[(key, pid)]:
+            errors.append(f"ok desc not in same pid ACTUAL: {key} pid={pid} {desc}")
+    keys = {k for k, _, _ in ok}
     for key in required:
-        if not any(k == key for k, _ in ok):
-            errors.append(f"required key not exercised: {key}")
+        if key not in keys:
+            errors.append(f"required key not exercised by framework: {key}")
     return errors
 
 
-def selftest() -> int:
+def selftest():
     table = {"a#b": ["(Landroid/os/IBinder;Z)V"]}
-    key = "a#b"
-    desc = "(Landroid/os/IBinder;Z)V"
+    k, d = "a#b", "(Landroid/os/IBinder;Z)V"
+    good = f"BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\nBINDER_SIG_OK {k} pid=7 src=framework {d}\n"
     cases = {
-        "good": (f"BINDER_SIG_ACTUAL {key} [{desc}]\nBINDER_SIG_OK {key} {desc}\n", True),
+        "good": (good, True),
         "empty": ("", False),
-        "drift only": (f"BINDER_SIGNATURE_DRIFT {key} want=[{desc}] actual=[]\n", False),
-        "ok without actual": (f"BINDER_SIG_OK {key} {desc}\n", False),
-        "wrong descriptor": (f"BINDER_SIG_ACTUAL {key} [(Z)V]\nBINDER_SIG_OK {key} (Z)V\n", False),
-        "unknown key": ("BINDER_SIG_ACTUAL x#y [(Z)V]\nBINDER_SIG_OK x#y (Z)V\n", False),
-        "throw only": (f"BINDER_SIG_THROW {key}\n", False),
+        "selftest only": (f"BINDER_SIG_SELFTEST_OK {k} pid=7 src=selftest {d}\n", False),
+        "cross pid": (f"BINDER_SIG_ACTUAL {k} pid=8 src=framework [{d}]\n"
+                      f"BINDER_SIG_OK {k} pid=7 src=framework {d}\n", False),
+        "extra descriptor": (f"BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}, (Z)V]\n"
+                             f"BINDER_SIG_OK {k} pid=7 src=framework {d}\n", False),
+        "unknown key": ("BINDER_SIG_ACTUAL x#y pid=1 src=framework [(Z)V]\n"
+                        "BINDER_SIG_OK x#y pid=1 src=framework (Z)V\n", False),
+        "drift": (f"BINDER_SIGNATURE_DRIFT {k} pid=7\n", False),
     }
     failed = 0
     for name, (text, expect_ok) in cases.items():
         errs = check_log(text, table)
-        ok = not errs
-        if ok != expect_ok:
-            print(f"FAIL selftest {name}: ok={ok} errs={errs}", file=sys.stderr)
+        if (not errs) != expect_ok:
+            print(f"FAIL selftest {name}: {errs}", file=sys.stderr)
             failed += 1
     if failed:
         return 1
@@ -136,7 +138,7 @@ def selftest() -> int:
     return 0
 
 
-def main() -> int:
+def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--logcat")
@@ -148,27 +150,21 @@ def main() -> int:
         for e in errors:
             print(f"FAIL table: {e}", file=sys.stderr)
         return 1
-
     if args.selftest:
         return selftest()
     if args.logcat:
-        path = Path(args.logcat)
-        if not path.is_file():
-            print(f"FAIL logcat missing: {path}", file=sys.stderr)
+        p = Path(args.logcat)
+        if not p.is_file():
+            print(f"FAIL logcat missing: {p}", file=sys.stderr)
             return 2
-        errs = check_log(path.read_text(encoding="utf-8", errors="replace"), table,
+        errs = check_log(p.read_text(encoding="utf-8", errors="replace"), table,
                          tuple(args.require))
-        if errs:
-            for e in errs:
-                print(f"FAIL {e}", file=sys.stderr)
-            return 1
-        print(f"OK signatures verified (required={list(args.require)})")
-        return 0
+        for e in errs:
+            print(f"FAIL {e}", file=sys.stderr)
+        return 1 if errs else 0
 
     total = sum(len(v) for v in table.values())
     print(f"OK interfaces={len(table)} signatures={total}")
-    for key, descs in sorted(table.items()):
-        print(f"  {key}: {descs}")
     return 0
 
 

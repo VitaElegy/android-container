@@ -40,7 +40,7 @@ public final class BinderSignatures {
     public static boolean selftest() {
         Impl impl = new Impl();
         android.content.ComponentName cn = new android.content.ComponentName("a", "b");
-        boolean three = call(impl, "android.app.IServiceConnection", "connected",
+        boolean three = callLocal(impl, "android.app.IServiceConnection", "connected",
                 cn, null, Boolean.TRUE) && impl.three == 1;
         boolean unsourced = matches(Impl.class, "android.app.IServiceConnection", "connected",
                 "(Landroid/content/ComponentName;Landroid/os/IBinder;)V") == null;
@@ -75,8 +75,18 @@ public final class BinderSignatures {
         Log.i(TAG, "BINDER_SIG table=" + TABLE.size() + " entries");
     }
 
+    /** 本地自测专用：日志用 SELFTEST_* 前缀，不占用 framework 的 ACTUAL/OK 键。 */
+    private static boolean callLocal(Object target, String iface, String method, Object... args) {
+        return invoke(target, iface, method, true, args);
+    }
+
     /** 调用 target 上 iface#method 的一个已知签名；成功返回 true。 */
     static boolean call(Object target, String iface, String method, Object... args) {
+        return invoke(target, iface, method, false, args);
+    }
+
+    private static boolean invoke(Object target, String iface, String method, boolean local,
+                                  Object... args) {
         if (target == null || method == null) return false;
         String key = iface + "#" + method;
         List<String> wanted = TABLE.get(key);
@@ -87,8 +97,10 @@ public final class BinderSignatures {
         List<Method> actual = candidates(target.getClass(), method);
         List<String> actualDesc = new ArrayList<>(actual.size());
         for (Method m : actual) actualDesc.add(descriptor(m));
-        if (AUDITED.add(key)) {
-            Log.i(TAG, "BINDER_SIG_ACTUAL " + key + " " + actualDesc);
+        String prefix = local ? "BINDER_SIG_SELFTEST_" : "BINDER_SIG_";
+        if (AUDITED.add(prefix + key) && !local) {
+            Log.i(TAG, "BINDER_SIG_ACTUAL " + key + " pid=" + android.os.Process.myPid()
+                    + " src=framework " + actualDesc);
         }
 
         for (String want : wanted) {
@@ -97,8 +109,10 @@ public final class BinderSignatures {
                 try {
                     m.setAccessible(true);
                     m.invoke(target, args);
-                    if (REPORTED.add(key + want)) {
-                        Log.i(TAG, "BINDER_SIG_OK " + key + " " + want);
+                    if (REPORTED.add(prefix + key + want)) {
+                        Log.i(TAG, (local ? "BINDER_SIG_SELFTEST_OK " : "BINDER_SIG_OK ")
+                                + key + " pid=" + android.os.Process.myPid()
+                                + " src=" + (local ? "selftest " : "framework ") + want);
                     }
                     return true;
                 } catch (InvocationTargetException e) {
@@ -110,7 +124,9 @@ public final class BinderSignatures {
                 }
             }
         }
-        Log.w(TAG, "BINDER_SIGNATURE_DRIFT " + key + " want=" + wanted + " actual=" + actualDesc);
+        Log.w(TAG, (local ? "BINDER_SIG_SELFTEST_MISMATCH " : "BINDER_SIGNATURE_DRIFT ")
+                + key + " pid=" + android.os.Process.myPid()
+                + " want=" + wanted + " actual=" + actualDesc);
         return false;
     }
 

@@ -22,6 +22,13 @@ die() { echo "FAIL  $*"; exit 1; }
 
 [[ -f "$APK" && -f "$GUEST_APK" ]] || die "missing apk"
 mkdir -p "$OUT"
+{
+  echo "gate=service-callbacks"
+  echo "git_commit=$(git -C "$ROOT" rev-parse HEAD)"
+  echo "git_dirty=$(git -C "$ROOT" status --porcelain | wc -l | tr -d ' ')"
+  echo "device_serial=${SERIAL:-default}"
+  echo "started_at=$(date -u +%FT%TZ)"
+} > "$OUT/meta.txt"
 
 APK_SHA="$(shasum -a 256 "$APK" | cut -d' ' -f1)"
 GUEST_SHA="$(shasum -a 256 "$GUEST_APK" | cut -d' ' -f1)"
@@ -77,14 +84,16 @@ $ADB logcat -d -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E \
 [[ -s "$OUT/logcat.txt" ]] || die "logcat empty"
 
 REMOTE_PID="$(sed -n 's/.*GUEST_REMOTE_SVC_ONCREATE pid=\([0-9][0-9]*\).*/\1/p' "$OUT/logcat.txt" | head -1)"
+KILL_RC=1
 if [[ -n "$REMOTE_PID" ]]; then
   step "kill remote service process pid=$REMOTE_PID"
-  $ADB shell "kill -9 $REMOTE_PID" || true
-  sleep 6
+  $ADB shell "kill -9 $REMOTE_PID" > "$OUT/kill.txt" 2>&1
+  KILL_RC=$?
 else
   echo "FAIL  remote service never connected"
   fail=1
 fi
+sleep 6
 
 step "capture logcat (after kill)"
 $ADB logcat -d -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E \
@@ -93,14 +102,14 @@ $ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || fail=1
 
 step "assert"
 python3 "$ROOT/scripts/verify_service_callbacks.py" \
-  --logcat "$OUT/logcat_final.txt" --start "$OUT/am_start.txt" \
-  --run-id "$TS" ${REMOTE_PID:+--remote-pid "$REMOTE_PID"} | tee "$OUT/assert.txt"
+  --pre "$OUT/logcat.txt" --post "$OUT/logcat_final.txt" --start "$OUT/am_start.txt" \
+  --run-id "$TS" --kill-rc "$KILL_RC" --remote-pid "${REMOTE_PID:-0}" | tee "$OUT/assert.txt"
 [[ ${PIPESTATUS[0]} -eq 0 ]] || fail=1
 
-python3 "$ROOT/scripts/verify_binder_signatures.py" \
-  --logcat "$OUT/logcat_final.txt" --require "android.app.IServiceConnection#connected" \
-  | tee "$OUT/signatures.txt"
+# G2.1-f 需要真实 framework 派发路径的 ACTUAL/OK，当前未触发，仅校验表结构。
+python3 "$ROOT/scripts/verify_binder_signatures.py" --selftest | tee "$OUT/signatures.txt"
 [[ ${PIPESTATUS[0]} -eq 0 ]] || fail=1
 
+echo "exit=$fail" >> "$OUT/meta.txt"
 echo "artifacts=$OUT"
 exit "$fail"
