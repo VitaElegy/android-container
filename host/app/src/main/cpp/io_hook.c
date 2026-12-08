@@ -548,6 +548,46 @@ static int hook_clock_gettime(clockid_t id, struct timespec *tp) {
     return rc;
 }
 
+
+/* Java SystemProperties.get 走 find + read_callback；用一个稳定哨兵 pi 指向虚拟值。 */
+static const char *(*real_system_property_find)(const char *);
+static void (*real_system_property_read_callback)(const void *,
+        void (*)(void *, const char *, const char *, uint32_t), void *);
+static int (*real_system_property_read)(const void *, char *, char *);
+static char g_fake_prop_info[64];
+
+static int virtual_prop(const char *name) {
+    return name != NULL
+        && __atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)
+        && strcmp(name, "ro.product.model") == 0;
+}
+
+static const void *hook_system_property_find(const char *name) {
+    if (virtual_prop(name)) return (const void *) g_fake_prop_info;
+    return real_system_property_find != NULL ? (const void *) real_system_property_find(name)
+                                             : NULL;
+}
+
+static void hook_system_property_read_callback(const void *pi,
+        void (*cb)(void *, const char *, const char *, uint32_t), void *cookie) {
+    if (pi == (const void *) g_fake_prop_info && cb != NULL) {
+        cb(cookie, "ro.product.model", g_virtual_model, 1u);
+        return;
+    }
+    if (real_system_property_read_callback != NULL) {
+        real_system_property_read_callback(pi, cb, cookie);
+    }
+}
+
+static int hook_system_property_read(const void *pi, char *name, char *value) {
+    if (pi == (const void *) g_fake_prop_info) {
+        if (name != NULL) strcpy(name, "ro.product.model");
+        if (value != NULL) strcpy(value, g_virtual_model);
+        return (int) strlen(g_virtual_model);
+    }
+    return real_system_property_read != NULL ? real_system_property_read(pi, name, value) : 0;
+}
+
 static const HookEntry kHooks[] = {
         {"open",           (void *) hook_open},
         {"openat",         (void *) hook_openat},
@@ -580,6 +620,9 @@ static const HookEntry kHooks[] = {
         {"realpath",       (void *) hook_realpath},
         {"__realpath_chk", (void *) hook_realpath_chk},
         {"__system_property_get", (void *) hook_system_property_get},
+        {"__system_property_find", (void *) hook_system_property_find},
+        {"__system_property_read_callback", (void *) hook_system_property_read_callback},
+        {"__system_property_read", (void *) hook_system_property_read},
         {"clock_gettime",  (void *) hook_clock_gettime},
         {"dl_iterate_phdr", (void *) hook_dl_iterate_phdr},
         {"dlopen",         (void *) hook_dlopen},
@@ -914,10 +957,16 @@ static int consider_reloc(RelocCtx *c, uintptr_t r_offset, unsigned type,
     }
     for (size_t k = 0; k < sizeof(kHooks) / sizeof(kHooks[0]); k++) {
         if (strcmp(sym_name, kHooks[k].name) == 0) {
-            if ((kHooks[k].fn == (void *) hook_system_property_get
+            if (((kHooks[k].fn == (void *) hook_system_property_find
+                        && real_system_property_find == NULL)
+                    || (kHooks[k].fn == (void *) hook_system_property_read_callback
+                        && real_system_property_read_callback == NULL)
+                    || (kHooks[k].fn == (void *) hook_system_property_read
+                        && real_system_property_read == NULL))
+                    || ((kHooks[k].fn == (void *) hook_system_property_get
                         && real_system_property_get == NULL)
                     || (kHooks[k].fn == (void *) hook_clock_gettime
-                        && real_clock_gettime == NULL)) {
+                        && real_clock_gettime == NULL))) {
                 /* 真实符号缺失时宁可不装，避免关闭态/未命中返回 0 破坏透传。 */
                 return 0;
             }
@@ -2883,6 +2932,13 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
 
         real_system_property_get = (int (*)(const char *, char *))
                 dlsym(RTLD_DEFAULT, "__system_property_get");
+        real_system_property_find = (const char *(*)(const char *))
+                dlsym(RTLD_DEFAULT, "__system_property_find");
+        real_system_property_read_callback = (void (*)(const void *,
+                void (*)(void *, const char *, const char *, uint32_t), void *))
+                dlsym(RTLD_DEFAULT, "__system_property_read_callback");
+        real_system_property_read = (int (*)(const void *, char *, char *))
+                dlsym(RTLD_DEFAULT, "__system_property_read");
         real_clock_gettime = (int (*)(clockid_t, struct timespec *))
                 dlsym(RTLD_DEFAULT, "clock_gettime");
         if (real_system_property_get == NULL) {

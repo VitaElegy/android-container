@@ -251,6 +251,7 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 Log.e("GuestApp", "GUEST_DOC_ALWAYS_FAIL", t);
             }
+            SysPropProbe.run();
             MediaProbe.run(this, "GUEST_MEDIA");
             WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
             WebViewProbe.concurrent(this, "GUEST_WEBVIEW_MAIN", 8);
