@@ -974,6 +974,7 @@ public final class GuestLoader {
             log("PROC_VIEW " + com.elegy.container.core.NativeIo.nativeProcView());
             log("LINKER host_prefix="
                     + com.elegy.container.core.NativeIo.nativeLinkerPrefixCount());
+            log("ART_SHIM ok=" + com.elegy.container.core.NativeIo.nativeArtShimTest());
             // 同步 seccomp 探针会阻塞客体启动，改为按需调用；启动路径不执行。
             log("BINDER_SIG_SELFTEST ok="
                     + com.elegy.container.proxy.BinderSignatures.selftest());

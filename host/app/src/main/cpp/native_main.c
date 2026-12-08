@@ -124,3 +124,11 @@ Java_com_elegy_container_core_NativeIo_nativeSeccompProbe(JNIEnv *env, jclass cl
     container_seccomp_probe(buf, sizeof(buf));
     return (*env)->NewStringUTF(env, buf);
 }
+
+extern int container_art_shim_test(void);
+
+JNIEXPORT jint JNICALL
+Java_com_elegy_container_core_NativeIo_nativeArtShimTest(JNIEnv *env, jclass clazz) {
+    (void) env; (void) clazz;
+    return container_art_shim_test();
+}
