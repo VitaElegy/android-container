@@ -49,7 +49,7 @@ public final class GuestRuntime {
     public final Object loadedApk;
     public final ClassLoader cl;
     public volatile Application app;
-    final GuestIdentityBridge.Snapshot identity;
+    volatile GuestIdentityBridge.Snapshot identity;
     public final Context appContext;
     public volatile String topActivityClass;
     public final int slot;
@@ -445,6 +445,20 @@ public final class GuestRuntime {
         info.applicationInfo = ai;
         info.processName = ai.processName;
         return info;
+    }
+
+    public record ConfigReceipt(long version, String model) {}
+
+    /** Slot-local serialization. Never call :hs or wait on the guest main looper here. */
+    public synchronized ConfigReceipt applyConfiguration(
+            com.elegy.container.core.VirtualConfiguration config) {
+        if (config.version() < identity.configVersion) return null;
+        String model = config.model();
+        if (config.version() > identity.configVersion) {
+            identity = GuestIdentityBridge.updateModel(identity, model, config.version());
+        }
+        return new ConfigReceipt(identity.configVersion,
+                GuestIdentityBridge.readAppliedModel(identity, model));
     }
 
     public String activityRoutingDigest() {

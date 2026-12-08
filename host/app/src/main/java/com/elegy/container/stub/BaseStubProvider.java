@@ -55,6 +55,7 @@ public class BaseStubProvider extends ContentProvider {
     public static final String M_RUN_LOCATION_PROBE = "runLocationProbe";
     public static final String M_LOCATION_SNAPSHOT = "locationSnapshot";
     /** P5-PROXY-3：:hs 在 set/clear 返回前同步推送 profile 变更。 */
+    public static final String M_REFRESH_VIRTUAL_CONFIG = "refreshVirtualConfig";
     public static final String M_REFRESH_LOCATION_PROFILE = "refreshLocationProfile";
 
     /** 进程级控制 Binder：:hs 用 linkToDeath 感知槽位进程死亡。 */
@@ -301,6 +302,10 @@ public class BaseStubProvider extends ContentProvider {
             requireSlotAuth(extras);
             return runGuestLocationProbe(cleanProbeExtras(extras), true);
         }
+        if (M_REFRESH_VIRTUAL_CONFIG.equals(method)) {
+            requireSlotAuth(extras);
+            return applyConfigPush(extras);
+        }
         if (M_REFRESH_LOCATION_PROFILE.equals(method)) {
             requireSlotAuth(extras);
             return applyProfilePush(extras);
@@ -315,6 +320,39 @@ public class BaseStubProvider extends ContentProvider {
         out.putBoolean("ok", M_HANDSHAKE.equals(method));
         out.putInt("slot", mySlot());
         return out;
+    }
+
+    private Bundle applyConfigPush(Bundle request) {
+        var rt = com.elegy.container.guest.GuestRuntime.get();
+        if (rt == null || rt.slot != mySlot() || rt.slot != request.getInt("slot", -1)
+                || rt.generation != request.getInt("generation", -1)
+                || Process.myPid() != request.getInt("pid", -1)
+                || !rt.pkg.equals(request.getString("pkg"))
+                || rt.contentDigest == null || !rt.contentDigest.equals(request.getString("digest"))) {
+            return reject("ERR_STALE:slot");
+        }
+        long version = request.getLong("version", -1);
+        if (version <= 0) return reject("ERR_INVALID_FIELD:configVersion");
+        try {
+            var config = new com.elegy.container.core.VirtualConfiguration(
+                    version, request.getString("payload", ""));
+            var receipt = rt.applyConfiguration(config);
+            if (receipt == null) return reject("ERR_STALE:configVersion");
+            Bundle result = new Bundle();
+            result.putBoolean("ok", true);
+            result.putInt("slot", rt.slot);
+            result.putInt("generation", rt.generation);
+            result.putInt("pid", Process.myPid());
+            result.putString("pkg", rt.pkg);
+            result.putLong("version", receipt.version());
+            result.putString("model", receipt.model());
+            Log.i("Container", "CONFIG_READBACK slot=" + rt.slot + " gen=" + rt.generation
+                    + " version=" + receipt.version() + " model=" + receipt.model());
+            return result;
+        } catch (RuntimeException | LinkageError e) {
+            Log.w("Container", "CONFIG_APPLY_FAILED", e);
+            return reject("ERR_RECEIPT:configVersion");
+        }
     }
 
     private Bundle acquireGuestProvider(String authority, Bundle extras) {

@@ -20,6 +20,7 @@ import android.os.IBinder;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.DocumentLaunchRoute;
 import com.elegy.container.core.GuestRestart;
 import com.elegy.container.core.SystemRecordLock;
 import com.elegy.container.core.RegistryProvider;
@@ -189,6 +190,9 @@ final class ActivityManagerProxy implements InvocationHandler {
                 }
             }
         }
+        // Keep resultTo/resultWho/requestCode intact. Android dispatches both
+        // @android:requestPermissions: and normal ActivityResult on the guest Activity
+        // bound to that shell token, and records URI grants for the actual host UID.
         if (rewritten) ProxySupport.logRewrite(mRt, name, args);
         applyReceiverFlags(method, args);
         Object result = ProxySupport.invoke(mBase, method, args);
@@ -287,7 +291,9 @@ final class ActivityManagerProxy implements InvocationHandler {
                             if (target == null) continue;
                             activity = new ComponentName(mRt.pkg, target.name);
                         }
-                        stub = assetStub(new Intent(real).setComponent(activity), true);
+                        boolean immutable = i + 2 < args.length && args[i + 2] instanceof Integer senderFlags
+                                && (senderFlags & android.app.PendingIntent.FLAG_IMMUTABLE) != 0;
+                        stub = assetStub(new Intent(real).setComponent(activity), true, immutable);
                         if (stub != null) {
                             stub.setIdentifier(pendingIdentifier("activity", activity.getClassName(),
                                     stub.getIntExtra("_c_target_gen", -1), real));
@@ -814,6 +820,11 @@ final class ActivityManagerProxy implements InvocationHandler {
     /** 出站换壳：客体 Activity -> 宿主 StubActivity，真实 Intent 暂存 token。 */
     private Intent assetStub(Intent real) {
         if (real == null) return null;
+        if (android.provider.MediaStore.ACTION_PICK_IMAGES.equals(real.getAction())
+                && real.getComponent() == null && real.getPackage() == null
+                && real.getSelector() == null) {
+            return null;
+        }
         Intent guest = assetStub(real, false);
         if (guest != null) return guest;
         Intent mapped = GuestFileGrants.outbound(mRt, real, this::keepGuestUris);
@@ -843,6 +854,10 @@ final class ActivityManagerProxy implements InvocationHandler {
     }
 
     private Intent assetStub(Intent real, boolean pending) {
+        return assetStub(real, pending, !pending);
+    }
+
+    private Intent assetStub(Intent real, boolean pending, boolean stableDocumentData) {
         if (real == null) return null;
         ComponentName cn = real.getComponent();
         if (cn != null && !mRt.pkg.equals(cn.getPackageName())) {
@@ -875,6 +890,8 @@ final class ActivityManagerProxy implements InvocationHandler {
         // 注意 AOSP Intent.getExtras() 返回的是副本，清洗后必须 replaceExtras 写回，
         // 否则暂存和 putExtras 合并仍会携带客体原有的 _c_*。
         Intent clean = ProxySupport.copyGuestIntent(real);
+        int flags = DocumentLaunchRoute.flags(guest.documentLaunchMode, clean.getFlags());
+        clean.setFlags(flags);
         if (targetProc != null && !targetProc.equals(mRt.ai.processName)) {
             android.os.Bundle tgt = mRt.ensureProcessInfo(targetProc);
             if (tgt != null && tgt.getBoolean("ok")) {
@@ -898,10 +915,7 @@ final class ActivityManagerProxy implements InvocationHandler {
                 if (real.getAction() != null) {
                     stub.putExtra("_c_action", real.getAction());
                 }
-                if (real.getDataString() != null) {
-                    stub.putExtra("_c_data", real.getDataString());
-                }
-                stub.putExtra("_c_flags", real.getFlags());
+                stub.putExtra("_c_flags", flags);
                 if (real.getCategories() != null) {
                     for (String cat : real.getCategories()) {
                         stub.addCategory(cat);
@@ -913,7 +927,8 @@ final class ActivityManagerProxy implements InvocationHandler {
             }
         } else {
             targetProc = mRt.ai.processName;
-            if (guest.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK) {
+            if (guest.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK
+                    || (flags & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0) {
                 targetDigest = mRt.activityRoutingDigest();
             }
             String physical = requireActivityStub(guest, targetSlot, targetProc,
@@ -943,13 +958,17 @@ final class ActivityManagerProxy implements InvocationHandler {
         // UriGrantsManager only inspects the outer intent, including cross-slot starts.
         stub.setDataAndType(real.getData(), real.getType());
         stub.setClipData(real.getClipData());
-        stub.addFlags(real.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+        stub.addFlags(flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                 // documentLaunchMode/多任务语义必须随壳传递，否则会被壳吞掉。
                 | Intent.FLAG_ACTIVITY_NEW_DOCUMENT
                 | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
-                | Intent.FLAG_ACTIVITY_RETAIN_IN_RECENTS));
+                | Intent.FLAG_ACTIVITY_RETAIN_IN_RECENTS
+                | Intent.FLAG_ACTIVITY_NEW_TASK));
+        // A mutable PendingIntent may receive its data/ClipData at send time.
+        // Do not occupy those fill-in fields with the shell's stable task key.
+        if (stableDocumentData) DocumentLaunchRoute.encode(stub, cn, targetGen, targetPid);
         if (real.getPackage() != null) stub.setPackage(mRt.hostPkg);
         // clean 已在暂存/换壳前剥离全部 _c_*；这里只做合并，目标三元组字段最后统一写入。
         android.os.Bundle guestExtras = clean.getExtras();

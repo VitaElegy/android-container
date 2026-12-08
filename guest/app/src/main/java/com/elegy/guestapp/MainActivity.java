@@ -6,12 +6,14 @@ import android.util.Log;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
+    private L1L5Probe finishingProbe;
     private boolean policyIdentityProbe;
     private boolean policyIdentityStarted;
 
     @Override
     protected void onPostResume() {
         super.onPostResume();
+        if (finishingProbe != null) finishingProbe.resume();
         if (policyIdentityProbe && !policyIdentityStarted) {
             policyIdentityStarted = true;
             new Thread(() -> PolicyIdentityCallSite.run(this), "l3l5-probe").start();
@@ -19,8 +21,33 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        if (finishingProbe != null) finishingProbe.pause();
+        super.onPause();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(request, permissions, grants);
+        if (finishingProbe != null) finishingProbe.permissionResult(request, permissions, grants);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int code, android.content.Intent data) {
+        super.onActivityResult(request, code, data);
+        if (finishingProbe != null) finishingProbe.result(request, code, data);
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        finishingProbe = L1L5Probe.create(this);
+        if (finishingProbe != null) {
+            TextView view = new TextView(this);
+            view.setText("L1/L5 finishing probe");
+            setContentView(view);
+            return;
+        }
         policyIdentityProbe = PolicyIdentityCallSite.enabled();
         if (policyIdentityProbe) {
             TextView probeView = new TextView(this);

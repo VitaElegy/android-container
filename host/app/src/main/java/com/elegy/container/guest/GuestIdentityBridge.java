@@ -31,29 +31,51 @@ public final class GuestIdentityBridge {
     static final class Snapshot {
         final Map<String, String> properties;
         private final byte[] drmId;
+        final long configVersion;
 
-        Snapshot(Map<String, String> properties, byte[] drmId) {
+        Snapshot(Map<String, String> properties, byte[] drmId, long configVersion) {
             this.properties = Map.copyOf(properties);
             this.drmId = drmId;
+            this.configVersion = configVersion;
         }
     }
 
-    static Snapshot snapshot(Context host, String pkg, String model) throws Exception {
+    static Snapshot snapshot(Context host, String pkg, String model, long version) throws Exception {
         Map<String, String> values = new HashMap<>();
-        if (model != null) {
-            // Read via the same patched PLT entry that the guest's native libraries use.
-            NativeIo.nativeSetVirtualModel(model);
-            String nativeModel = NativeIo.nativePropProbe(MODEL);
-            if (!nativeModel.equals(model) || !BuildOverride.apply(nativeModel)) {
-                throw new IllegalStateException("model property did not apply");
-            }
-            values.put(MODEL, nativeModel);
-        }
+        if (model != null) values.put(MODEL, setModel(model));
         for (String key : new String[]{"ro.product.brand", "ro.product.manufacturer", "ro.product.device",
                 "ro.product.name", "ro.build.fingerprint"}) {
             values.put(key, platformGet(key, ""));
         }
-        return new Snapshot(values, deriveId(loadSeed(host), pkg));
+        return new Snapshot(values, deriveId(loadSeed(host), pkg), version);
+    }
+
+    private static String setModel(String model) {
+        NativeIo.nativeSetVirtualModel(model);
+        String nativeModel = NativeIo.nativePropProbe(MODEL);
+        if (!model.equals(nativeModel) || !BuildOverride.apply(nativeModel)) {
+            throw new IllegalStateException("model property did not apply");
+        }
+        return nativeModel;
+    }
+
+    static Snapshot updateModel(Snapshot old, String model, long version) {
+        Map<String, String> values = new HashMap<>(old.properties);
+        if (values.containsKey(MODEL) && !model.equals(values.get(MODEL))) {
+            values.put(MODEL, setModel(model));
+        }
+        return new Snapshot(values, old.drmId, version);
+    }
+
+    /** Read the installed model through the same Java, Build and PLT paths as guest code. */
+    static String readAppliedModel(Snapshot snapshot, String expected) {
+        if (!snapshot.properties.containsKey(MODEL)) return null; // debug nonio
+        String actual = get(MODEL);
+        if (!expected.equals(actual) || !actual.equals(android.os.Build.MODEL)
+                || !actual.equals(NativeIo.nativePropProbe(MODEL))) {
+            throw new IllegalStateException("model readback mismatch");
+        }
+        return actual;
     }
 
     private static synchronized byte[] loadSeed(Context host) throws IOException {

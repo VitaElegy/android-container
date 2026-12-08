@@ -23,6 +23,7 @@ import android.os.Process;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.core.VirtualConfiguration;
 import com.elegy.container.core.GuestInstallTimes;
 
 import java.io.File;
@@ -201,7 +202,7 @@ public final class GuestLoader {
             }
             ClassLoader parentCl = buildGuestParentClassLoader();
             resourceParent = openClasspathResources(parentCl, apkPath, splits, basePfd, spfds);
-            RuntimeConfiguration config = RuntimeConfiguration.read(hostCtx);
+            VirtualConfiguration config = readConfiguration(hostCtx);
             boolean policyProbe = com.elegy.container.BuildConfig.ENABLE_LOC_DEBUG_UI
                     && com.elegy.container.core.DebugFlags.on("debug.container.l3l5_probe");
             GuestDexAdapters.rewrite(dexBuffers, PolicyDexRules.create(config.payload(), policyProbe));
@@ -262,7 +263,7 @@ public final class GuestLoader {
 
     private record PreparedGuest(PackageInfo pi, ClassLoader cl, String dexPath, String cmdlinePath,
                                  com.elegy.container.manifest.BinaryManifest.Manifest manifest,
-                                 List<Object> assets, RuntimeConfiguration config) {}
+                                 List<Object> assets, VirtualConfiguration config) {}
 
     private static Bundle bindOnMain(Context hostCtx, int slot, int generation, ParcelFileDescriptor basePfd,
                                      ParcelFileDescriptor[] spfds, Bundle extras, PreparedGuest prepared,
@@ -298,7 +299,7 @@ public final class GuestLoader {
                 DiagRecorder.step(stage, "IO_HOOK_NATIVE", "已安装", true);
             }
             String model = nativeIo ? prepared.config.model() : null;
-            GuestIdentityBridge.Snapshot identity = GuestIdentityBridge.snapshot(hostCtx, pkg, model);
+            GuestIdentityBridge.Snapshot identity = GuestIdentityBridge.snapshot(hostCtx, pkg, model, prepared.config.version());
             if (nativeIo) log("CONFIG_PROP model=" + identity.properties.get("ro.product.model"));
             log("CONFIG_APPLIED slot=" + slot + " gen=" + generation
                     + " version=" + prepared.config.version());
@@ -1032,41 +1033,13 @@ public final class GuestLoader {
         }
     }
 
-    private record RuntimeConfiguration(long version, String payload) {
-        static RuntimeConfiguration read(Context host) {
-            try {
-                Bundle cfg = com.elegy.container.core.RegistryProvider.callFromSlot(host,
-                        com.elegy.container.core.RegistryProvider.M_GET_VIRTUAL_CONFIG, null, null);
-                if (cfg != null && cfg.getBoolean("ok")) {
-                    return new RuntimeConfiguration(cfg.getLong("version", -1), cfg.getString("payload", ""));
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "CONFIG read failed", e);
-            }
-            return new RuntimeConfiguration(-1, "");
+    private static VirtualConfiguration readConfiguration(Context host) throws Exception {
+        Bundle cfg = com.elegy.container.core.RegistryProvider.callFromSlot(host,
+                com.elegy.container.core.RegistryProvider.M_GET_VIRTUAL_CONFIG, null, null);
+        if (cfg == null || !cfg.getBoolean("ok") || cfg.getLong("version") <= 0) {
+            throw new IllegalStateException("registry configuration unavailable");
         }
-
-        String model() {
-            String selected = "GuestModel";
-            for (String entry : payload.split(";")) {
-                String[] field = entry.split("=", 2);
-                if (field.length == 2 && field[0].trim().equals("model")) {
-                    selected = field[1].trim();
-                }
-            }
-            // The existing native PLT model buffer holds 91 bytes of JNI modified UTF-8.
-            // Keep Java and native on the same complete code points.
-            int bytes = 0, end = 0;
-            while (end < selected.length()) {
-                int cp = selected.codePointAt(end);
-                int size = cp > 0xffff ? 6 : cp > 0x7ff ? 3 : cp > 0x7f ? 2 : 1;
-                if (bytes + size > 91 || Character.isISOControl(cp)
-                        || (cp >= 0xd800 && cp <= 0xdfff)) break;
-                bytes += size;
-                end += Character.charCount(cp);
-            }
-            return end == 0 ? "GuestModel" : selected.substring(0, end);
-        }
+        return new VirtualConfiguration(cfg.getLong("version"), cfg.getString("payload", ""));
     }
 
     private static void installNativeIo(ApplicationInfo ai, String cmdlinePath) {

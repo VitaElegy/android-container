@@ -12,6 +12,7 @@ import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
 import com.elegy.container.core.ActivityStubPool;
+import com.elegy.container.core.DocumentLaunchRoute;
 import com.elegy.container.core.GuestRestart;
 
 import java.lang.ref.WeakReference;
@@ -131,17 +132,8 @@ public final class ActivityHooks {
     }
 
     static void copyPayload(GuestRuntime rt, Intent from, Intent to) {
-        String data = from.getStringExtra("_c_data");
-        android.net.Uri uri = data != null ? android.net.Uri.parse(data) : from.getData();
-        String type = from.getType();
-        if (uri != null) {
-            to.setDataAndType(uri, type);
-        } else if (type != null) {
-            to.setType(type);
-        }
-        if (from.getClipData() != null) {
-            to.setClipData(from.getClipData());
-        }
+        to.setDataAndType(DocumentLaunchRoute.data(from), from.getType());
+        to.setClipData(DocumentLaunchRoute.clip(from));
         java.util.Set<String> cats = from.getCategories();
         if (cats != null) {
             for (String c : cats) {
@@ -198,6 +190,7 @@ public final class ActivityHooks {
                 && targetGen > 0 && targetGen == rt.generation;
         boolean notification = si.getBooleanExtra("_c_notification", false);
         if (ok && (notification || si.getBooleanExtra(GuestRestart.PREPARE, false)
+                || (si.getFlags() & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0
                 || ActivityStubPool.isSingleTask(rt.hostPkg, mySlot, cn.getClassName()))) {
             String digest = notification ? rt.contentDigest : rt.activityRoutingDigest();
             ok = si.getIntExtra("_c_target_pid", -1) == android.os.Process.myPid()
@@ -259,9 +252,8 @@ public final class ActivityHooks {
     private static void mutateStub(Intent stub, Intent real) {
         stub.setComponent(real.getComponent());
         stub.setAction(real.getAction());
-        if (real.getData() != null || real.getType() != null) {
-            stub.setDataAndType(real.getData(), real.getType());
-        }
+        stub.setDataAndType(real.getData(), real.getType());
+        stub.setClipData(real.getClipData());
         stub.setFlags(real.getFlags());
         android.os.Bundle ex = real.getExtras();
         stub.replaceExtras(ex != null ? new android.os.Bundle(ex) : null);
@@ -344,8 +336,9 @@ public final class ActivityHooks {
             }
             if (NEW_INTENT.equals(item.getClass().getName())) {
                 int mutated = 0;
+                int passthrough = 0;
                 int removed = 0;
-                for (Class<?> c = item.getClass(); c != null && mutated == 0; c = c.getSuperclass()) {
+                for (Class<?> c = item.getClass(); c != null && mutated + passthrough == 0; c = c.getSuperclass()) {
                     for (Field lf : c.getDeclaredFields()) {
                         if (!java.util.List.class.isAssignableFrom(lf.getType())) {
                             continue;
@@ -359,9 +352,19 @@ public final class ActivityHooks {
                         while (it.hasNext()) {
                             Object o = it.next();
                             Intent stub = intentOf(o);
+                            ComponentName component = stub == null ? null : stub.getComponent();
+                            if (stub != null && (component == null || !rt.hostPkg.equals(component.getPackageName())
+                                    || !component.getClassName().startsWith(rt.hostPkg + ".stub.slot."))) {
+                                // Genuine platform deliveries (including URI grants) are
+                                // already addressed by the transaction's Activity token.
+                                passthrough++;
+                                continue;
+                            }
                             Intent real = resolveStub(rt, stub);
-                            if (real != null && (!ActivityStubPool.isSingleTask(
-                                    rt.hostPkg, rt.slot, stub.getComponent().getClassName())
+                            boolean needsSameActivity = component != null &&
+                                    (ActivityStubPool.isSingleTask(rt.hostPkg, rt.slot, component.getClassName())
+                                     || (stub.getFlags() & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0);
+                            if (real != null && (!needsSameActivity
                                     || sameActivity(at, ct, item, real.getComponent()))) {
                                 mutateStub(stub, real);
                                 mutated++;
@@ -375,14 +378,14 @@ public final class ActivityHooks {
                 // 整项无效（没有任何可解析的意图）时，必须把 NewIntentItem 本身从
                 // ClientTransaction 回调列表移除，绝不只清空内部 Intent 后留在事务里。
                 boolean dropped = false;
-                if (mutated == 0) {
+                if (mutated + passthrough == 0) {
                     dropped = removeTransactionCallback(ct, items, item);
-                } else {
+                } else if (mutated != 0) {
                     DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "NEW_INTENT_DECODE", "count=" + mutated, true);
                     DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
                 }
                 GuestRuntime.log("NEW_INTENT_MUTATED count=" + mutated
-                        + " removed=" + removed + " dropped=" + dropped);
+                        + " passthrough=" + passthrough + " removed=" + removed + " dropped=" + dropped);
                 continue;
             }
             if (!LAI.equals(item.getClass().getName())) {
