@@ -57,6 +57,10 @@ public final class GuestAudioBridge {
             }
             AudioFormat format = (AudioFormat) HiddenApi.getField(builder, "mFormat");
             AudioAttributes attributes = (AudioAttributes) HiddenApi.getField(builder, "mAttributes");
+            if (attributes == null) {
+                builder.setAudioSource(MediaRecorder.AudioSource.DEFAULT);
+                attributes = (AudioAttributes) HiddenApi.getField(builder, "mAttributes");
+            }
             int rate = format == null || format.getSampleRate() == 0
                     ? DEFAULT_RATE : format.getSampleRate();
             int encoding = format == null ? ENCODING_PCM_16BIT : format.getEncoding();
@@ -85,11 +89,9 @@ public final class GuestAudioBridge {
             HiddenApi.setField(record, "mChannelIndexMask", indexMask);
             HiddenApi.setField(record, "mInitializationLooper",
                     Looper.myLooper() != null ? Looper.myLooper() : Looper.getMainLooper());
-            if (attributes != null) {
-                HiddenApi.setField(record, "mAudioAttributes", attributes);
-                HiddenApi.setField(record, "mRecordSource", HiddenApi.call(attributes, null,
-                        "getCapturePreset", new Class<?>[0]));
-            }
+            HiddenApi.setField(record, "mAudioAttributes", attributes);
+            HiddenApi.setField(record, "mRecordSource", HiddenApi.call(attributes, null,
+                    "getCapturePreset", new Class<?>[0]));
             int pcmEncoding = encoding;
             StateTable.get(record, () -> new Capture(rate, channels, pcmEncoding,
                     buffer == 0 ? Math.max(1, rate / 50) : buffer / (channels * bytes)));

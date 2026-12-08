@@ -129,28 +129,34 @@ final class GuestCamera1 implements Runnable {
         }
     }
 
-    @Override public synchronized void run() {
-        if (session == 0) return;
-        Camera receiver = camera.get();
-        if (receiver == null) {
-            stopFrames();
-            return;
-        }
-        if (NativeIo.nativeCameraRead(session, frame) == frame.length) {
-            hasFrame = true;
-            Camera.PreviewCallback cb = callback;
-            if (cb != null && (!buffered || !buffers.isEmpty())) {
-                byte[] data = buffered ? buffers.removeFirst() : new byte[frame.length];
-                if (data.length >= frame.length) System.arraycopy(frame, 0, data, 0, frame.length);
-                else data = null;
-                if (oneShot) callback = null;
-                cb.onPreviewFrame(data, receiver);
+    @Override public void run() {
+        Camera receiver;
+        Camera.PreviewCallback cb = null;
+        byte[] data = null;
+        synchronized (this) {
+            if (session == 0) return;
+            receiver = camera.get();
+            if (receiver == null) {
+                stopFrames();
+                return;
+            }
+            if (NativeIo.nativeCameraRead(session, frame) == frame.length) {
+                hasFrame = true;
+                if (callback != null && (!buffered || !buffers.isEmpty())) {
+                    cb = callback;
+                    data = buffered ? buffers.removeFirst() : new byte[frame.length];
+                    if (data.length >= frame.length) System.arraycopy(frame, 0, data, 0, frame.length);
+                    else data = null;
+                    if (oneShot) callback = null;
+                }
             }
         }
-        // The guest callback can stop, release or restart the camera reentrantly.
-        if (session != 0 && !handler.hasCallbacks(this)
-                && !handler.postDelayed(this, GuestCameraBridge.FRAME_INTERVAL_MS)) {
-            stopFrames();
+        if (cb != null) cb.onPreviewFrame(data, receiver);
+        synchronized (this) {
+            if (session != 0 && !handler.hasCallbacks(this)
+                    && !handler.postDelayed(this, GuestCameraBridge.FRAME_INTERVAL_MS)) {
+                stopFrames();
+            }
         }
     }
 
@@ -212,17 +218,17 @@ final class GuestCamera1 implements Runnable {
         byte[] result = encoded;
         picture = new Runnable() {
             @Override public void run() {
-                synchronized (GuestCamera1.this) {
-                    if (picture != this) return;
-                    try {
-                        if (shutter != null) shutter.onShutter();
-                        if (picture == this && raw != null) raw.onPictureTaken(null, receiver);
-                        if (picture == this && postview != null) postview.onPictureTaken(null, receiver);
-                        if (picture == this) {
-                            picture = null; // The JPEG callback can restart preview.
-                            if (jpeg != null) jpeg.onPictureTaken(result, receiver);
-                        }
-                    } finally {
+                try {
+                    if (shutter != null && isCurrentPicture(this)) shutter.onShutter();
+                    if (raw != null && isCurrentPicture(this)) raw.onPictureTaken(null, receiver);
+                    if (postview != null && isCurrentPicture(this)) postview.onPictureTaken(null, receiver);
+                    synchronized (GuestCamera1.this) {
+                        if (picture != this) return;
+                        picture = null; // The JPEG callback can restart preview.
+                    }
+                    if (jpeg != null) jpeg.onPictureTaken(result, receiver);
+                } finally {
+                    synchronized (GuestCamera1.this) {
                         if (picture == this) picture = null;
                     }
                 }
@@ -232,6 +238,10 @@ final class GuestCamera1 implements Runnable {
             picture = null;
             throw new IllegalStateException("Camera callback looper has quit");
         }
+    }
+
+    private synchronized boolean isCurrentPicture(Runnable task) {
+        return picture == task;
     }
 
     private void checkOpen() {

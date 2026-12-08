@@ -510,14 +510,23 @@ static int hook_dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *)
 static int (*real_system_property_get)(const char *, char *);
 static char g_virtual_model[CONTAINER_PROP_VALUE_MAX] = "GuestModel";
 
+static pthread_mutex_t g_model_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void snapshot_model(char out[CONTAINER_PROP_VALUE_MAX]) {
+    pthread_mutex_lock(&g_model_mu);
+    memcpy(out, g_virtual_model, sizeof(g_virtual_model));
+    pthread_mutex_unlock(&g_model_mu);
+}
+
 static int hook_system_property_get(const char *name, char *value) {
     if (!__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) {
         return real_system_property_get != NULL ? real_system_property_get(name, value) : 0;
     }
     if (name != NULL && value != NULL && strcmp(name, "ro.product.model") == 0) {
-        const char *virtual = g_virtual_model;
-        size_t n = strlen(virtual);
-        memcpy(value, virtual, n + 1);
+        char model[CONTAINER_PROP_VALUE_MAX];
+        snapshot_model(model);
+        size_t n = strlen(model);
+        memcpy(value, model, n + 1);
         return (int) n;
     }
     if (real_system_property_get == NULL) return 0;
@@ -582,7 +591,9 @@ static const void *hook_system_property_find(const char *name) {
 static void hook_system_property_read_callback(const void *pi,
         void (*cb)(void *, const char *, const char *, uint32_t), void *cookie) {
     if (pi == (const void *) g_fake_prop_info && cb != NULL) {
-        cb(cookie, "ro.product.model", g_virtual_model, 1u);
+        char model[CONTAINER_PROP_VALUE_MAX];
+        snapshot_model(model);
+        cb(cookie, "ro.product.model", model, 1u);
         return;
     }
     if (real_system_property_read_callback != NULL) {
@@ -593,8 +604,11 @@ static void hook_system_property_read_callback(const void *pi,
 static int hook_system_property_read(const void *pi, char *name, char *value) {
     if (pi == (const void *) g_fake_prop_info) {
         if (name != NULL) strcpy(name, "ro.product.model");
-        if (value != NULL) strcpy(value, g_virtual_model);
-        return (int) strlen(g_virtual_model);
+        char model[CONTAINER_PROP_VALUE_MAX];
+        snapshot_model(model);
+        size_t n = strlen(model);
+        if (value != NULL) memcpy(value, model, n + 1);
+        return (int) n;
     }
     return real_system_property_read != NULL ? real_system_property_read(pi, name, value) : 0;
 }
@@ -1078,7 +1092,7 @@ static int android_rela_walk(RelocCtx *c, const char *name,
     uintptr_t prev_offset = (uintptr_t) relocation_offset;
     int64_t prev_addend = 0;
     int64_t total_relocs = 0;
-    while (p < end) {
+    while (p < end && total_relocs < relocation_count) {
         int64_t group_size = 0;
         int64_t group_flags = 0;
         if (read_sleb128(&p, end, &group_size) != 0
@@ -3085,7 +3099,6 @@ Java_com_elegy_container_core_NativeIo_nativeProcView(JNIEnv *env, jclass clazz)
         close(fd);
     }
     free(buf);
-    dlclose(handle);
     int mounts_leak = 0;
     int mounts_lines = 0;
     char *mbuf = (char *) malloc(cap);
@@ -3109,6 +3122,7 @@ Java_com_elegy_container_core_NativeIo_nativeProcView(JNIEnv *env, jclass clazz)
         }
         free(mbuf);
     }
+    dlclose(handle);
     snprintf(result, sizeof(result),
              "ok=1 lines=%d leak=%d readlink=%d mounts=%d leak_mounts=%d sample=%s",
              lines, leaked, link_ok, mounts_lines, mounts_leak, sample);
@@ -3173,6 +3187,7 @@ Java_com_elegy_container_core_NativeIo_nativeProbe(JNIEnv *env, jclass clazz, js
     int (*ht_stat)(const char *, struct stat *) =
             (int (*)(const char *, struct stat *)) dlsym(handle, "ht_stat");
     if (ht_open == NULL || ht_stat == NULL) {
+        dlclose(handle);
         snprintf(result, sizeof(result), "dlsym_fail");
         return (*env)->NewStringUTF(env, result);
     }
@@ -3394,6 +3409,7 @@ Java_com_elegy_container_core_NativeIo_nativeProbe(JNIEnv *env, jclass clazz, js
              cwd_null0, cwd_null_exact, cwd_null_small, readlinkat_exact, longcwd,
              readlinkat_efault, readlink_efault, readlink_trunc, readlink_long,
              fdpath_out, cwd_out);
+    dlclose(handle);
     return (*env)->NewStringUTF(env, result);
 }
 
@@ -3406,8 +3422,10 @@ Java_com_elegy_container_core_NativeIo_nativeSetVirtualModel(JNIEnv *env, jclass
     if (m != NULL) {
         size_t n = strlen(m);
         if (n >= sizeof(g_virtual_model)) n = sizeof(g_virtual_model) - 1;
+        pthread_mutex_lock(&g_model_mu);
         memcpy(g_virtual_model, m, n);
         g_virtual_model[n] = '\0';
+        pthread_mutex_unlock(&g_model_mu);
         (*env)->ReleaseStringUTFChars(env, model, m);
     }
 }

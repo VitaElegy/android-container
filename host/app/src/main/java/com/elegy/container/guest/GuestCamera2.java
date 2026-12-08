@@ -16,10 +16,12 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.ImageWriter;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Size;
 import android.view.Surface;
 
 import com.elegy.container.core.HiddenApi;
@@ -154,8 +156,9 @@ final class GuestCamera2 {
         try {
             executor.execute(() -> {
                 synchronized (LOCK) {
-                    if (DEVICES.get(camera) != CLOSED) cb.onOpened(camera);
+                    if (DEVICES.get(camera) == CLOSED) return;
                 }
+                cb.onOpened(camera);
             });
         } catch (RuntimeException e) {
             close(camera);
@@ -307,12 +310,14 @@ final class GuestCamera2 {
         if (old != null) old.notifyClosed();
         try {
             executor.execute(() -> {
-                synchronized (LOCK) {
-                    if (!configured) callback.onConfigureFailed(next);
-                    else if (!next.closed) {
-                        callback.onConfigured(next);
-                        if (!next.closed && !next.active) callback.onReady(next);
+                if (!configured) {
+                    callback.onConfigureFailed(next);
+                } else if (!next.closed) {
+                    callback.onConfigured(next);
+                    synchronized (LOCK) {
+                        if (next.closed || next.active) return;
                     }
+                    callback.onReady(next);
                 }
             });
         } catch (RuntimeException e) {
@@ -346,8 +351,9 @@ final class GuestCamera2 {
             ReaderState state = READERS.computeIfAbsent(reader, ReaderState::new);
             reader.setOnImageAvailableListener(callback == null ? null : r -> {
                 synchronized (LOCK) {
-                    if (!state.owned || state.pending) callback.onImageAvailable(r);
+                    if (state.owned && !state.pending) return;
                 }
+                callback.onImageAvailable(r);
             }, handler);
         }
     }
@@ -388,8 +394,24 @@ final class GuestCamera2 {
             writer = ImageWriter.newInstance(surface, 1);
             long opened = 0;
             try {
-                width = writer.getWidth();
-                height = writer.getHeight();
+                ImageReader target = reader == null ? null : reader.reader.get();
+                if (Build.VERSION.SDK_INT >= 33) {
+                    width = writer.getWidth();
+                    height = writer.getHeight();
+                } else if (target != null) {
+                    width = target.getWidth();
+                    height = target.getHeight();
+                } else {
+                    Size size;
+                    try {
+                        size = (Size) HiddenApi.callStatic("android.hardware.camera2.utils.SurfaceUtils",
+                                "getSurfaceSize", new Class<?>[] {Surface.class}, surface);
+                    } catch (Exception e) {
+                        throw new IllegalArgumentException("Cannot determine camera output dimensions", e);
+                    }
+                    width = size.getWidth();
+                    height = size.getHeight();
+                }
                 if (writer.getFormat() != YUV || !GuestCameraBridge.validSize(width, height)) {
                     throw new IllegalArgumentException("Camera2 requires an even-sized YUV_420_888 surface");
                 }
@@ -463,6 +485,7 @@ final class GuestCamera2 {
             try {
                 if (reader != null && reader.output == this) {
                     reader.output = null;
+                    reader.owned = false;
                     reader.pending = false;
                     ImageReader target = reader.reader.get();
                     if (target != null) {
@@ -507,7 +530,8 @@ final class GuestCamera2 {
         private Sequence repeating;
         private int sequence;
         private long timestamp, frameNumber;
-        private boolean active, closed;
+        private boolean active;
+        private volatile boolean closed;
 
         Session(CameraDevice camera, Executor executor, StateCallback callback) {
             this.camera = camera;
@@ -575,7 +599,8 @@ final class GuestCamera2 {
                     for (Output output : shot.outputs()) output.send(now);
                 } catch (RuntimeException e) {
                     Log.w("Container", "Camera2 output failed", e);
-                    close();
+                    closeLocked();
+                    Worker.HANDLER.post(this::notifyClosed);
                     return;
                 }
                 boolean finished = ++job.index == job.shots.size();
@@ -599,15 +624,19 @@ final class GuestCamera2 {
         }
 
         private void post(Executor target, Runnable event) {
-            try {
-                target.execute(() -> {
-                    synchronized (LOCK) {
+            // Queue submissions in state-transition order. A direct executor runs inline.
+            Worker.HANDLER.post(() -> {
+                synchronized (LOCK) {
+                    if (closed) return;
+                }
+                try {
+                    target.execute(() -> {
                         if (!closed) event.run();
-                    }
-                });
-            } catch (RejectedExecutionException e) {
-                Log.w("Container", "Camera2 callback executor rejected an event", e);
-            }
+                    });
+                } catch (RejectedExecutionException e) {
+                    Log.w("Container", "Camera2 callback executor rejected an event", e);
+                }
+            });
         }
 
         private void updateActive() {
