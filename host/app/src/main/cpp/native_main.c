@@ -339,51 +339,6 @@ Java_com_elegy_container_core_NativeIo_nativeArtPairProbe(JNIEnv *env, jclass c,
     return (*env)->NewStringUTF(env, out);
 }
 
-static jdouble sdk_original(JNIEnv *env, jobject thiz) {
-    (void) env; (void) thiz;
-    return 0.0;
-}
-
-static jdouble sdk_virtual(JNIEnv *env, jobject thiz) {
-    (void) env; (void) thiz;
-    return 37.5;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_elegy_guestapp_SdkLocation_installAdapter(JNIEnv *env, jclass clazz) {
-    JNINativeMethod m = {"latitude", "()D", (void *) sdk_virtual};
-    int rc = (*env)->RegisterNatives(env, clazz, &m, 1);
-    __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "SDK_ADAPTER_INSTALL rc=%d", rc);
-    return rc == 0 ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_elegy_guestapp_SdkLocation_removeAdapter(JNIEnv *env, jclass clazz) {
-    JNINativeMethod m = {"latitude", "()D", (void *) sdk_original};
-    int rc = (*env)->RegisterNatives(env, clazz, &m, 1);
-    __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "SDK_ADAPTER_REMOVE rc=%d", rc);
-    return rc == 0 ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jdouble JNICALL
-Java_com_elegy_guestapp_SdkLocation_latitude(JNIEnv *env, jobject thiz) {
-    (void) env; (void) thiz;
-    return 0.0;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_elegy_container_core_NativeIo_nativeRegisterSdkAdapter(JNIEnv *env, jclass c,
-                                                                jclass target) {
-    (void) c;
-    JNINativeMethod methods[] = {
-        {"latitude", "()D", (void *) Java_com_elegy_guestapp_SdkLocation_latitude},
-        {"installAdapter", "()Z", (void *) Java_com_elegy_guestapp_SdkLocation_installAdapter},
-        {"removeAdapter", "()Z", (void *) Java_com_elegy_guestapp_SdkLocation_removeAdapter},
-    };
-    int rc = (*env)->RegisterNatives(env, target, methods, 3);
-    return rc == 0 ? JNI_TRUE : JNI_FALSE;
-}
-
 extern int container_art_probe_compare(void *, void *, int *, unsigned long *,
                                        unsigned long *, int);
 

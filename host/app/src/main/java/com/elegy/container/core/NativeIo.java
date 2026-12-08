@@ -62,9 +62,6 @@ public final class NativeIo {
     /** 在宿主侧把 value/installHooks/removeHooks 注册到客体 HookTarget 类。 */
     public static native boolean nativeRegisterHookTarget(Class<?> target);
 
-    /** L3 SDK 适配点：注册客体 SdkLocation 的取值入口。 */
-    public static native boolean nativeRegisterSdkAdapter(Class<?> target);
-
     /** L4：注册客体虚拟传感器入口（start/stop/read）。 */
     public static native boolean nativeRegisterSensor(Class<?> target);
 

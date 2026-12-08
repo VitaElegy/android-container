@@ -49,6 +49,7 @@ public final class GuestRuntime {
     public final Object loadedApk;
     public final ClassLoader cl;
     public volatile Application app;
+    final GuestIdentityBridge.Snapshot identity;
     public final Context appContext;
     public volatile String topActivityClass;
     public final int slot;
@@ -90,13 +91,14 @@ public final class GuestRuntime {
                         ApplicationInfo ai, PackageInfo pi,
                         Object loadedApk, ClassLoader cl, Application app, Context appContext,
                         com.elegy.container.manifest.BinaryManifest.Manifest manifest) {
-        this(hostPkg, apk, slot, generation, ai, pi, loadedApk, cl, app, appContext, manifest, null);
+        this(hostPkg, apk, slot, generation, ai, pi, loadedApk, cl, app, appContext, manifest, null, null);
     }
 
     GuestRuntime(String hostPkg, String apk, int slot, int generation,
                  ApplicationInfo ai, PackageInfo pi,
                  Object loadedApk, ClassLoader cl, Application app, Context appContext,
-                 BinaryManifest.Manifest manifest, String initialActivityDigest) {
+                 BinaryManifest.Manifest manifest, String initialActivityDigest,
+                 GuestIdentityBridge.Snapshot identity) {
         this.hostPkg = hostPkg;
         this.pkg = ai.packageName;
         this.apk = apk;
@@ -115,6 +117,7 @@ public final class GuestRuntime {
         this.loadedApk = loadedApk;
         this.cl = cl;
         this.initialActivityDigest = initialActivityDigest;
+        this.identity = identity;
         this.app = app;
         this.appContext = appContext;
         this.manifest = manifest;
@@ -194,6 +197,7 @@ public final class GuestRuntime {
     }
 
     static void set(GuestRuntime rt) {
+        if (sInstance != rt) PolicyRouter.reset();
         sInstance = rt;
     }
 

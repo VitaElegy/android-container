@@ -10,6 +10,8 @@ public final class NativeProbe {
     private NativeProbe() {
     }
 
+    public static native String readProperty(String key, boolean callback);
+
     public static native int openSelf(String path);
 
     public static native int dlopenGuestPath(String path);

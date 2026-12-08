@@ -11,11 +11,44 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <sys/syscall.h>
 #include <time.h>
 
 #define GTAG "GuestApp"
 #define GLOGI(...) __android_log_print(ANDROID_LOG_INFO, GTAG, __VA_ARGS__)
+
+struct property_read {
+    JNIEnv *env;
+    jstring value;
+};
+
+static void read_property_callback(void *cookie, const char *name, const char *value, uint32_t serial) {
+    (void) name;
+    (void) serial;
+    struct property_read *read = cookie;
+    read->value = (*read->env)->NewStringUTF(read->env, value);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_elegy_guestapp_NativeProbe_readProperty(JNIEnv *env, jclass clazz, jstring key, jboolean callback) {
+    (void) clazz;
+    const char *name = (*env)->GetStringUTFChars(env, key, NULL);
+    if (name == NULL) return NULL;
+    jstring result;
+    if (callback) {
+        struct property_read read = {env, NULL};
+        const prop_info *info = __system_property_find(name);
+        if (info != NULL) __system_property_read_callback(info, read_property_callback, &read);
+        result = info == NULL ? (*env)->NewStringUTF(env, "") : read.value;
+    } else {
+        char value[PROP_VALUE_MAX] = {0};
+        __system_property_get(name, value);
+        result = (*env)->NewStringUTF(env, value);
+    }
+    (*env)->ReleaseStringUTFChars(env, key, name);
+    return result;
+}
 
 /*
  * 客体自带 native 库：用客体包名拼路径直接 open，

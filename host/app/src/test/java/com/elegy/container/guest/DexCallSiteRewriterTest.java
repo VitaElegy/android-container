@@ -123,7 +123,7 @@ public class DexCallSiteRewriterTest {
         verifyTablesAndDigests(output);
     }
 
-    @Test public void sensorAudioAndCameraPassesComposeWithVerifierCompatibleBridgeSignatures()
+    @Test public void allAdapterPassesComposeWithVerifierCompatibleBridgeSignatures()
             throws Exception {
         String audio = "Landroid/media/AudioRecord;";
         String builder = "Landroid/media/AudioRecord$Builder;";
@@ -214,16 +214,44 @@ public class DexCallSiteRewriterTest {
                 "Audio.java", Set.of(), List.of(), methods));
         pool.internClass(new ImmutableClassDef(cameraFixture, 1, "Ljava/lang/Object;", List.of(),
                 "Camera.java", Set.of(), List.of(), cameraMethods));
+        String policyIdentityFixture = "Lfixture/PolicyIdentity;";
+        List<BridgeCall> newCalls = policyIdentityCalls(policyIdentityFixture);
+        List<ImmutableMethod> policyIdentityMethods = new ArrayList<>();
+        for (int i = 0; i < newCalls.size(); i++) {
+            BridgeCall call = newCalls.get(i);
+            List<CharSequence> args = call.operands();
+            int words = argumentWords(args);
+            MethodReference target = call.source();
+            List<Instruction> code = new ArrayList<>();
+            code.add(new ImmutableInstruction3rc(rangeOpcode(call.opcode()), 2, words, target));
+            if (!"V".equals(target.getReturnType())) code.add(new ImmutableInstruction11x(resultOpcode(target), 0));
+            code.add(new ImmutableInstruction10x(Opcode.RETURN_VOID));
+            var params = args.stream().map(arg -> new ImmutableMethodParameter(arg.toString(), Set.of(), null)).toList();
+            policyIdentityMethods.add(new ImmutableMethod(policyIdentityFixture, "case" + i, params, "V",
+                    0x9, Set.of(), Set.of(), new ImmutableMethodImplementation(2 + words, code, List.of(), List.of())));
+        }
+        policyIdentityMethods.add(new ImmutableMethod(policyIdentityFixture, "internal", List.of(), "V",
+                0x2, Set.of(), Set.of(), new ImmutableMethodImplementation(1,
+                        List.of(new ImmutableInstruction10x(Opcode.RETURN_VOID)), List.of(), List.of())));
+        pool.internClass(new ImmutableClassDef(policyIdentityFixture, 1, "Ljava/lang/Object;",
+                List.of(), "PolicyIdentity.java", Set.of(), List.of(), policyIdentityMethods));
+        DexCallSiteRewriter policy = PolicyDexRules.create(
+                "policyMethod=static,fixture.Calculator,convert,void,long[];"
+                + "policyMethod=interface,fixture.CalculatorApi,display,java.lang.String,int;"
+                + "policyMethod=direct,fixture.PolicyIdentity,internal,void", true);
         MemoryDataStore data = new MemoryDataStore();
         pool.writeTo(data);
         ByteBuffer original = ByteBuffer.wrap(data.getData());
         ByteBuffer adapted = original;
         for (GuestDexAdapters.Adapter adapter : GuestDexAdapters.ADAPTERS) {
-            DexCallSiteRewriter.Result result = adapter.rewriter().rewrite(adapted);
+            DexCallSiteRewriter pass = adapter.name().equals("policy") ? policy : adapter.rewriter();
+            DexCallSiteRewriter.Result result = pass.rewrite(adapted);
             assertEquals(switch (adapter.name()) {
                 case "sensor" -> 6;
                 case "audio" -> targets.size();
                 case "camera" -> cameraMethods.size();
+                case "policy" -> 6;
+                case "identity" -> 4;
                 default -> throw new AssertionError(adapter.name());
             }, result.sites);
             adapted = result.buffer;
@@ -276,9 +304,113 @@ public class DexCallSiteRewriterTest {
                 assertTrue(Modifier.isPublic(javaMethod.getModifiers()) && Modifier.isStatic(javaMethod.getModifiers()));
             }
         }
+        verifyPolicyIdentityCalls(dex, policyIdentityFixture, newCalls, loader);
         for (GuestDexAdapters.Adapter adapter : GuestDexAdapters.ADAPTERS) {
-            assertSame(adapted, adapter.rewriter().rewrite(adapted).buffer);
+            DexCallSiteRewriter pass = adapter.name().equals("policy") ? policy : adapter.rewriter();
+            assertSame(adapted, pass.rewrite(adapted).buffer);
         }
+    }
+
+    @Test public void mediaDrmIdIsStableAndSeparatesPackagesAndContainers() throws Exception {
+        byte[] seed = new byte[32];
+        byte[] otherSeed = seed.clone();
+        otherSeed[0] = 1;
+        byte[] id = GuestIdentityBridge.deriveId(seed, "fixture.one");
+        assertEquals(32, id.length);
+        assertArrayEquals(id, GuestIdentityBridge.deriveId(seed.clone(), "fixture.one"));
+        assertFalse(Arrays.equals(id, GuestIdentityBridge.deriveId(seed, "fixture.two")));
+        assertFalse(Arrays.equals(id, GuestIdentityBridge.deriveId(otherSeed, "fixture.one")));
+    }
+
+    private static List<BridgeCall> policyIdentityCalls(String caller) {
+        String string = "Ljava/lang/String;";
+        String object = "Ljava/lang/Object;";
+        String props = "Landroid/os/SystemProperties;";
+        String drm = "Landroid/media/MediaDrm;";
+        return List.of(
+                policyCall("Lcom/elegy/guestapp/PolicyIdentityCallSite$Fare;", "price", "J", Opcode.INVOKE_VIRTUAL, "J", "I"),
+                policyCall(caller, "internal", "V", Opcode.INVOKE_DIRECT),
+                policyCall("Lfixture/Calculator;", "convert", "V", Opcode.INVOKE_STATIC, "[J"),
+                policyCall("Lfixture/CalculatorApi;", "display", string, Opcode.INVOKE_INTERFACE, "I"),
+                policyCall("Landroid/location/Geocoder;", "getFromLocation", "Ljava/util/List;",
+                        Opcode.INVOKE_VIRTUAL, "D", "D", "I"),
+                policyCall("Ljava/lang/reflect/Method;", "invoke", object, Opcode.INVOKE_VIRTUAL, object, "[" + object),
+                identityCall(props, "get", string, Opcode.INVOKE_STATIC, string),
+                identityCall(props, "get", string, Opcode.INVOKE_STATIC, string, string),
+                identityCall(drm, "getPropertyByteArray", "[B", Opcode.INVOKE_VIRTUAL, string),
+                identityCall(drm, "getPropertyString", string, Opcode.INVOKE_VIRTUAL, string));
+    }
+
+    private static BridgeCall policyCall(String owner, String name, String result, Opcode opcode, String... params) {
+        return new BridgeCall(new ImmutableMethodReference(owner, name, List.of(params), result),
+                opcode, PolicyDexRules.BRIDGE_CLASS);
+    }
+
+    private static BridgeCall identityCall(String owner, String name, String result, Opcode opcode, String... params) {
+        return new BridgeCall(new ImmutableMethodReference(owner, name, List.of(params), result),
+                opcode, RuntimeIdentityDexRules.BRIDGE_CLASS);
+    }
+
+    private static Opcode rangeOpcode(Opcode opcode) {
+        return switch (opcode) {
+            case INVOKE_STATIC -> Opcode.INVOKE_STATIC_RANGE;
+            case INVOKE_INTERFACE -> Opcode.INVOKE_INTERFACE_RANGE;
+            case INVOKE_DIRECT -> Opcode.INVOKE_DIRECT_RANGE;
+            default -> Opcode.INVOKE_VIRTUAL_RANGE;
+        };
+    }
+
+    private static int argumentWords(List<? extends CharSequence> args) {
+        return args.stream().mapToInt(type -> type.equals("J") || type.equals("D") ? 2 : 1).sum();
+    }
+
+    private static void verifyPolicyIdentityCalls(DexBackedDexFile dex, String owner, List<BridgeCall> calls,
+                                                  ClassLoader loader) throws Exception {
+        var cls = dex.getClasses().stream().filter(c -> c.getType().equals(owner)).findFirst().orElseThrow();
+        List<com.android.tools.smali.dexlib2.iface.Method> methods = new ArrayList<>();
+        cls.getMethods().forEach(methods::add);
+        for (var method : methods) {
+            if (!method.getName().startsWith("case")) continue;
+            BridgeCall expected = calls.get(Integer.parseInt(method.getName().substring(4)));
+            var site = (Instruction3rc) method.getImplementation().getInstructions().iterator().next();
+            MethodReference target = reference(site);
+            assertEquals(Opcode.INVOKE_STATIC_RANGE, site.getOpcode());
+            assertEquals(2, site.getStartRegister());
+            assertEquals(argumentWords(expected.operands()), site.getRegisterCount());
+            assertEquals(expected.operands(), target.getParameterTypes());
+            assertEquals(expected.source().getReturnType(), target.getReturnType());
+            Class<?> bridge = Class.forName(expected.bridge(), false, loader);
+            if (expected.bridge().equals(PolicyDexRules.BRIDGE_CLASS)) {
+                assertEquals(owner, target.getDefiningClass());
+                var thunk = methods.stream().filter(target::equals).findFirst().orElseThrow();
+                assertTrue(PolicyDexRules.isThunk(thunk));
+                Instruction fallback = null;
+                for (Instruction insn : thunk.getImplementation().getInstructions()) {
+                    if (insn instanceof ReferenceInstruction ref && expected.source().equals(ref.getReference())) {
+                        fallback = insn;
+                    }
+                    if (insn instanceof ReferenceInstruction ref && ref.getReference() instanceof MethodReference m
+                            && bridge.descriptorString().equals(m.getDefiningClass())) {
+                        assertBridgeSignature(bridge, m, loader);
+                    }
+                }
+                assertNotNull(fallback);
+                assertEquals(rangeOpcode(expected.opcode()), fallback.getOpcode());
+                assertEquals(site.getRegisterCount(), ((Instruction3rc) fallback).getRegisterCount());
+            } else {
+                assertEquals(bridge.descriptorString(), target.getDefiningClass());
+                assertBridgeSignature(bridge, target, loader);
+            }
+        }
+    }
+
+    private static void assertBridgeSignature(Class<?> bridge, MethodReference target, ClassLoader loader)
+            throws Exception {
+        String descriptor = "(" + String.join("", target.getParameterTypes()) + ")" + target.getReturnType();
+        MethodType type = MethodType.fromMethodDescriptorString(descriptor, loader);
+        var javaMethod = bridge.getDeclaredMethod(target.getName(), type.parameterArray());
+        assertEquals(type.returnType(), javaMethod.getReturnType());
+        assertTrue(Modifier.isPublic(javaMethod.getModifiers()) && Modifier.isStatic(javaMethod.getModifiers()));
     }
 
     private record BridgeCall(MethodReference source, Opcode opcode, String bridge) {
