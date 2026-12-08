@@ -183,6 +183,7 @@ public class MainActivity extends Activity {
         }
         try {
             // WebView 探针：主进程 + :web 进程各自初始化，Cookie 用于跨客体重启校验。
+            MediaProbe.run(this, "GUEST_MEDIA");
             WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
             WebViewProbe.concurrent(this, "GUEST_WEBVIEW_MAIN", 8);
             try {

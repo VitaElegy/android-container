@@ -4,7 +4,7 @@ B1,v0.8 主线,A1/A2/B,"connected 三参 :592-603；API36 实机为四参（IBin
 W1,v0.8 主线,A1/A2,"后缀按 (pkg,process)；数据根仍宿主目录",双进程同后缀并发被 Chromium 锁拒绝；异后缀并发成功,不同槽基线 + 同槽复用已验证,P0,a~g 已验证（142717/141306/152433/145653/153145）,G2.2-a~g
 R1,v0.8 主线,A1/B,外部显式 Intent 指向未安装组件不可达；进程内 resolveGuestActivity :498-513,容器入口已实现（StagingValidator 单 FD 契约 + BROWSABLE + ACTION_VIEW）,LinkEntryActivity + RouteTable + caller 透传,P0,容器侧 150446/151155；shell/应用内/浏览器均 caller=null,G2.3-a~c
 P1,v0.8 主线,A1/B,requestCode 原样透传；身份 identifier :491-496；AOSP Key 含 requestCode,NO_CREATE/cancel/跨槽未验证；fill-in mutable/immutable 已收口,语义验证优先，必要时按 fillIn 重建壳层,P0,a/b 已验证（151620）；c/d 未验证,G2.4-a~d
-M1,v0.8 主线,A1,权限已声明 :28-31；checkPermission 按真实授予 :427-434,requestPermissions 路由/回注；三态；Picker 授权链；撤权重启,最小补齐请求路由+回注+三态；不引入虚拟 MediaProvider,P1,未验证,G2.5-a~d
+M1,v0.8 主线,A1,权限已声明 :28-31；checkPermission 按真实授予 :427-434,运行时权限请求路由未实现；Picker URI 实读未验证,最小补齐请求路由+回注+三态；不引入虚拟 MediaProvider,P1,b/d 已验证（163317）；a/c 未验证,G2.5-a~d
 T1,v0.9 主线,A1,5 桶/4 显式 affinity；溢出 floorMod 复用 :23-26,桶碰撞串栈；intoExisting 不能等价 moveTaskToFront；冷恢复双实例,桶耗尽显式诊断；三态映射；TaskRegistry 复用壳 task,P1,未验证,G3.1-a~c
 C1,v0.9 主线,A1,定位已有 registryVersion+ApplyReceipt+ack,媒体/策略开关无通道,抽 VirtualConfigStore（原子替换+版本单调+逐槽回执）,P1,未验证,G3.2-a~c
 E1,隔离实验,B/D,ADDFD 仅交付 fd；CONTINUE 有 TOCTOU；filter 不可撤销,对 5 类 syscall 不可行,仅保留 openat 类可行性验证,P3,未验证,E1-a
