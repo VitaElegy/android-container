@@ -37,6 +37,9 @@ public final class NativeIo {
     /** API 36 seccomp 边界探针（隔离子进程）：user_notif/openat/addfd/continue。 */
     public static native String nativeSeccompProbe();
 
+    /** L5：设置 __system_property_get 返回的虚拟型号（与 Build 覆盖同源）。 */
+    public static native void nativeSetVirtualModel(String model);
+
     /** L3 静态入口 shim 自检：分发一次并尾跳到 backup（返回 1 表示通过）。 */
     public static native int nativeArtShimTest();
 

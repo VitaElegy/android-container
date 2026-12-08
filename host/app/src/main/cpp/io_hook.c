@@ -497,13 +497,14 @@ static int hook_dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *)
 
 /* L5：属性读取的第一跳。只改写白名单键，其余透传到真实符号。 */
 static int (*real_system_property_get)(const char *, char *);
+static char g_virtual_model[CONTAINER_PROP_VALUE_MAX] = "GuestModel";
 
 static int hook_system_property_get(const char *name, char *value) {
     if (!__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) {
         return real_system_property_get != NULL ? real_system_property_get(name, value) : 0;
     }
     if (name != NULL && value != NULL && strcmp(name, "ro.product.model") == 0) {
-        const char *virtual = "GuestModel";
+        const char *virtual = g_virtual_model;
         size_t n = strlen(virtual);
         memcpy(value, virtual, n + 1);
         return (int) n;
@@ -3317,4 +3318,19 @@ Java_com_elegy_container_core_NativeIo_nativeProbe(JNIEnv *env, jclass clazz, js
              readlinkat_efault, readlink_efault, readlink_trunc, readlink_long,
              fdpath_out, cwd_out);
     return (*env)->NewStringUTF(env, result);
+}
+
+JNIEXPORT void JNICALL
+Java_com_elegy_container_core_NativeIo_nativeSetVirtualModel(JNIEnv *env, jclass clazz,
+                                                             jstring model) {
+    (void) clazz;
+    if (model == NULL) return;
+    const char *m = (*env)->GetStringUTFChars(env, model, NULL);
+    if (m != NULL) {
+        size_t n = strlen(m);
+        if (n >= sizeof(g_virtual_model)) n = sizeof(g_virtual_model) - 1;
+        memcpy(g_virtual_model, m, n);
+        g_virtual_model[n] = '\0';
+        (*env)->ReleaseStringUTFChars(env, model, m);
+    }
 }

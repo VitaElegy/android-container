@@ -556,7 +556,10 @@ public class RegistryProvider extends ContentProvider {
                     VirtualConfigStore store = new VirtualConfigStore(
                             new java.io.File(getContext().getDataDir(), "config-host"));
                     String payload = extras != null ? extras.getString("payload") : "";
-                    VirtualConfigStore.Snapshot snap = store.apply(payload);
+                    VirtualConfigStore.Snapshot snap;
+                    synchronized (sConfigLock) {
+                        snap = store.apply(payload);
+                    }
                     out.putBoolean("ok", true);
                     out.putLong("version", snap.version);
                     break;

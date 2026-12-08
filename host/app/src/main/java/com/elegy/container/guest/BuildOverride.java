@@ -12,17 +12,20 @@ public final class BuildOverride {
 
     private static native boolean nativeSetBuildField(String field, String value);
 
-    public static void apply() {
+    public static boolean apply(String model) {
         try {
-            String model = "GuestModel";
             boolean ok = nativeSetBuildField("MODEL", model);
             nativeSetBuildField("BRAND", "GuestBrand");
             nativeSetBuildField("MANUFACTURER", "GuestManufacturer");
             nativeSetBuildField("DEVICE", "guestdevice");
             nativeSetBuildField("PRODUCT", "guestproduct");
-            Log.i(TAG, "BUILD apply ok=" + ok + " java=" + android.os.Build.MODEL);
+            com.elegy.container.core.NativeIo.nativeSetVirtualModel(model);
+            String javaModel = android.os.Build.MODEL;
+            Log.i(TAG, "BUILD apply ok=" + ok + " model=" + model + " java=" + javaModel);
+            return ok && model.equals(javaModel);
         } catch (Throwable t) {
             Log.w(TAG, "BUILD apply failed", t);
+            return false;
         }
     }
 }

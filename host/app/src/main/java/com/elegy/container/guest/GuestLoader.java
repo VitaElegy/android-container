@@ -52,6 +52,8 @@ public final class GuestLoader {
 
     private static final String TAG = "Container";
     private static volatile long sConfigVersion = -1;
+    private static volatile String sConfigPayload = "";
+    private static volatile boolean sConfigApplied;
     private static final int MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
     private static final String NATIVE_ABI = "arm64-v8a";
     private static final long MAX_DEX_BYTES = 256L * 1024 * 1024;
@@ -456,7 +458,8 @@ public final class GuestLoader {
             }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
             log("CONFIG_RECEIPT slot=" + rt.slot + " gen=" + rt.generation
-                    + " version=" + sConfigVersion + " pkg=" + rt.pkg);
+                    + " version=" + sConfigVersion + " model=" + android.os.Build.MODEL
+                    + " applied=" + sConfigApplied + " pkg=" + rt.pkg);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);
             DiagRecorder.checkpoint(hostCtx);
             log("GUEST_LOAD application=" + app.getClass().getName()
@@ -1063,6 +1066,7 @@ public final class GuestLoader {
                 com.elegy.container.guest.GuestRuntime cfgRt =
                         com.elegy.container.guest.GuestRuntime.get();
                 sConfigVersion = cfg != null ? cfg.getLong("version") : -1;
+                sConfigPayload = cfg != null ? cfg.getString("payload") : null;
                 log("CONFIG_APPLIED slot=" + (cfgRt != null ? cfgRt.slot : -1)
                         + " gen=" + (cfgRt != null ? cfgRt.generation : -1)
                         + " version=" + (cfg != null ? cfg.getLong("version") : -1)
@@ -1077,7 +1081,15 @@ public final class GuestLoader {
             log("PROP model=" + com.elegy.container.core.NativeIo.nativePropProbe(
                     "ro.product.model"));
             log("CLOCK " + com.elegy.container.core.NativeIo.nativeClockProbe());
-            com.elegy.container.guest.BuildOverride.apply();
+            String cfgModel = "GuestModel";
+            String cfgPayload = sConfigPayload == null ? "" : sConfigPayload;
+            for (String kv : cfgPayload.split(";")) {
+                String[] f = kv.split("=", 2);
+                if (f.length == 2 && "model".equals(f[0].trim())) cfgModel = f[1].trim();
+            }
+            sConfigApplied = com.elegy.container.guest.BuildOverride.apply(cfgModel);
+            log("CONFIG_PROP model="
+                    + com.elegy.container.core.NativeIo.nativePropProbe("ro.product.model"));
             try {
                 Class<?> sp = Class.forName("android.os.SystemProperties");
                 java.lang.reflect.Method get = sp.getDeclaredMethod("get", String.class);

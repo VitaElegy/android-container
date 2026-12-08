@@ -27,8 +27,27 @@ public class DebugActivity extends Activity {
     private final StringBuilder mBuf = new StringBuilder();
     private TextView mText;
 
+    /** 门禁用：--es config_model X 时向 :hs 提交一次非默认配置。 */
+    private void maybeSetVirtualConfig() {
+        Intent in = getIntent();
+        String model = in != null ? in.getStringExtra("config_model") : null;
+        if (model == null) return;
+        try {
+            Bundle in2 = new Bundle();
+            in2.putString("payload", "model=" + model);
+            Bundle out = getContentResolver().call(
+                    com.elegy.container.core.RegistryProvider.URI,
+                    com.elegy.container.core.RegistryProvider.M_SET_VIRTUAL_CONFIG, null, in2);
+            Log.i(TAG, "CONFIG_SET model=" + model + " version="
+                    + (out != null ? out.getLong("version") : -1));
+        } catch (Throwable t) {
+            Log.w(TAG, "CONFIG_SET failed", t);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        maybeSetVirtualConfig();
         super.onCreate(savedInstanceState);
         if (!HostControl.requireTrustedActivityIngress(this, "DebugActivity")) {
             return;
