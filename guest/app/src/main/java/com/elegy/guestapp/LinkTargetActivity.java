@@ -14,6 +14,6 @@ public class LinkTargetActivity extends Activity {
         Log.i("GuestApp", "GUEST_LINK uri=" + (i != null ? i.getDataString() : null)
                 + " caller=" + (i != null ? i.getStringExtra("_c_link_caller") : null)
                 + " action=" + (i != null ? i.getAction() : null));
-        finish();
+        new android.os.Handler(getMainLooper()).postDelayed(this::finish, 600);
     }
 }

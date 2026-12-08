@@ -372,6 +372,7 @@ public final class GuestLoader {
             }
             Application app = instantiateApplication(at, lp, cl, ai, instr, appCtx);
             rt.app = app;
+            com.elegy.container.guest.PolicyRouter.install(app, rt.pkg);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);
             DiagRecorder.checkpoint(hostCtx);
             log("GUEST_LOAD application=" + app.getClass().getName()
