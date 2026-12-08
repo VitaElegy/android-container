@@ -16,6 +16,8 @@ TABLE = Path(__file__).resolve().parent.parent / (
 DESC = re.compile(r"^\((?:\[*(?:[ZBCSIJFD]|L[^;]+;))*\)(?:V|\[*(?:[ZBCSIJFD]|L[^;]+;))$")
 ACTUAL = re.compile(r"BINDER_SIG_ACTUAL (\S+) pid=(\d+) src=framework \[(.*)\]")
 OK = re.compile(r"BINDER_SIG_OK (\S+) pid=(\d+) src=framework (\S+)")
+HEADER = re.compile(r"^\S+\s+\S+\s+(\d+)\s+\d+\s+[A-Z]/")
+RUN = re.compile(r"SMOKE BEGIN run_id=(\S+)")
 
 
 def params_of(desc):
@@ -62,19 +64,28 @@ def parse(text):
     return table, errors
 
 
-def check_log(text, table, required=()):
+def check_log(text, table, required=(), run_id=""):
     lines = text.splitlines()
     if not lines:
         return ["empty logcat"]
+    if run_id:
+        ids = [m.group(1) for line in lines for m in [RUN.search(line)] if m]
+        if ids != [run_id]:
+            return [f"run_id mismatch: seen={ids} expected={run_id}"]
     actual, ok, bad = {}, [], []
     for line in lines:
+        hdr = HEADER.match(line)
         m = ACTUAL.search(line)
         if m:
+            if hdr and int(hdr.group(1)) != int(m.group(2)):
+                errors.append(f"header pid {hdr.group(1)} != message pid {m.group(2)}")
             descs = [d for d in m.group(3).split(", ") if d]
             actual.setdefault((m.group(1), int(m.group(2))), set()).update(descs)
             continue
         m = OK.search(line)
         if m:
+            if hdr and int(hdr.group(1)) != int(m.group(2)):
+                errors.append(f"header pid {hdr.group(1)} != message pid {m.group(2)}")
             ok.append((m.group(1), int(m.group(2)), m.group(3)))
             continue
         if "BINDER_SIGNATURE_DRIFT" in line or "BINDER_SIG_THROW" in line \
@@ -103,6 +114,12 @@ def check_log(text, table, required=()):
             errors.append(f"ok pid={pid} has no ACTUAL for {key} (cross-pid stitch)")
         elif desc not in actual[(key, pid)]:
             errors.append(f"ok desc not in same pid ACTUAL: {key} pid={pid} {desc}")
+    actual_pids = {(k, pid) for (k, pid) in actual}
+    ok_pids = {(k, pid) for k, pid, _ in ok}
+    for key, pid in sorted(actual_pids - ok_pids):
+        errors.append(f"ACTUAL without OK: {key} pid={pid}")
+    for key, pid in sorted(ok_pids - actual_pids):
+        errors.append(f"OK without ACTUAL: {key} pid={pid}")
     keys = {k for k, _, _ in ok}
     for key in required:
         if key not in keys:
@@ -113,22 +130,31 @@ def check_log(text, table, required=()):
 def selftest():
     table = {"a#b": ["(Landroid/os/IBinder;Z)V"]}
     k, d = "a#b", "(Landroid/os/IBinder;Z)V"
-    good = f"BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\nBINDER_SIG_OK {k} pid=7 src=framework {d}\n"
+    hdr = "12-08 10:00:00.000  7  7 I Container: "
+    good = (f"{hdr}BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\n"
+            f"{hdr}BINDER_SIG_OK {k} pid=7 src=framework {d}\n"
+            "12-08 10:00:00.000  7  7 I Container: SMOKE BEGIN run_id=r1\n")
     cases = {
         "good": (good, True),
         "empty": ("", False),
-        "selftest only": (f"BINDER_SIG_SELFTEST_OK {k} pid=7 src=selftest {d}\n", False),
-        "cross pid": (f"BINDER_SIG_ACTUAL {k} pid=8 src=framework [{d}]\n"
-                      f"BINDER_SIG_OK {k} pid=7 src=framework {d}\n", False),
-        "extra descriptor": (f"BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}, (Z)V]\n"
-                             f"BINDER_SIG_OK {k} pid=7 src=framework {d}\n", False),
-        "unknown key": ("BINDER_SIG_ACTUAL x#y pid=1 src=framework [(Z)V]\n"
-                        "BINDER_SIG_OK x#y pid=1 src=framework (Z)V\n", False),
-        "drift": (f"BINDER_SIGNATURE_DRIFT {k} pid=7\n", False),
+        "selftest only": (f"{hdr}BINDER_SIG_SELFTEST_OK {k} pid=7 src=selftest {d}\n", False),
+        "cross pid": (f"{hdr}BINDER_SIG_ACTUAL {k} pid=8 src=framework [{d}]\n"
+                      f"{hdr}BINDER_SIG_OK {k} pid=7 src=framework {d}\n", False),
+        "extra descriptor": (f"{hdr}BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}, (Z)V]\n"
+                             f"{hdr}BINDER_SIG_OK {k} pid=7 src=framework {d}\n", False),
+        "unknown key": (f"{hdr}BINDER_SIG_ACTUAL x#y pid=1 src=framework [(Z)V]\n"
+                        f"{hdr}BINDER_SIG_OK x#y pid=1 src=framework (Z)V\n", False),
+        "drift": (f"{hdr}BINDER_SIGNATURE_DRIFT {k} pid=7\n", False),
+        "actual only pid": (f"{hdr}BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\n"
+                            f"{hdr}BINDER_SIG_ACTUAL {k} pid=9 src=framework [{d}]\n"
+                            f"{hdr}BINDER_SIG_OK {k} pid=7 src=framework {d}\n", False),
+        "header pid mismatch": ("12-08 10:00:00.000  8  8 I Container: "
+                                f"BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\n", False),
+        "run id mismatch": (good.replace("run_id=r1", "run_id=r2"), False),
     }
     failed = 0
     for name, (text, expect_ok) in cases.items():
-        errs = check_log(text, table)
+        errs = check_log(text, table, run_id="r1")
         if (not errs) != expect_ok:
             print(f"FAIL selftest {name}: {errs}", file=sys.stderr)
             failed += 1
@@ -143,6 +169,7 @@ def main():
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--logcat")
     ap.add_argument("--require", action="append", default=[])
+    ap.add_argument("--run-id", default="")
     args = ap.parse_args()
 
     table, errors = parse(TABLE.read_text(encoding="utf-8"))
@@ -158,7 +185,7 @@ def main():
             print(f"FAIL logcat missing: {p}", file=sys.stderr)
             return 2
         errs = check_log(p.read_text(encoding="utf-8", errors="replace"), table,
-                         tuple(args.require))
+                         tuple(args.require), args.run_id)
         for e in errs:
             print(f"FAIL {e}", file=sys.stderr)
         return 1 if errs else 0

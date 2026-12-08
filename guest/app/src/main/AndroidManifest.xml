@@ -78,6 +78,11 @@
             android:name="com.elegy.guestapp.GuestWebService"
             android:exported="false"
             android:process=":web" />
+
+        <service
+            android:name="com.elegy.guestapp.GuestDisabledService"
+            android:enabled="false"
+            android:exported="false" />
     </application>
 
 </manifest>

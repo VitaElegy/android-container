@@ -16,6 +16,7 @@ public final class WebViewProbe {
     public static void run(Context ctx, String tag) {
         try {
             WebView wv = new WebView(ctx);
+            Log.i("GuestApp", tag + "_INIT pid=" + android.os.Process.myPid());
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             String before = cm.getCookie(URL);

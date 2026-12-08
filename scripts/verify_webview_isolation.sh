@@ -79,9 +79,10 @@ grep -q "app_webview_" "$OUT/dirs.txt" || die "no webview profile dir created"
 
 step "assert"
 python3 "$ROOT/scripts/verify_webview_isolation.py" \
-  --run1 "$OUT/run1.log" --run2 "$OUT/run2.log" --dirs "$OUT/dirs.txt" | tee "$OUT/assert.txt"
+  --run1 "$OUT/run1.log" --run2 "$OUT/run2.log" --dirs "$OUT/dirs.txt" \
+  --run-id-1 "$TS-r1" | tee "$OUT/assert.txt"
 RC=${PIPESTATUS[0]}
-$ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || true
+$ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || RC=1
 grep -q "FATAL EXCEPTION" "$OUT/crash.txt" && RC=1
 echo "exit=$RC" >> "$OUT/meta.txt"
 echo "artifacts=$OUT"

@@ -25,7 +25,8 @@ mkdir -p "$OUT"
 {
   echo "gate=service-callbacks"
   echo "git_commit=$(git -C "$ROOT" rev-parse HEAD)"
-  echo "git_dirty=$(git -C "$ROOT" status --porcelain | wc -l | tr -d ' ')"
+  echo "git_status=$(git -C "$ROOT" status --porcelain | tr '\n' ';')"
+  git -C "$ROOT" diff --stat | sed 's/^/diff: /' 
   echo "device_serial=${SERIAL:-default}"
   echo "started_at=$(date -u +%FT%TZ)"
 } > "$OUT/meta.txt"
@@ -85,6 +86,7 @@ $ADB logcat -d -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E \
 
 REMOTE_PID="$(sed -n 's/.*GUEST_REMOTE_SVC_ONCREATE pid=\([0-9][0-9]*\).*/\1/p' "$OUT/logcat.txt" | head -1)"
 KILL_RC=1
+BEFORE_MS="$($ADB shell date +%s%3N | tr -d '\r')"
 if [[ -n "$REMOTE_PID" ]]; then
   step "kill remote service process pid=$REMOTE_PID"
   $ADB shell "kill -9 $REMOTE_PID" > "$OUT/kill.txt" 2>&1
@@ -94,16 +96,19 @@ else
   fail=1
 fi
 sleep 6
+AFTER_MS="$($ADB shell date +%s%3N | tr -d '\r')"
+[[ -n "$BEFORE_MS" && -n "$AFTER_MS" ]] || die "device time markers failed"
 
 step "capture logcat (after kill)"
-$ADB logcat -d -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E \
+$ADB logcat -d -v epoch -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E \
   > "$OUT/logcat_final.txt" 2>&1 || die "final logcat capture failed"
 $ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || fail=1
 
 step "assert"
 python3 "$ROOT/scripts/verify_service_callbacks.py" \
-  --pre "$OUT/logcat.txt" --post "$OUT/logcat_final.txt" --start "$OUT/am_start.txt" \
-  --run-id "$TS" --kill-rc "$KILL_RC" --remote-pid "${REMOTE_PID:-0}" | tee "$OUT/assert.txt"
+  --pre "$OUT/logcat.txt" --post "$OUT/logcat_final.txt" \
+  --run-id "$TS" --kill-rc "$KILL_RC" \
+  --before-ms "$BEFORE_MS" --after-ms "$AFTER_MS" | tee "$OUT/assert.txt"
 [[ ${PIPESTATUS[0]} -eq 0 ]] || fail=1
 
 # G2.1-f 需要真实 framework 派发路径的 ACTUAL/OK，当前未触发，仅校验表结构。

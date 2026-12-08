@@ -200,9 +200,9 @@ public class MainActivity extends Activity {
                 @Override
                 public void onServiceConnected(android.content.ComponentName name,
                                                android.os.IBinder service) {
-                    Log.i("GuestApp", "GUEST_SERVICE_CONNECTED alive="
-                            + (service != null && service.isBinderAlive())
-                            + " binder=" + service);
+                    Log.i("GuestApp", "GUEST_SERVICE_CONNECTED name=" + name
+                            + " pid=" + android.os.Process.myPid()
+                            + " alive=" + (service != null && service.isBinderAlive()));
                     unbindService(this);
                     stopService(si);
                 }
@@ -266,6 +266,27 @@ public class MainActivity extends Activity {
                 }
             }, android.content.Context.BIND_AUTO_CREATE);
             Log.i("GuestApp", "GUEST_SVC_UNRESOLVED_BIND ret=" + missingRet);
+            // 探针 B2：组件存在但被禁用（android:enabled=false）。绑定应失败且无回调。
+            final android.content.Intent disabled = new android.content.Intent();
+            disabled.setClassName(getPackageName(), "com.elegy.guestapp.GuestDisabledService");
+            boolean disabledRet = bindService(disabled, new android.content.ServiceConnection() {
+                @Override
+                public void onServiceConnected(android.content.ComponentName name,
+                                               android.os.IBinder service) {
+                    Log.i("GuestApp", "GUEST_DISABLED_CALLBACK connected");
+                }
+
+                @Override
+                public void onServiceDisconnected(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_DISABLED_CALLBACK disconnected");
+                }
+
+                @Override
+                public void onNullBinding(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_DISABLED_CALLBACK null");
+                }
+            }, android.content.Context.BIND_AUTO_CREATE);
+            Log.i("GuestApp", "GUEST_DISABLED_BIND ret=" + disabledRet);
 
             // 探针 C：跨进程（:remote）服务，保持连接；宿主脚本杀该进程后
             // 应回调 onServiceDisconnected（而不是 onBindingDied）。
@@ -275,8 +296,8 @@ public class MainActivity extends Activity {
                 @Override
                 public void onServiceConnected(android.content.ComponentName name,
                                                android.os.IBinder service) {
-                    Log.i("GuestApp", "GUEST_REMOTE_SVC_CONNECTED pid="
-                            + android.os.Process.myPid() + " name=" + name
+                    Log.i("GuestApp", "GUEST_REMOTE_SVC_CONNECTED name=" + name
+                            + " pid=" + android.os.Process.myPid()
                             + " alive=" + (service != null && service.isBinderAlive()));
                 }
 
