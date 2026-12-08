@@ -75,8 +75,10 @@ def check_log(text, table, required=(), run_id="", expect_pids=()):
         return [f"run_id mismatch: seen={ids} expected={run_id}"]
 
     errors = []
+    begin_idx = next((i for i, l in enumerate(lines) if RUN.search(l)), None)
     actual, order, ok, bad = {}, {}, [], []
-    for line in lines:
+    ok_idx = {}
+    for i, line in enumerate(lines):
         hdr = HEADER.match(line)
         m = ACTUAL.search(line)
         if m:
@@ -85,13 +87,14 @@ def check_log(text, table, required=(), run_id="", expect_pids=()):
             key, pid = m.group(1), int(m.group(2))
             descs = [d for d in m.group(3).split(", ") if d]
             actual.setdefault((key, pid), set()).update(descs)
-            order[(key, pid)] = len(order)
+            order[(key, pid)] = i
             continue
         m = OK.search(line)
         if m:
             if hdr and int(hdr.group(1)) != int(m.group(2)):
                 errors.append(f"header pid {hdr.group(1)} != message pid {m.group(2)}")
             ok.append((m.group(1), int(m.group(2)), m.group(3)))
+            ok_idx[(m.group(1), int(m.group(2)))] = i
             continue
         if "BINDER_SIGNATURE_DRIFT" in line or "BINDER_SIG_THROW" in line \
                 or "BINDER_SIG_INVOKE_FAIL" in line:
@@ -121,6 +124,11 @@ def check_log(text, table, required=(), run_id="", expect_pids=()):
         elif desc not in actual[(key, pid)]:
             errors.append(f"ok desc not in same pid ACTUAL: {key} pid={pid} {desc}")
         ok_seen[(key, pid)] = max(ok_seen.get((key, pid), -1), 0)
+    for (key, pid), idx in order.items():
+        if begin_idx is not None and idx < begin_idx:
+            errors.append(f"ACTUAL before SMOKE BEGIN: {key} pid={pid}")
+        if (key, pid) in ok_idx and ok_idx[(key, pid)] < idx:
+            errors.append(f"OK before ACTUAL: {key} pid={pid}")
     for (key, pid) in actual:
         if (key, pid) not in ok_seen:
             errors.append(f"ACTUAL without OK: {key} pid={pid}")
@@ -143,9 +151,9 @@ def selftest():
     table = {"a#b": ["(Landroid/os/IBinder;Z)V"]}
     k, d = "a#b", "(Landroid/os/IBinder;Z)V"
     hdr = "12-08 10:00:00.000  7  7 I Container: "
-    good = (f"{hdr}BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\n"
-            f"{hdr}BINDER_SIG_OK {k} pid=7 src=framework {d}\n"
-            "12-08 10:00:00.000  7  7 I Container: SMOKE BEGIN run_id=r1\n")
+    good = ("12-08 10:00:00.000  7  7 I Container: SMOKE BEGIN run_id=r1\n"
+            f"{hdr}BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\n"
+            f"{hdr}BINDER_SIG_OK {k} pid=7 src=framework {d}\n")
     cases = {
         "good": (good, True),
         "empty": ("", False),
@@ -163,6 +171,12 @@ def selftest():
         "header pid mismatch": ("12-08 10:00:00.000  8  8 I Container: "
                                 f"BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\n", False),
         "run id mismatch": (good.replace("run_id=r1", "run_id=r2"), False),
+        "ok before actual": ("12-08 10:00:00.000  7  7 I Container: SMOKE BEGIN run_id=r1\n"
+                             f"{hdr}BINDER_SIG_OK {k} pid=7 src=framework {d}\n"
+                             f"{hdr}BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\n", False),
+        "event before begin": (f"{hdr}BINDER_SIG_ACTUAL {k} pid=7 src=framework [{d}]\n"
+                               f"{hdr}BINDER_SIG_OK {k} pid=7 src=framework {d}\n"
+                               "12-08 10:00:00.000  7  7 I Container: SMOKE BEGIN run_id=r1\n", False),
     }
     failed = 0
     for name, (text, expect_ok) in cases.items():
@@ -180,12 +194,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--logcat")
+    ap.add_argument("--table")
     ap.add_argument("--require", action="append", default=[])
     ap.add_argument("--run-id", default="")
     ap.add_argument("--expect-pid", action="append", default=[])
     args = ap.parse_args()
 
-    table, errors = parse(TABLE.read_text(encoding="utf-8"))
+    table_path = Path(args.table) if args.table else TABLE
+    table, errors = parse(table_path.read_text(encoding="utf-8"))
     if errors:
         for e in errors:
             print(f"FAIL table: {e}", file=sys.stderr)

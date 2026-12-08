@@ -89,11 +89,11 @@ def check(runs, dirs, pkgA, pkgB):
                 errors.append(f"{name}: dir missing {s[0]}")
     if len(hs) != 1:
         errors.append(f":hs changed during reuse: {sorted(hs)}")
-    a_pids = [runs[n]["host"] for n in ("a1", "a2", "a3") if runs[n]["host"]]
-    if len(set(a_pids)) != 3:
+    a_pids = [runs[n]["host"] for n in ("a1", "a2", "a3", "a4") if runs[n]["host"]]
+    if len(set(a_pids)) != 4:
         errors.append(f"host pid did not change: {a_pids}")
     want = {"a1": None, "a2": f"who={pkgA}", "a3": f"who={pkgA}", "a4": f"who={pkgA}",
-            "b": "null"}
+            "a5": f"who={pkgA}", "b": "null"}
     for name, expect in want.items():
         m = [p for p in runs[name]["probe"] if p["tag"] == "GUEST_WEBVIEW_MAIN"]
         if not m:
@@ -109,10 +109,10 @@ def check(runs, dirs, pkgA, pkgB):
             return None
         lst = runs[name]["suffix"].get(m[0]["pid"], [])
         return lst[0] if len(lst) == 1 else None
-    sa, sb = main_suffix("a3"), main_suffix("b")
+    sa, sb = main_suffix("a4"), main_suffix("b")
     if sa and sb and sa == sb:
         errors.append(f"A/B share suffix {sa}")
-    slots = [runs[n]["slot"] for n in ("a3", "b", "a4")]
+    slots = [runs[n]["slot"] for n in ("a4", "b", "a5")]
     if None in slots or len(set(slots)) != 1:
         errors.append(f"slot not reused: {slots}")
     return errors
@@ -138,8 +138,9 @@ def selftest():
         "a1": parse(mk("a1", 9, 100, A, 0, 200, 201, "slotA", "slotA2", "null")),
         "a2": parse(mk("a2", 9, 101, A, 0, 210, 211, "slotA", "slotA2", f"who={A}")),
         "a3": parse(mk("a3", 9, 102, A, 0, 220, 221, "slotA", "slotA2", f"who={A}")),
-        "b": parse(mk("b", 9, 103, B, 0, 230, 231, "slotB", "slotB2", "null")),
-        "a4": parse(mk("a4", 9, 104, A, 0, 240, 241, "slotA", "slotA2", f"who={A}")),
+        "a4": parse(mk("a4", 9, 103, A, 0, 230, 231, "slotA", "slotA2", f"who={A}")),
+        "b": parse(mk("b", 9, 104, B, 0, 240, 241, "slotB", "slotB2", "null")),
+        "a5": parse(mk("a5", 9, 105, A, 0, 250, 251, "slotA", "slotA2", f"who={A}")),
     }
     dirs = "\n".join(f"app_webview_{s}" for s in ("slotA", "slotA2", "slotB", "slotB2"))
     good = check(runs, dirs, A, B)
@@ -169,13 +170,13 @@ def selftest():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
-    for n in ("a1", "a2", "a3", "b", "a4", "dirs"):
+    for n in ("a1", "a2", "a3", "a4", "b", "a5", "dirs"):
         ap.add_argument(f"--{n}")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     read = lambda p: Path(p).read_text(encoding="utf-8", errors="replace")
-    runs = {n: parse(read(getattr(a, n))) for n in ("a1", "a2", "a3", "b", "a4")}
+    runs = {n: parse(read(getattr(a, n))) for n in ("a1", "a2", "a3", "a4", "b", "a5")}
     errs = check(runs, read(a.dirs), "com.elegy.guestapp", "com.elegy.guestapp2")
     for e in errs:
         print(f"FAIL {e}", file=sys.stderr)

@@ -77,7 +77,7 @@ $ADB shell am force-stop "$PKG" || true
 launch "$OUT/a1.log" "$TS-a1" /data/data/$PKG/files/guest.apk "$(shasum -a 256 "$G1"|cut -d' ' -f1)" com.elegy.guestapp
 HS0="$(hs_pid "$OUT/a1.log")"; [[ -n "$HS0" ]] || die "no :hs pid"
 
-for i in 2 3; do
+for i in 2 3 4; do
   step "A$i cold (keep :hs $HS0)"
   H="$(host_pid "$OUT/a$((i-1)).log")"; S="$(slot_pid "$OUT/a$((i-1)).log")"
   W="$(web_pid "$OUT/a$((i-1)).log")"
@@ -91,8 +91,8 @@ done
 $ADB shell "ls /data/data/$PKG" > "$OUT/dirsA.txt" 2>&1 || die "ls A"
 
 step "recycle A, first-load B in same :hs"
-H="$(host_pid "$OUT/a3.log")"; S="$(slot_pid "$OUT/a3.log")"
-W="$(web_pid "$OUT/a3.log")"
+H="$(host_pid "$OUT/a4.log")"; S="$(slot_pid "$OUT/a4.log")"
+W="$(web_pid "$OUT/a4.log")"
 BASE="$($ADB logcat -d -s Container:I | grep -c 'SLOT_DEATH pkg=com.elegy.guestapp' || true)"
 kill_pids "$S" "$W"
 wait_death com.elegy.guestapp "$BASE" || die "no SLOT_DEATH after A recycle"
@@ -100,19 +100,19 @@ launch "$OUT/b.log" "$TS-b" /data/data/$PKG/files/guest2.apk "$(shasum -a 256 "$
 [[ "$(hs_pid "$OUT/b.log")" == "$HS0" ]] || die ":hs changed at B"
 $ADB shell "ls /data/data/$PKG" > "$OUT/dirsB.txt" 2>&1 || die "ls B"
 
-step "recycle B, A readback"
+step "recycle B, A readback (A5)"
 S="$(slot_pid "$OUT/b.log")"
 W="$(web_pid "$OUT/b.log")"
 BASE="$($ADB logcat -d -s Container:I | grep -c 'SLOT_DEATH pkg=com.elegy.guestapp2' || true)"
 kill_pids "$S" "$W"
 wait_death com.elegy.guestapp2 "$BASE" || die "no SLOT_DEATH after B recycle"
-launch "$OUT/a4.log" "$TS-a4" /data/data/$PKG/files/guest.apk "$(shasum -a 256 "$G1"|cut -d' ' -f1)" com.elegy.guestapp
-[[ "$(hs_pid "$OUT/a4.log")" == "$HS0" ]] || die ":hs changed at A4"
+launch "$OUT/a5.log" "$TS-a5" /data/data/$PKG/files/guest.apk "$(shasum -a 256 "$G1"|cut -d' ' -f1)" com.elegy.guestapp
+[[ "$(hs_pid "$OUT/a5.log")" == "$HS0" ]] || die ":hs changed at A5"
 
 step "assert"
 python3 "$ROOT/scripts/verify_webview_hs_reuse.py" \
   --a1 "$OUT/a1.log" --a2 "$OUT/a2.log" --a3 "$OUT/a3.log" \
-  --b "$OUT/b.log" --a4 "$OUT/a4.log" --dirs "$OUT/dirsB.txt" | tee "$OUT/assert.txt"
+  --a4 "$OUT/a4.log" --b "$OUT/b.log" --a5 "$OUT/a5.log" --dirs "$OUT/dirsB.txt" | tee "$OUT/assert.txt"
 RC=${PIPESTATUS[0]}
 $ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || RC=1
 grep -q "FATAL EXCEPTION" "$OUT/crash.txt" && RC=1

@@ -6,7 +6,18 @@ import re
 import sys
 from pathlib import Path
 
-HDR = re.compile(r"^\s*\S+\s+\S+\s+(\d+)\s+\d+\s+[A-Z]\s")
+HDR_TT = re.compile(r"^\s*\S+\s+\S+\s+(\d+)\s+\d+\s+[A-Z]\s")
+HDR_EPOCH = re.compile(r"^\s*\d+(?:\.\d+)?\s+(\d+)\s+\d+\s+[A-Z]\s")
+
+
+def header_pid(line):
+    m = HDR_EPOCH.match(line) or HDR_TT.match(line)
+    return int(m.group(1)) if m else None
+
+
+def line_epoch(line):
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s", line)
+    return float(m.group(1)) * 1000.0 if m else None
 CONN = re.compile(r"GUEST_SERVICE_CONNECTED name=(\S+) pid=(\d+) alive=(\w+)")
 REMOTE_CONN = re.compile(r"GUEST_REMOTE_SVC_CONNECTED name=(\S+) pid=(\d+) alive=(\w+)")
 REMOTE_ONCREATE = re.compile(r"GUEST_REMOTE_SVC_ONCREATE pid=(\d+)")
@@ -18,7 +29,7 @@ UNRESOLVED_BIND = re.compile(r"GUEST_SVC_UNRESOLVED_BIND ret=(\w+)")
 UNRESOLVED_CB = re.compile(r"GUEST_SVC_UNRESOLVED_CALLBACK")
 DISABLED_BIND = re.compile(r"GUEST_DISABLED_BIND ret=(\w+)")
 DISABLED_CB = re.compile(r"GUEST_DISABLED_CALLBACK")
-SLOT_DEATH = re.compile(r"SLOT_DEATH pkg=(\S+) .*slot=(\d+)")
+SLOT_DEATH = re.compile(r"SLOT_DEATH pkg=(\S+) .*slot=(\d+) gen=(\d+) pid=(\d+)")
 LOAD = re.compile(r"SMOKE load_guest=ok=true slot=(\d+) pkg=(\S+)")
 RUN = re.compile(r"SMOKE BEGIN run_id=(\S+)")
 STUB = re.compile(r"com\.elegy\.container[^\s]*/com\.elegy\.container\.stub\.slot\.P(\d+)Service")
@@ -58,8 +69,11 @@ def check(pre, post, run_id, kill_rc, before_ms, after_ms):
             errors.append(f"connected stub slot {stub.group(1)} != load slot {slot}")
         if conn.group(3) != "true":
             errors.append("binder not alive")
-        hdr = [m for line in pre for m in [HDR.search(line)] if m and "GUEST_SERVICE_CONNECTED" in line]
-        if hdr and int(hdr[0].group(1)) != int(conn.group(2)):
+        hp = [header_pid(line) for line in pre if "GUEST_SERVICE_CONNECTED" in line]
+        hp = [h for h in hp if h is not None]
+        if not hp:
+            errors.append("connected line has no logcat header pid")
+        elif hp[0] != int(conn.group(2)):
             errors.append("connected header pid != message pid")
 
     if not one(pre, NULL_HIT):
@@ -93,13 +107,36 @@ def check(pre, post, run_id, kill_rc, before_ms, after_ms):
     death = one(post, SLOT_DEATH)
     if not death:
         errors.append("SLOT_DEATH missing/duplicated")
-    elif rslot is not None and int(death.group(2)) != rslot:
-        errors.append(f"SLOT_DEATH slot {death.group(2)} != remote stub slot {rslot}")
-    elif death.group(1) != "com.elegy.guestapp":
-        errors.append(f"SLOT_DEATH pkg {death.group(1)}")
+    else:
+        if rslot is not None and int(death.group(2)) != rslot:
+            errors.append(f"SLOT_DEATH slot {death.group(2)} != remote stub slot {rslot}")
+        if death.group(1) != "com.elegy.guestapp":
+            errors.append(f"SLOT_DEATH pkg {death.group(1)}")
+        if oncreate and int(death.group(4)) != int(oncreate.group(1)):
+            errors.append(f"SLOT_DEATH pid {death.group(4)} != service pid {oncreate.group(1)}")
+        if int(death.group(3)) < 1:
+            errors.append(f"SLOT_DEATH gen {death.group(3)} invalid")
 
     drops = [m for line in post for m in [DROP.search(line)] if m]
-    post_conn = [i for i, line in enumerate(post) if "GUEST_REMOTE_SVC_CONNECTED" in line]
+    if drops and rc and drops[0].group(1) != rc.group(1):
+        errors.append(f"disconnect ComponentName {drops[0].group(1)} != connect {rc.group(1)}")
+    if drops and before_ms and line_epoch(next(l for l in post if "GUEST_REMOTE_SVC_DISCONNECTED" in l)) is None:
+        errors.append("disconnect line lacks epoch timestamp")
+    drop_epoch = None
+    for line in post:
+        if "GUEST_REMOTE_SVC_DISCONNECTED" in line:
+            drop_epoch = line_epoch(line)
+            break
+    post_conn = []
+    for i, line in enumerate(post):
+        if "GUEST_REMOTE_SVC_CONNECTED" not in line:
+            continue
+        ts = line_epoch(line)
+        if drop_epoch is not None:
+            if ts is not None and ts > drop_epoch:
+                post_conn.append(i)
+        elif before_ms and ts is not None and ts >= before_ms:
+            post_conn.append(i)
     drop_idx = [i for i, line in enumerate(post) if "GUEST_REMOTE_SVC_DISCONNECTED" in line]
     if len(post_conn) > 1:
         errors.append(f"duplicate reconnect after kill: {len(post_conn)}")
@@ -108,8 +145,11 @@ def check(pre, post, run_id, kill_rc, before_ms, after_ms):
     if len(drops) != 1:
         errors.append(f"disconnect after kill count={len(drops)}")
     if rc:
-        hdr = [m for line in post for m in [HDR.search(line)] if m and "GUEST_REMOTE_SVC_DISCONNECTED" in line]
-        if hdr and int(hdr[0].group(1)) != int(rc.group(2)):
+        hp = [header_pid(line) for line in post if "GUEST_REMOTE_SVC_DISCONNECTED" in line]
+        hp = [h for h in hp if h is not None]
+        if not hp:
+            errors.append("disconnect line has no logcat header pid")
+        elif hp[0] != int(rc.group(2)):
             errors.append("disconnect header pid != connect client pid")
     if any(DIED.search(line) for line in post):
         errors.append("onBindingDied for established connection")

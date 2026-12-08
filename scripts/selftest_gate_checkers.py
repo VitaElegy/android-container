@@ -55,11 +55,25 @@ def main():
                                   drops=("GUEST_NULLBIND_HIT",)))
             r = run([PY, SVC, "--pre", str(mut), "--post", str(post), "--run-id", run_id])
             ok &= expect("service drop null-bind", r.returncode, 1)
-            mut2 = Path(tmp) / "post.txt"
-            mut2.write_text(mutate(post.read_text(errors="replace"),
-                                   swaps=((" slot=1 ", " slot=3 "),)))
-            r = run([PY, SVC, "--pre", str(pre), "--post", str(mut2), "--run-id", run_id])
-            ok &= expect("service tamper SLOT_DEATH slot", r.returncode, 1)
+            import re as _re
+            post_text = post.read_text(errors="replace")
+            dm = _re.search(r"SLOT_DEATH .*?pid=(\d+)", post_text)
+            sm = _re.search(r"SLOT_DEATH .*?slot=(\d+)", post_text)
+            gm = _re.search(r"SLOT_DEATH .*?gen=(\d+)", post_text)
+            disp = [l for l in post_text.splitlines() if "REMOTE_SVC_DISCONNECTED" in l][0]
+            dpid = disp.split()[1]
+            for name, swaps in {
+                "SLOT_DEATH slot": ((f" slot={sm.group(1)} ", f" slot={int(sm.group(1)) + 1} "),),
+                "SLOT_DEATH pid": ((f"pid={dm.group(1)}", "pid=1"),),
+                "SLOT_DEATH gen": ((f"gen={gm.group(1)}", "gen=0"),),
+                "disconnect component": ((".P1Service", ".P0Service"),),
+                "header pid": ((f" {dpid} {dpid} I", " 9999 9999 I"),),
+            }.items():
+                mut2 = Path(tmp) / "post.txt"
+                mut2.write_text(mutate(post.read_text(errors="replace"), swaps=swaps))
+                r = run([PY, SVC, "--pre", str(pre), "--post", str(mut2),
+                         "--run-id", run_id])
+                ok &= expect(f"service tamper {name}", r.returncode, 1)
     else:
         print("SKIP  service archive missing")
 
@@ -91,7 +105,35 @@ def main():
     else:
         print("SKIP  webview archive missing")
 
-    # 4) 无 framework 证据时签名对账必须非零
+    # 4) 144749 四参正例；用仅三参的临时表回放 144435 必须失败
+    opt = ROOT / "artifacts/optimistic-20261208-144749"
+    if (opt / "log.txt").is_file():
+        rid = ""
+        for line in (opt / "meta.txt").read_text(errors="replace").splitlines():
+            pass
+        logp = opt / "log.txt"
+        pid = ""
+        for line in logp.read_text(errors="replace").splitlines():
+            if "GUEST_DISPATCH_BINDING_DIED" in line:
+                pid = line.split()[2]
+                break
+        run4 = run([PY, str(ROOT / "scripts/verify_binder_signatures.py"), "--logcat",
+                    str(logp), "--run-id", "20261208-144749", "--expect-pid", pid,
+                    "--require", "android.app.IServiceConnection#connected"])
+        ok &= expect("signature 144749 four-arg positive", run4.returncode, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp) / "three.txt"
+            t.write_text("android.app.IServiceConnection#connected "
+                         "(Landroid/content/ComponentName;Landroid/os/IBinder;Z)V name,service,dead\n")
+            r = run([PY, str(ROOT / "scripts/verify_binder_signatures.py"), "--logcat",
+                     str(logp), "--run-id", "20261208-144749", "--expect-pid", pid,
+                     "--table", str(t)])
+            ok &= expect("signature drift with three-arg table", r.returncode, 1)
+    else:
+        print("FAIL  optimistic archive missing", file=sys.stderr)
+        ok = False
+
+    # 5) 无 framework 证据时签名对账必须非零
     r = run([PY, str(ROOT / "scripts/verify_binder_signatures.py"),
              "--logcat", str(pre), "--run-id", "20261208-142130"]) if pre.is_file() else None
     if r:
