@@ -372,6 +372,13 @@ public final class GuestLoader {
             }
             Application app = instantiateApplication(at, lp, cl, ai, instr, appCtx);
             rt.app = app;
+            try {
+                Class<?> hookTarget = cl.loadClass("com.elegy.guestapp.HookTarget");
+                log("HOOK_REGISTER ok="
+                        + com.elegy.container.core.NativeIo.nativeRegisterHookTarget(hookTarget));
+            } catch (ClassNotFoundException ignored) {
+                // 只有测试客体提供 HookTarget。
+            }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);
             DiagRecorder.checkpoint(hostCtx);

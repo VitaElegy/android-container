@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <android/log.h>
 #include <dlfcn.h>
 #include <android/log.h>
 #include <stddef.h>
@@ -195,4 +196,90 @@ Java_com_elegy_container_guest_BuildOverride_nativeSetBuildField(JNIEnv *env, jc
     if (fid == NULL) return JNI_FALSE;
     (*env)->SetStaticObjectField(env, build, fid, value);
     return JNI_TRUE;
+}
+
+static jint hook_original(JNIEnv *env, jobject thiz) {
+    (void) env; (void) thiz;
+    return 1;
+}
+
+static jint hook_replacement(JNIEnv *env, jobject thiz) {
+    (void) env; (void) thiz;
+    return 100;
+}
+
+static int register_value(JNIEnv *env, jclass target, void *fn) {
+    JNINativeMethod m = {"value", "()I", fn};
+    return (*env)->RegisterNatives(env, target, &m, 1);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_container_core_NativeIo_nativeEnsureHookTarget(JNIEnv *env, jclass c, jclass target) {
+    (void) c;
+    return register_value(env, target, (void *) hook_original) == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_container_core_NativeIo_nativeInstallHook(JNIEnv *env, jclass c, jclass target) {
+    (void) c;
+    int rc = register_value(env, target, (void *) hook_replacement);
+    __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "HOOK_INSTALL rc=%d", rc);
+    return rc == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_container_core_NativeIo_nativeRemoveHook(JNIEnv *env, jclass c, jclass target) {
+    (void) c;
+    int rc = register_value(env, target, (void *) hook_original);
+    __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "HOOK_REMOVE rc=%d", rc);
+    return rc == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+static jint guest_hook_value(JNIEnv *env, jobject thiz) {
+    (void) env; (void) thiz;
+    return 1;
+}
+
+static jint guest_hook_replacement(JNIEnv *env, jobject thiz) {
+    (void) env; (void) thiz;
+    return 100;
+}
+
+static int guest_register(JNIEnv *env, jclass target, void *fn) {
+    JNINativeMethod m = {"value", "()I", fn};
+    return (*env)->RegisterNatives(env, target, &m, 1);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_guestapp_HookTarget_installHooks(JNIEnv *env, jclass clazz) {
+    int rc = guest_register(env, clazz, (void *) guest_hook_replacement);
+    __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "HOOK_INSTALL rc=%d", rc);
+    return rc == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_guestapp_HookTarget_removeHooks(JNIEnv *env, jclass clazz) {
+    int rc = guest_register(env, clazz, (void *) guest_hook_value);
+    __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "HOOK_REMOVE rc=%d", rc);
+    return rc == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_elegy_guestapp_HookTarget_value(JNIEnv *env, jobject thiz) {
+    (void) env; (void) thiz;
+    return 1;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_container_core_NativeIo_nativeRegisterHookTarget(JNIEnv *env, jclass c,
+                                                                jclass target) {
+    (void) c;
+    JNINativeMethod methods[] = {
+        {"value", "()I", (void *) guest_hook_value},
+        {"installHooks", "()Z", (void *) Java_com_elegy_guestapp_HookTarget_installHooks},
+        {"removeHooks", "()Z", (void *) Java_com_elegy_guestapp_HookTarget_removeHooks},
+    };
+    int rc = (*env)->RegisterNatives(env, target, methods, 3);
+    __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "HOOK_REGISTER rc=%d", rc);
+    return rc == 0 ? JNI_TRUE : JNI_FALSE;
 }

@@ -194,6 +194,18 @@ public class MainActivity extends Activity {
                     android.util.Log.e("GuestApp", "GUEST_AFFINITY_FAIL " + i, t);
                 }
             }
+            try {
+                HookTarget ht = new HookTarget();
+                int before = ht.value();
+                boolean inst = HookTarget.installHooks();
+                int during = ht.value();
+                boolean rem = HookTarget.removeHooks();
+                int after = ht.value();
+                Log.i("GuestApp", "GUEST_HOOK before=" + before + " install=" + inst
+                        + " during=" + during + " remove=" + rem + " after=" + after);
+            } catch (Throwable t) {
+                Log.e("GuestApp", "GUEST_HOOK_FAIL", t);
+            }
             MediaProbe.run(this, "GUEST_MEDIA");
             WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
             WebViewProbe.concurrent(this, "GUEST_WEBVIEW_MAIN", 8);

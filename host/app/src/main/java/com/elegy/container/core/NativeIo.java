@@ -43,6 +43,16 @@ public final class NativeIo {
     /** L5 属性探针：经 PLT 调用 __system_property_get，返回读到的值。 */
     public static native String nativePropProbe(String name);
 
+    /** L3：注册原始 native 实现 / 安装替换 / 卸载恢复。 */
+    public static native boolean nativeEnsureHookTarget(Class<?> target);
+
+    public static native boolean nativeInstallHook(Class<?> target);
+
+    public static native boolean nativeRemoveHook(Class<?> target);
+
+    /** 在宿主侧把 value/installHooks/removeHooks 注册到客体 HookTarget 类。 */
+    public static native boolean nativeRegisterHookTarget(Class<?> target);
+
     /** 只读 ArtMethod 布局探测：返回可执行区间内的疑似 entry 偏移。 */
     public static native String nativeArtProbe(java.lang.reflect.Method m);
 }
