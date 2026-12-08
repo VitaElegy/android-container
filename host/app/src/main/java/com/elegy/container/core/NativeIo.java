@@ -43,6 +43,9 @@ public final class NativeIo {
     /** L5 属性探针：经 PLT 调用 __system_property_get，返回读到的值。 */
     public static native String nativePropProbe(String name);
 
+    /** L4 时钟同源探针：虚拟/真实 MONOTONIC 差值。 */
+    public static native String nativeClockProbe();
+
     /** L3：注册原始 native 实现 / 安装替换 / 卸载恢复。 */
     public static native boolean nativeEnsureHookTarget(Class<?> target);
 

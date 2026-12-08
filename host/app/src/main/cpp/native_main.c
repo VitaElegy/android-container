@@ -1,4 +1,7 @@
 #include <jni.h>
+#include <time.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <android/log.h>
 #include <dlfcn.h>
 #include <android/log.h>
@@ -282,4 +285,24 @@ Java_com_elegy_container_core_NativeIo_nativeRegisterHookTarget(JNIEnv *env, jcl
     int rc = (*env)->RegisterNatives(env, target, methods, 3);
     __android_log_print(ANDROID_LOG_INFO, "ContainerNative", "HOOK_REGISTER rc=%d", rc);
     return rc == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_elegy_container_core_NativeIo_nativeClockProbe(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    char out[256];
+    void *h = dlopen("libhooktest.so", RTLD_NOW);
+    long long virt = -1, real = -1;
+    if (h != NULL) {
+        long long (*f)(int) = (long long (*)(int)) dlsym(h, "ht_clock_ns");
+        if (f != NULL) virt = f(CLOCK_MONOTONIC);
+        dlclose(h);
+    }
+    struct timespec ts;
+    if (syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts) == 0) {
+        real = (long long) ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    }
+    snprintf(out, sizeof(out), "virt=%lld real=%lld delta_ms=%lld",
+             virt, real, (virt - real) / 1000000LL);
+    return (*env)->NewStringUTF(env, out);
 }

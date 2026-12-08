@@ -8,6 +8,7 @@
 
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <time.h>
 #include <fcntl.h>
 #include <dlfcn.h>
 #include <link.h>
@@ -273,4 +274,10 @@ extern int __system_property_get(const char *name, char *value);
 
 int ht_getprop(const char *name, char *value) {
     return __system_property_get(name, value);
+}
+
+long long ht_clock_ns(int id) {
+    struct timespec ts;
+    if (clock_gettime((clockid_t) id, &ts) != 0) return -1;
+    return (long long) ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }

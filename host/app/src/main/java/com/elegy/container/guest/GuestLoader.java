@@ -994,6 +994,7 @@ public final class GuestLoader {
             log("ART_SHIM ok=" + com.elegy.container.core.NativeIo.nativeArtShimTest());
             log("PROP model=" + com.elegy.container.core.NativeIo.nativePropProbe(
                     "ro.product.model"));
+            log("CLOCK " + com.elegy.container.core.NativeIo.nativeClockProbe());
             com.elegy.container.guest.BuildOverride.apply();
             // 同步 seccomp 探针会阻塞客体启动，改为按需调用；启动路径不执行。
             log("BINDER_SIG_SELFTEST ok="

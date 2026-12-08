@@ -511,6 +511,39 @@ static int hook_system_property_get(const char *name, char *value) {
     return real_system_property_get(name, value);
 }
 
+
+/* L4 时钟同源：debug.container.clock_offset_ms 设置后，对
+ * CLOCK_MONOTONIC/CLOCK_BOOTTIME 叠加固定偏移，供虚拟传感器/轨迹使用。 */
+static int (*real_clock_gettime)(clockid_t, struct timespec *);
+static long long g_clock_offset_ns;
+static int g_clock_offset_loaded;
+
+static long long clock_offset_ns(void) {
+    if (!g_clock_offset_loaded) {
+        g_clock_offset_loaded = 1;
+        char buf[32] = {0};
+        if (real_system_property_get != NULL
+                && real_system_property_get("debug.container.clock_offset_ms", buf) > 0) {
+            long ms = strtol(buf, NULL, 10);
+            if (ms > 0 && ms < 3600000L) g_clock_offset_ns = ms * 1000000LL;
+        }
+    }
+    return g_clock_offset_ns;
+}
+
+static int hook_clock_gettime(clockid_t id, struct timespec *tp) {
+    int rc = real_clock_gettime != NULL ? real_clock_gettime(id, tp) : -1;
+    if (rc == 0 && tp != NULL && (id == CLOCK_MONOTONIC || id == CLOCK_BOOTTIME)) {
+        long long off = clock_offset_ns();
+        if (off > 0) {
+            long long ns = (long long) tp->tv_sec * 1000000000LL + tp->tv_nsec + off;
+            tp->tv_sec = (time_t) (ns / 1000000000LL);
+            tp->tv_nsec = (long) (ns % 1000000000LL);
+        }
+    }
+    return rc;
+}
+
 static const HookEntry kHooks[] = {
         {"open",           (void *) hook_open},
         {"openat",         (void *) hook_openat},
@@ -543,6 +576,7 @@ static const HookEntry kHooks[] = {
         {"realpath",       (void *) hook_realpath},
         {"__realpath_chk", (void *) hook_realpath_chk},
         {"__system_property_get", (void *) hook_system_property_get},
+        {"clock_gettime",  (void *) hook_clock_gettime},
         {"dl_iterate_phdr", (void *) hook_dl_iterate_phdr},
         {"dlopen",         (void *) hook_dlopen},
         {"android_dlopen_ext", (void *) hook_android_dlopen_ext},
@@ -2843,6 +2877,8 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
 
         real_system_property_get = (int (*)(const char *, char *))
                 dlsym(RTLD_DEFAULT, "__system_property_get");
+        real_clock_gettime = (int (*)(clockid_t, struct timespec *))
+                dlsym(RTLD_DEFAULT, "clock_gettime");
         if (real_system_property_get == NULL) {
             LOGW("io_hook __system_property_get unresolved; hook will pass through");
         }
