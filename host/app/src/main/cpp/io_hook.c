@@ -498,6 +498,9 @@ static int hook_dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *)
 static int (*real_system_property_get)(const char *, char *);
 
 static int hook_system_property_get(const char *name, char *value) {
+    if (!__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) {
+        return real_system_property_get != NULL ? real_system_property_get(name, value) : 0;
+    }
     if (name != NULL && value != NULL && strcmp(name, "ro.product.model") == 0) {
         const char *virtual = "GuestModel";
         size_t n = strlen(virtual);
@@ -2835,6 +2838,10 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
 
         real_system_property_get = (int (*)(const char *, char *))
                 dlsym(RTLD_DEFAULT, "__system_property_get");
+        if (real_system_property_get == NULL) {
+            LOGW("io_hook __system_property_get unresolved; hook will pass through");
+        }
+        /* 注：SystemProperties.get 走 find+read_callback，本钩子只覆盖 __system_property_get。 */
         real_dl_iterate_phdr = (int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *))
                 dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
         real_dlopen = (void *(*)(const char *, int)) dlsym(RTLD_DEFAULT, "dlopen");

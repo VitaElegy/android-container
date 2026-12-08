@@ -4,7 +4,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.StandardOpenOption;
 import java.util.Properties;
 
 /**
@@ -52,7 +55,20 @@ public final class VirtualConfigStore {
     }
 
     /** 原子写入新版本；返回提交后的版本号。 */
-    public synchronized Snapshot apply(String payload) throws IOException {
+    public Snapshot apply(String payload) throws IOException {
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("config dir unavailable: " + parent);
+        }
+        File lockFile = new File(parent, file.getName() + ".lock");
+        try (FileChannel ch = FileChannel.open(lockFile.toPath(),
+                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock ignored = ch.lock()) {
+            return applyLocked(payload);
+        }
+    }
+
+    private synchronized Snapshot applyLocked(String payload) throws IOException {
         Snapshot old = read();
         long now = System.currentTimeMillis();
         long version = Math.max(old.version + 1, now);

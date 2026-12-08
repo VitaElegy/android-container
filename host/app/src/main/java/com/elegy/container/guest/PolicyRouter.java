@@ -59,7 +59,8 @@ public final class PolicyRouter {
 
             @Override
             public void onActivityDestroyed(Activity a) {
-                if (a != null && !a.isChangingConfigurations()) detach(a);
+                // 配置变更也必须出表，否则静态表强持有旧 Activity 且计数不归零。
+                detach(a);
             }
         };
         app.registerActivityLifecycleCallbacks(sCallbacks);
@@ -94,6 +95,7 @@ public final class PolicyRouter {
         if (INSTANCES.remove(a) == null) return;
         int left = countForKey(k);
         Log.i(TAG, "POLICY_DETACH " + k + " instances=" + left
-                + (left == 0 ? " released" : " retained"));
+                + (left == 0 ? " released" : " retained")
+                + (a.isChangingConfigurations() ? " configChange" : ""));
     }
 }
