@@ -68,6 +68,11 @@ public final class NativeIo {
     /** L4：注册客体虚拟音频入口（start/stop/read）。 */
     public static native boolean nativeRegisterAudio(Class<?> target);
 
+    /** L4 synthetic PCM sessions owned by the standard audio API bridge. */
+    public static native long nativeAudioOpen(int sampleRate);
+    public static native void nativeAudioClose(long session);
+    public static native int nativeAudioRead(long session, short[] out, int frames);
+
     /** L4：注册客体虚拟相机入口（start/stop/size/read）。 */
     public static native boolean nativeRegisterCamera(Class<?> target);
 

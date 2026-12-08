@@ -518,6 +518,31 @@ Java_com_elegy_container_core_NativeIo_nativeRegisterAudio(JNIEnv *env, jclass c
     return (*env)->RegisterNatives(env, target, methods, 3) == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_elegy_container_core_NativeIo_nativeAudioOpen(JNIEnv *env, jclass c, jint sample_rate) {
+    (void) env; (void) c;
+    return (jlong) container_audio_session_open(sample_rate);
+}
+
+JNIEXPORT void JNICALL
+Java_com_elegy_container_core_NativeIo_nativeAudioClose(JNIEnv *env, jclass c, jlong session) {
+    (void) env; (void) c;
+    if (session > 0) container_audio_session_close((uint64_t) session);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_elegy_container_core_NativeIo_nativeAudioRead(JNIEnv *env, jclass c, jlong session,
+                                                      jshortArray out, jint frames) {
+    (void) c;
+    int16_t scratch[2048];
+    if (session <= 0 || out == NULL || frames <= 0
+            || frames > (jint) (sizeof(scratch) / sizeof(scratch[0]))
+            || (*env)->GetArrayLength(env, out) < frames) return 0;
+    struct jni_audio_delivery delivery = {env, out};
+    return container_audio_session_read((uint64_t) session, scratch, frames,
+                                        deliver_audio, &delivery);
+}
+
 struct jni_camera_delivery {
     JNIEnv *env;
     jbyteArray out;

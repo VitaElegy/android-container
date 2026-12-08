@@ -104,13 +104,16 @@ struct audio_result {
     int16_t data[AUDIO_FRAMES];
     int frames;
     int block;
+    uint64_t session;
 };
 
 static void *audio_read(void *arg) {
     struct audio_result *out = arg;
     int16_t scratch[AUDIO_FRAMES];
     block_once = out->block;
-    out->frames = container_audio_read(scratch, AUDIO_FRAMES, audio_sink, out->data);
+    out->frames = out->session
+            ? container_audio_session_read(out->session, scratch, AUDIO_FRAMES, audio_sink, out->data)
+            : container_audio_read(scratch, AUDIO_FRAMES, audio_sink, out->data);
     return NULL;
 }
 
@@ -168,10 +171,49 @@ static void test_audio(void) {
     container_audio_stop();
 }
 
+static void test_audio_sessions(void) {
+    uint64_t a = container_audio_session_open(48000);
+    uint64_t b = container_audio_session_open(48000);
+    uint64_t c = container_audio_session_open(44100);
+    assert(a && b && c && a != b && b != c);
+    assert(!container_audio_session_open(0));
+    struct audio_result first = {.session = a}, second = {.session = b}, other = {.session = c};
+    audio_read(&first);
+    audio_read(&second);
+    audio_read(&other);
+    assert(first.frames == AUDIO_FRAMES && second.frames == AUDIO_FRAMES && other.frames == AUDIO_FRAMES);
+    assert(!memcmp(first.data, second.data, sizeof(first.data)));
+    assert(memcmp(first.data, other.data, sizeof(first.data)));
+
+    in_generator = resume_generator = 0;
+    struct audio_result stale = {.session = a, .block = 1};
+    pthread_t reader;
+    assert(!pthread_create(&reader, NULL, audio_read, &stale));
+    wait_until_reserved();
+    container_audio_session_close(a);
+    container_audio_stop(); // Legacy state cannot cancel any independent session.
+    uint64_t d = container_audio_session_open(48000);
+    assert(d && d != a);
+    struct audio_result restarted = {.session = d};
+    audio_read(&restarted);
+    assert(restarted.frames == AUDIO_FRAMES && !memcmp(first.data, restarted.data, sizeof(first.data)));
+    resume();
+    assert(!pthread_join(reader, NULL));
+    assert(stale.frames == 0 && stale.data[1] == 0);
+
+    audio_read(&second);
+    assert(second.frames == AUDIO_FRAMES && memcmp(first.data, second.data, sizeof(first.data)));
+    container_audio_session_close(b);
+    container_audio_session_close(c);
+    container_audio_session_close(d);
+    container_audio_session_close(a); // stale closes are harmless
+}
+
 int main(void) {
     alarm(10);
     test_camera();
     test_audio();
-    puts("PASS media hub generation, NV21 dimensions and audio interval isolation");
+    test_audio_sessions();
+    puts("PASS media hub generation, NV21 dimensions and audio interval/session isolation");
     return 0;
 }
