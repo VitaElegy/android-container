@@ -19,12 +19,17 @@ import com.android.tools.smali.dexlib2.rewriter.DexRewriter;
 import com.android.tools.smali.dexlib2.rewriter.Rewriter;
 import com.android.tools.smali.dexlib2.rewriter.RewriterModule;
 import com.android.tools.smali.dexlib2.rewriter.Rewriters;
+import com.android.tools.smali.dexlib2.writer.io.FileDataStore;
 import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore;
 import com.android.tools.smali.dexlib2.writer.pool.DexPool;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -35,10 +40,15 @@ import java.util.Set;
 /** Same-width invoke adaptation. One logical APK DEX in, one logical DEX out. */
 final class DexCallSiteRewriter {
     private final Map<MethodReference, Rule> redirects;
+    private final Map<Rule, String> ruleTags;
     private final Set<String> owners;
     private final boolean generatesThunks;
 
     DexCallSiteRewriter(List<Rule> rules) {
+        this(rules, Collections.emptyMap());
+    }
+
+    DexCallSiteRewriter(List<Rule> rules, Map<Rule, String> tags) {
         Map<MethodReference, Rule> methods = new HashMap<>();
         Set<String> types = new HashSet<>();
         for (Rule rule : rules) {
@@ -48,8 +58,13 @@ final class DexCallSiteRewriter {
             types.add(rule.source.getDefiningClass());
         }
         redirects = Map.copyOf(methods);
+        ruleTags = tags == null || tags.isEmpty() ? Collections.emptyMap() : Map.copyOf(tags);
         owners = Set.copyOf(types);
         generatesThunks = rules.stream().anyMatch(rule -> rule.target == null);
+    }
+
+    List<Rule> rules() {
+        return List.copyOf(redirects.values());
     }
 
     static final class Rule {
@@ -82,15 +97,29 @@ final class DexCallSiteRewriter {
         final ByteBuffer buffer;
         final int sites;
         final int unsupportedVersion;
+        final boolean overflowed;
+        final Map<String, Integer> sitesByTag;
 
         Result(ByteBuffer buffer, int sites, int unsupportedVersion) {
+            this(buffer, sites, unsupportedVersion, false, Collections.emptyMap());
+        }
+
+        Result(ByteBuffer buffer, int sites, int unsupportedVersion, boolean overflowed,
+               Map<String, Integer> sitesByTag) {
             this.buffer = buffer;
             this.sites = sites;
             this.unsupportedVersion = unsupportedVersion;
+            this.overflowed = overflowed;
+            this.sitesByTag = sitesByTag;
         }
     }
 
     Result rewrite(ByteBuffer input) throws IOException {
+        return rewrite(input, null);
+    }
+
+    Result rewrite(ByteBuffer input, File tempDir) throws IOException {
+        if (redirects.isEmpty()) return new Result(input, 0, 0);
         ByteBuffer view = input.slice();
         int version = DexCallSiteScanner.version(view);
         if (version != 35 && version != 37 && version != 38 && version != 39 && version != 40) {
@@ -117,6 +146,7 @@ final class DexCallSiteRewriter {
         if (!candidate) return new Result(input, 0, 0);
 
         int sites = 0;
+        Map<String, Integer> tagCounts = ruleTags.isEmpty() ? Collections.emptyMap() : new HashMap<>();
         Set<String> affected = new HashSet<>();
         for (ClassDef cls : source.getClasses()) {
             int previous = sites;
@@ -125,7 +155,14 @@ final class DexCallSiteRewriter {
                 MethodImplementation code = method.getImplementation();
                 if (code == null) continue;
                 for (Instruction insn : code.getInstructions()) {
-                    if (rule(insn) != null) sites++;
+                    Rule matched = rule(insn);
+                    if (matched != null) {
+                        sites++;
+                        if (!ruleTags.isEmpty()) {
+                            String tag = ruleTags.get(matched);
+                            if (tag != null) tagCounts.merge(tag, 1, Integer::sum);
+                        }
+                    }
                 }
             }
             if (sites != previous) affected.add(cls.getType());
@@ -138,19 +175,58 @@ final class DexCallSiteRewriter {
         }
         if (pool.hasOverflowed() || pool.typeSection.getItemCount() > 0xffff
                 || pool.protoSection.getItemCount() > 0xffff) {
-            throw new IOException("DEX invoke adaptation exceeds id limits");
+            return new Result(input, 0, 0, true, Collections.emptyMap());
         }
-        MemoryDataStore data = new MemoryDataStore();
-        pool.writeTo(data);
-        byte[] output = data.getBuffer();
-        if (version == 40) {
-            // Neither the SHA-1 (offset 32 onwards) nor Adler32 (offset 12 onwards) covers the magic.
-            output[5] = '4';
-            output[6] = '0';
+        // Release source/input references before serializing to minimize peak Dalvik heap.
+        source = null;
+        bytes = null;
+        ByteBuffer rewritten;
+        if (tempDir != null) {
+            File tmp = File.createTempFile("dex_adapt_", ".dex", tempDir);
+            try {
+                FileDataStore store = new FileDataStore(tmp);
+                try {
+                    pool.writeTo(store);
+                } finally {
+                    store.close();
+                }
+                pool = null;
+                long size = tmp.length();
+                if (size <= 0 || size > Integer.MAX_VALUE) {
+                    throw new IOException("invalid rewritten DEX size " + size);
+                }
+                rewritten = ByteBuffer.allocateDirect((int) size);
+                try (FileChannel ch = FileChannel.open(tmp.toPath(), StandardOpenOption.READ)) {
+                    while (rewritten.hasRemaining()) {
+                        if (ch.read(rewritten) < 0) break;
+                    }
+                }
+                if (rewritten.hasRemaining()) {
+                    throw new IOException("truncated rewritten DEX");
+                }
+                if (version == 40) {
+                    // Neither the SHA-1 (offset 32 onwards) nor Adler32 (offset 12 onwards) covers the magic.
+                    rewritten.put(5, (byte) '4');
+                    rewritten.put(6, (byte) '0');
+                }
+                rewritten.flip();
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
+        } else {
+            MemoryDataStore data = new MemoryDataStore();
+            pool.writeTo(data);
+            pool = null;
+            byte[] output = data.getBuffer();
+            if (version == 40) {
+                output[5] = '4';
+                output[6] = '0';
+            }
+            rewritten = ByteBuffer.allocateDirect(data.getSize());
+            rewritten.put(output, 0, data.getSize()).flip();
         }
-        ByteBuffer rewritten = ByteBuffer.allocateDirect(data.getSize());
-        rewritten.put(output, 0, data.getSize()).flip();
-        return new Result(rewritten, sites, 0);
+        return new Result(rewritten, sites, 0, false, tagCounts);
     }
 
     private ClassDef rewriteClass(ClassDef cls) {

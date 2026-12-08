@@ -205,7 +205,11 @@ public final class GuestLoader {
             VirtualConfiguration config = readConfiguration(hostCtx);
             boolean policyProbe = com.elegy.container.BuildConfig.ENABLE_LOC_DEBUG_UI
                     && com.elegy.container.core.DebugFlags.on("debug.container.l3l5_probe");
-            GuestDexAdapters.rewrite(dexBuffers, PolicyDexRules.create(config.payload(), policyProbe));
+            boolean hasCustomPolicy = config.payload().contains("policyMethod=");
+            boolean allAdapters = com.elegy.container.BuildConfig.ENABLE_LOC_DEBUG_UI
+                    && ("com.elegy.guestapp".equals(pkg) || "com.elegy.guestapp2".equals(pkg));
+            GuestDexAdapters.rewrite(dexBuffers, PolicyDexRules.create(config.payload(), policyProbe),
+                    hostCtx.getCacheDir(), allAdapters, hasCustomPolicy);
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
                     resourceParent);

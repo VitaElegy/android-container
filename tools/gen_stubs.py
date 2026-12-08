@@ -82,6 +82,7 @@ HEADER = """<?xml version="1.0" encoding="utf-8"?>
         android:name=".ContainerApp"
         android:allowBackup="false"
         android:label="容器实验台"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.Container">
