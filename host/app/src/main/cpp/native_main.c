@@ -582,3 +582,13 @@ Java_com_elegy_container_core_NativeIo_nativeCameraRead(JNIEnv *env, jclass c, j
     free(buf);
     return n;
 }
+
+extern const char *container_seccomp_probe2(char *, size_t);
+
+JNIEXPORT jstring JNICALL
+Java_com_elegy_container_core_NativeIo_nativeSeccompProbe2(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    char buf[256];
+    container_seccomp_probe2(buf, sizeof(buf));
+    return (*env)->NewStringUTF(env, buf);
+}

@@ -48,6 +48,10 @@ public class DebugActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         maybeSetVirtualConfig();
+        if (getIntent() != null && getIntent().getBooleanExtra("seccomp_probe", false)) {
+            new Thread(() -> Log.i(TAG, "SECCOMP2 "
+                    + com.elegy.container.core.NativeIo.nativeSeccompProbe2())).start();
+        }
         super.onCreate(savedInstanceState);
         if (!HostControl.requireTrustedActivityIngress(this, "DebugActivity")) {
             return;

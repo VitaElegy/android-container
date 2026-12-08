@@ -1,6 +1,5 @@
-/* UNSAFE-UNTIL-FIXED: 监督线程在装过滤器之后创建，会继承过滤器；
- * 超时后工作线程仍可能持有栈上 probe_state（UAF），listener 未关闭。
- * 冷启动不调用本探针；启用前必须先完成堆所有权与监督端隔离改造。 */
+/* API 36 seccomp 边界探针 v2：监督线程在装过滤器之前创建（不继承过滤器），
+ * 堆状态 + 条件变量交接；ADDFD 与 CONTINUE 各用一次独立请求验证。 */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -9,12 +8,24 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
-#include <time.h>
 #include <unistd.h>
+
+typedef struct {
+    int listen_fd;
+    int ready;          /* main 已装好过滤器 */
+    int done;
+    int notify_ok;
+    int addfd_ok;
+    int continue_ok;
+    pid_t self;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+} probe_ctx;
 
 static int install_notify(int *listen_fd) {
     struct sock_filter filter[] = {
@@ -32,91 +43,98 @@ static int install_notify(int *listen_fd) {
     return 0;
 }
 
-typedef struct {
-    int lfd;
-    int ok_notif, ok_addfd, ok_continue;
-} child_ctx;
-
 static void *supervisor(void *arg) {
-    child_ctx *c = (child_ctx *) arg;
-    struct seccomp_notif req;
-    memset(&req, 0, sizeof(req));
-    if (ioctl(c->lfd, SECCOMP_IOCTL_NOTIF_RECV, &req) != 0) return NULL;
-    if (req.data.nr != __NR_openat) return NULL;
-    c->ok_notif = 1;
-    int src = open("/system/etc/hosts", O_RDONLY | O_CLOEXEC);
-    if (src >= 0) {
-        struct seccomp_notif_addfd addfd;
-        memset(&addfd, 0, sizeof(addfd));
-        addfd.id = req.id;
-        addfd.flags = SECCOMP_ADDFD_FLAG_SEND;
-        addfd.srcfd = (unsigned) src;
-        addfd.newfd_flags = O_CLOEXEC;
-        int fd = ioctl(c->lfd, SECCOMP_IOCTL_NOTIF_ADDFD, &addfd);
-        if (fd >= 0) { c->ok_addfd = 1; close(fd); }
-        close(src);
-    }
-    struct seccomp_notif_resp resp;
-    memset(&resp, 0, sizeof(resp));
-    resp.id = req.id;
-    resp.flags = SECCOMP_USER_NOTIF_FLAG_CONTINUE;
-    if (ioctl(c->lfd, SECCOMP_IOCTL_NOTIF_SEND, &resp) == 0) c->ok_continue = 1;
-    return NULL;
-}
+    probe_ctx *c = (probe_ctx *) arg;
+    pthread_mutex_lock(&c->mu);
+    while (!c->ready && !c->done) pthread_cond_wait(&c->cv, &c->mu);
+    pthread_mutex_unlock(&c->mu);
+    if (c->listen_fd < 0) return NULL;
 
-typedef struct {
-    int done;
-    child_ctx child;
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
-} probe_state;
-
-static void *filter_thread(void *arg) {
-    probe_state *st = (probe_state *) arg;
-    int lfd = -1;
-    if (install_notify(&lfd) == 0) {
-        st->child.lfd = lfd;
-        pthread_t th;
-        if (pthread_create(&th, NULL, supervisor, &st->child) == 0) {
-            int fd = open("/system/etc/hosts", O_RDONLY | O_CLOEXEC);
-            if (fd >= 0) close(fd);
-            pthread_join(th, NULL);
+    for (int i = 0; i < 2; i++) {
+        struct seccomp_notif req;
+        memset(&req, 0, sizeof(req));
+        if (ioctl(c->listen_fd, SECCOMP_IOCTL_NOTIF_RECV, &req) != 0) break;
+        if (req.pid != (unsigned) c->self || req.data.nr != __NR_openat) { i--; continue; }
+        if (i == 0) {
+            c->notify_ok = 1;
+            int src = open("/system/etc/hosts", O_RDONLY | O_CLOEXEC);
+            if (src >= 0) {
+                struct seccomp_notif_addfd addfd;
+                memset(&addfd, 0, sizeof(addfd));
+                addfd.id = req.id;
+                addfd.flags = SECCOMP_ADDFD_FLAG_SEND;
+                addfd.srcfd = (unsigned) src;
+                addfd.newfd_flags = O_CLOEXEC;
+                int fd = ioctl(c->listen_fd, SECCOMP_IOCTL_NOTIF_ADDFD, &addfd);
+                if (fd >= 0) { c->addfd_ok = 1; close(fd); }
+                close(src);
+            }
+            if (!c->addfd_ok) {
+                struct seccomp_notif_resp resp;
+                memset(&resp, 0, sizeof(resp));
+                resp.id = req.id;
+                resp.flags = SECCOMP_USER_NOTIF_FLAG_CONTINUE;
+                if (ioctl(c->listen_fd, SECCOMP_IOCTL_NOTIF_SEND, &resp) == 0) c->continue_ok = 1;
+            }
+        } else {
+            c->notify_ok++;
+            struct seccomp_notif_resp resp;
+            memset(&resp, 0, sizeof(resp));
+            resp.id = req.id;
+            resp.flags = SECCOMP_USER_NOTIF_FLAG_CONTINUE;
+            if (ioctl(c->listen_fd, SECCOMP_IOCTL_NOTIF_SEND, &resp) == 0) c->continue_ok = 1;
         }
     }
-    pthread_mutex_lock(&st->mu);
-    st->done = 1;
-    pthread_cond_broadcast(&st->cv);
-    pthread_mutex_unlock(&st->mu);
     return NULL;
 }
 
-const char *container_seccomp_probe(char *out, size_t cap) {
+const char *container_seccomp_probe2(char *out, size_t cap) {
     if (syscall(__NR_seccomp, SECCOMP_GET_ACTION_AVAIL, 0,
                 (void *) &(uint32_t){SECCOMP_RET_USER_NOTIF}) != 0) {
         snprintf(out, cap, "user_notif=unavailable errno=%d", errno);
         return out;
     }
-    probe_state st;
-    memset(&st, 0, sizeof(st));
-    pthread_mutex_init(&st.mu, NULL);
-    pthread_cond_init(&st.cv, NULL);
-    pthread_t t;
-    if (pthread_create(&t, NULL, filter_thread, &st) != 0) {
-        snprintf(out, cap, "user_notif=ok thread_create_failed");
+    probe_ctx *c = (probe_ctx *) calloc(1, sizeof(*c));
+    if (c == NULL) { snprintf(out, cap, "oom"); return out; }
+    c->listen_fd = -1;
+    c->self = getpid();
+    pthread_mutex_init(&c->mu, NULL);
+    pthread_cond_init(&c->cv, NULL);
+
+    pthread_t th;
+    if (pthread_create(&th, NULL, supervisor, c) != 0) {
+        free(c);
+        snprintf(out, cap, "user_notif=ok supervisor_create_failed");
         return out;
     }
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_sec += 6;
-    pthread_mutex_lock(&st.mu);
-    while (!st.done) {
-        if (pthread_cond_timedwait(&st.cv, &st.mu, &ts) == ETIMEDOUT) break;
+    int lfd = -1;
+    int rc = install_notify(&lfd);
+    pthread_mutex_lock(&c->mu);
+    c->listen_fd = lfd;
+    c->ready = 1;
+    pthread_cond_broadcast(&c->cv);
+    pthread_mutex_unlock(&c->mu);
+    if (rc == 0) {
+        int a = open("/system/etc/hosts", O_RDONLY | O_CLOEXEC);
+        if (a >= 0) close(a);
+        int b = open("/system/etc/hosts", O_RDONLY | O_CLOEXEC);
+        if (b >= 0) close(b);
     }
-    int done = st.done;
-    int n = st.child.ok_notif, f = st.child.ok_addfd, c = st.child.ok_continue;
-    pthread_mutex_unlock(&st.mu);
-    if (done) pthread_join(t, NULL);
-    snprintf(out, cap, "user_notif=ok thread=%s openat_notify=%d addfd=%d continue=%d",
-             done ? "done" : "timeout", n, f, c);
+    pthread_join(th, NULL);
+    pthread_mutex_lock(&c->mu);
+    c->done = 1;
+    pthread_cond_broadcast(&c->cv);
+    pthread_mutex_unlock(&c->mu);
+    if (lfd >= 0) close(lfd);
+    snprintf(out, cap, "user_notif=ok setup=%s notify=%d addfd=%d continue=%d",
+             rc == 0 ? "ok" : "fail", c->notify_ok, c->addfd_ok, c->continue_ok);
+    pthread_mutex_destroy(&c->mu);
+    pthread_cond_destroy(&c->cv);
+    free(c);
     return out;
+}
+
+/* 兼容旧 JNI 入口。 */
+const char *container_seccomp_probe(char *out, size_t cap) {
+    return container_seccomp_probe2(out, cap);
 }
