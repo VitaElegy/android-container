@@ -181,3 +181,18 @@ Java_com_elegy_container_core_NativeIo_nativePropProbe(JNIEnv *env, jclass clazz
     (*env)->ReleaseStringUTFChars(env, name, n);
     return (*env)->NewStringUTF(env, value);
 }
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_container_guest_BuildOverride_nativeSetBuildField(JNIEnv *env, jclass clazz,
+                                                                 jstring field, jstring value) {
+    (void) clazz;
+    if (field == NULL || value == NULL) return JNI_FALSE;
+    jclass build = (*env)->FindClass(env, "android/os/Build");
+    if (build == NULL) return JNI_FALSE;
+    const char *name = (*env)->GetStringUTFChars(env, field, NULL);
+    jfieldID fid = (*env)->GetStaticFieldID(env, build, name, "Ljava/lang/String;");
+    (*env)->ReleaseStringUTFChars(env, field, name);
+    if (fid == NULL) return JNI_FALSE;
+    (*env)->SetStaticObjectField(env, build, fid, value);
+    return JNI_TRUE;
+}
