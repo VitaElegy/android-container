@@ -12,9 +12,11 @@ import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ServiceInfo;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -52,6 +54,11 @@ final class ActivityManagerProxy implements InvocationHandler {
 
     private final java.util.WeakHashMap<IBinder, java.lang.ref.WeakReference<Object>> mWrapped =
             new java.util.WeakHashMap<>();
+
+    // OEM acquisitions can report death through the regular AMS proxy. Keep tokens
+    // recognizable for late callbacks, without retaining discarded framework holders.
+    private static final java.util.Map<IBinder, Runnable> syntheticConnections =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
 
     // AMS orders a bind before its unbind. Preserve that order across deferred calls,
     // including callers unbinding from another thread before the cold slot is ready.
@@ -99,6 +106,14 @@ final class ActivityManagerProxy implements InvocationHandler {
                 }
             }
         }
+        if (("unstableProviderDied".equals(name) || "removeContentProvider".equals(name)
+                || "refContentProvider".equals(name)) && args != null && args.length > 0) {
+            Runnable invalidate = syntheticConnections.get(args[0]);
+            if (invalidate != null) {
+                if ("unstableProviderDied".equals(name)) invalidate.run();
+                return method.getReturnType() == boolean.class ? Boolean.TRUE : null;
+            }
+        }
         boolean regularProvider = "getContentProvider".equals(name) && args != null && args.length == 5;
         boolean externalProvider = "getContentProviderExternal".equals(name) && args != null && args.length == 4;
         if (regularProvider || externalProvider) {
@@ -139,7 +154,9 @@ final class ActivityManagerProxy implements InvocationHandler {
         }
         ComponentName logicalService = rewriteServiceRecord(name, args);
         boolean rewritten = logicalService != null;
-        boolean pending = rewritePendingIntents(name, args);
+        PendingRewrite pendingRoute = rewritePendingIntents(name, args);
+        if (pendingRoute == PendingRewrite.MISSING) return null;
+        boolean pending = pendingRoute == PendingRewrite.REWRITTEN;
         rewritten |= pending;
         if (args != null) {
             for (int i = 0; i < args.length; i++) {
@@ -271,14 +288,33 @@ final class ActivityManagerProxy implements InvocationHandler {
             int flags = (Integer) args[flagsIndex];
             int explicit = Context.RECEIVER_EXPORTED | Context.RECEIVER_NOT_EXPORTED
                     | Context.RECEIVER_VISIBLE_TO_INSTANT_APPS;
-            if ((flags & explicit) == 0) args[flagsIndex] = flags | Context.RECEIVER_NOT_EXPORTED;
+            if ((flags & explicit) == 0 && !(args[i + 1] instanceof IntentFilter filter
+                    && onlyProtectedBroadcasts(filter))) {
+                args[flagsIndex] = flags | Context.RECEIVER_NOT_EXPORTED;
+            }
             return;
         }
     }
 
-    private boolean rewritePendingIntents(String name, Object[] args) {
+    private static boolean onlyProtectedBroadcasts(IntentFilter filter) {
+        if (filter.countActions() == 0) return false;
+        try {
+            Object pm = HiddenApi.callStatic("android.app.ActivityThread", "getPackageManager", new Class<?>[0]);
+            for (int i = 0; i < filter.countActions(); i++) {
+                if (!Boolean.TRUE.equals(HiddenApi.call(pm, null, "isProtectedBroadcast",
+                        new Class<?>[]{String.class}, filter.getAction(i)))) return false;
+            }
+            return true;
+        } catch (Exception | LinkageError unavailable) {
+            return false;
+        }
+    }
+
+    private enum PendingRewrite { UNCHANGED, REWRITTEN, MISSING }
+
+    private PendingRewrite rewritePendingIntents(String name, Object[] args) {
         if (!name.startsWith("getIntentSender") || args == null || args.length < 2
-                || !(args[0] instanceof Integer)) return false;
+                || !(args[0] instanceof Integer)) return PendingRewrite.UNCHANGED;
         int type = (Integer) args[0];
         for (int i = 1; i < args.length; i++) {
             if (!(args[i] instanceof Intent[])) continue;
@@ -311,7 +347,12 @@ final class ActivityManagerProxy implements InvocationHandler {
                         break;
                     case PI_SERVICE:
                     case PI_FOREGROUND_SERVICE:
-                        stub = pendingService(real);
+                        BinaryManifest.Component service = resolveGuestComponent(real, "service");
+                        if (service == null) continue;
+                        boolean lookup = i + 2 < args.length && args[i + 2] instanceof Integer flags
+                                && (flags & android.app.PendingIntent.FLAG_NO_CREATE) != 0;
+                        stub = pendingService(real, service.name, lookup);
+                        if (lookup && stub == null) return PendingRewrite.MISSING;
                         break;
                     default:
                         continue; // Includes activity result; its token already identifies the target.
@@ -330,9 +371,9 @@ final class ActivityManagerProxy implements InvocationHandler {
                             & ~(Intent.FILL_IN_COMPONENT | Intent.FILL_IN_PACKAGE | Intent.FILL_IN_SELECTOR);
                 }
             }
-            return changed;
+            return changed ? PendingRewrite.REWRITTEN : PendingRewrite.UNCHANGED;
         }
-        return false;
+        return PendingRewrite.UNCHANGED;
     }
 
     private BinaryManifest.Component resolveGuestComponent(Intent intent, String kind) {
@@ -395,10 +436,15 @@ final class ActivityManagerProxy implements InvocationHandler {
         return slot;
     }
 
-    private Intent pendingService(Intent real) {
-        BinaryManifest.Component target = resolveGuestComponent(real, "service");
+    private Intent pendingService(Intent real, String cls, boolean lookup) {
+        ServiceInfo target = declaredService(cls);
         if (target == null) return null;
-        Intent stub = serviceStub(real, target.name);
+        String process = serviceProcess(target);
+        Bundle receipt = null;
+        if (!process.equals(mRt.ai.processName)) {
+            receipt = lookup ? readyServiceProcess(process) : mRt.ensureProcessInfo(process);
+        }
+        Intent stub = serviceStub(real, target, receipt);
         if (stub == null) return null;
         stub.setIdentifier(pendingIdentifier(
                 "service", target.name, stub.getIntExtra("_c_pi_gen", -1), real));
@@ -460,7 +506,7 @@ final class ActivityManagerProxy implements InvocationHandler {
                 }
                 Object result = method.invoke(mBase, call);
                 if (result instanceof android.os.IInterface sender) {
-                    Bundle in = broadcastCaller();
+                    Bundle in = slotCaller(mRt.ai.processName);
                     in.putString("cls", target.name);
                     in.putBoolean("implicit", implicit);
                     in.putString("ticket", nonce);
@@ -491,17 +537,17 @@ final class ActivityManagerProxy implements InvocationHandler {
         }
     }
 
-    private Bundle broadcastCaller() {
+    private Bundle slotCaller(String process) {
         Bundle in = new Bundle();
         in.putString("pkg", mRt.pkg);
-        in.putString("process", mRt.ai.processName);
+        in.putString("process", process);
         in.putInt("callerSlot", mRt.slot);
         in.putInt("callerGeneration", mRt.generation);
         return in;
     }
 
     private void revokeBroadcast(IBinder sender) throws android.os.RemoteException {
-        Bundle in = broadcastCaller();
+        Bundle in = slotCaller(mRt.ai.processName);
         in.putBinder("sender", sender);
         RegistryProvider.callFromSlot(mRt.appContext, RegistryProvider.M_BROADCAST_REVOKE, null, in);
     }
@@ -537,11 +583,13 @@ final class ActivityManagerProxy implements InvocationHandler {
         String process = serviceProcess(target);
         Bundle receipt = null;
         if (!process.equals(mRt.ai.processName)) {
-            receipt = mRt.cachedProcessInfo(process);
+            boolean stop = "stopService".equals(method.getName());
+            receipt = stop ? readyServiceProcess(process) : mRt.cachedProcessInfo(process);
+            if (stop && receipt == null) return unavailable;
             boolean main = Looper.myLooper() == Looper.getMainLooper();
             CompletableFuture<Object> queued = null;
             synchronized (pendingServices) {
-                if ((main && receipt == null && !method.getName().startsWith("stopService"))
+                if ((main && receipt == null)
                         || (pendingServices.containsKey(process) && Thread.currentThread() != serviceThread)) {
                     Object[] deferred = args.clone();
                     Intent snapshot = ProxySupport.copyParcelable(intent, Intent.CREATOR);
@@ -605,7 +653,8 @@ final class ActivityManagerProxy implements InvocationHandler {
                     throw new IllegalStateException("injected dispatch failure");
                 }
                 if (target != null) {
-                    Bundle receipt = mRt.ensureProcessInfo(process);
+                    Bundle receipt = "stopService".equals(method.getName())
+                            ? readyServiceProcess(process) : mRt.ensureProcessInfo(process);
                     Intent stub = receipt == null ? null : serviceStub((Intent) args[intentIndex], target, receipt);
                     if (stub == null) {
                         if (optimistic) throw new IllegalStateException("secondary service unavailable");
@@ -689,12 +738,18 @@ final class ActivityManagerProxy implements InvocationHandler {
         return process.startsWith(":") ? mRt.pkg + process : process;
     }
 
-    private Intent serviceStub(Intent real, String cls) {
-        ServiceInfo target = declaredService(cls);
-        if (target == null) return null;
-        String process = serviceProcess(target);
-        Bundle receipt = process.equals(mRt.ai.processName) ? null : mRt.ensureProcessInfo(process);
-        return serviceStub(real, target, receipt);
+    private Bundle readyServiceProcess(String process) {
+        Bundle cached = mRt.cachedProcessInfo(process);
+        if (cached != null) return cached;
+        Bundle request = slotCaller(process);
+        request.putBoolean("readyOnly", true);
+        try {
+            Bundle reply = RegistryProvider.callFromSlot(mRt.appContext,
+                    RegistryProvider.M_ENSURE_GUEST_PROCESS, null, request);
+            return reply != null && reply.getBoolean("ok") ? reply : null;
+        } catch (android.os.RemoteException unavailable) {
+            return null;
+        }
     }
 
     private Intent serviceStub(Intent real, ServiceInfo declared, Bundle receipt) {
@@ -766,7 +821,15 @@ final class ActivityManagerProxy implements InvocationHandler {
             Object holder = type.getConstructor(android.content.pm.ProviderInfo.class).newInstance(info);
             type.getField("provider").set(holder, transport);
             type.getField("noReleaseNeeded").setBoolean(holder, true);
-            if (local == null) wrapHolderProvider(holder, false);
+            if (local == null) {
+                IBinder provider = ((android.os.IInterface) transport).asBinder();
+                Binder connection = new Binder();
+                type.getField("connection").set(holder, connection);
+                syntheticConnections.put(connection, () -> {
+                    synchronized (mWrapped) { mWrapped.remove(provider); }
+                });
+                wrapHolderProvider(holder, false);
+            }
             return holder;
         } catch (Exception e) {
             Log.w(TAG, "GUEST_CP_ACQUIRE_FAIL", e);
@@ -861,9 +924,12 @@ final class ActivityManagerProxy implements InvocationHandler {
         Bundle route = mRt.resolveCrossGuestActivity(real, resolvedType);
         boolean matched = route != null && route.getBoolean("matched");
         if (route == null || !route.getBoolean("ok")) {
-            if (!matched && !mRt.isKnownVirtualGuest(targetPkg)) return null;
             String error = route == null ? "registry unavailable" : route.getString("error", "route unavailable");
-            if ("ERR_DENIED:permission".equals(error) || "ERR_DENIED:security".equals(error)
+            if ("ERR_DENIED:permission".equals(error) || "ERR_DENIED:not_exported".equals(error)) {
+                throw new SecurityException(error);
+            }
+            if (!matched && !mRt.isKnownVirtualGuest(targetPkg)) return null;
+            if ("ERR_DENIED:security".equals(error)
                     || "SecurityException".equals(error) || "java.lang.SecurityException".equals(error)) {
                 throw new SecurityException(error);
             }
@@ -898,7 +964,12 @@ final class ActivityManagerProxy implements InvocationHandler {
         stub.setSelector(null);
         stub.setPackage(null);
         stub.setComponent(new ComponentName(mRt.hostPkg, physical));
-        stub.setFlags(DocumentLaunchRoute.flags(route.getInt("documentLaunchMode"), real.getFlags()));
+        int flags = DocumentLaunchRoute.flags(route.getInt("documentLaunchMode"), real.getFlags());
+        if (route.getBoolean("singleTopFallback") && (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0) {
+            stub.putExtra("_c_flags", flags);
+            flags &= ~Intent.FLAG_ACTIVITY_SINGLE_TOP;
+        }
+        stub.setFlags(flags);
         if (payload != null) stub.putExtra("_c_payload", payload);
         stub.putExtra("_c_cross_guest", true);
         stub.putExtra("_c_pkg", pkg);

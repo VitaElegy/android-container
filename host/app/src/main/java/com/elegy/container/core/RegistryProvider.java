@@ -2572,7 +2572,8 @@ public class RegistryProvider extends ContentProvider {
                 stat.st_ctim.tv_sec * 1_000_000_000L + stat.st_ctim.tv_nsec);
     }
 
-    private void setCrossGuestApplicationPaths(ApplicationInfo info, CrossGuestSource source) {
+    private void setCrossGuestApplicationInfo(ApplicationInfo info, CrossGuestSource source) {
+        info.uid = Process.myUid();
         info.sourceDir = info.publicSourceDir = source.apk;
         info.splitSourceDirs = info.splitPublicSourceDirs = source.splits;
     }
@@ -2588,7 +2589,7 @@ public class RegistryProvider extends ContentProvider {
             verifyPublishedBase(source, fd, stat);
             PackageInfo info = readCrossGuestArchive(source.pkg, fd, flags);
             if (info == null) return null;
-            setCrossGuestApplicationPaths(info.applicationInfo, source);
+            setCrossGuestApplicationInfo(info.applicationInfo, source);
             android.content.pm.ComponentInfo[][] groups = {
                     info.activities, info.receivers, info.services, info.providers
             };
@@ -2613,7 +2614,6 @@ public class RegistryProvider extends ContentProvider {
     }
 
     private static boolean matchCrossGuestActivity(ActivityInfo activity, long flags) {
-        if (!activity.exported) return false;
         if ((flags & PackageManager.MATCH_DISABLED_COMPONENTS) == 0
                 && (!activity.enabled || !activity.applicationInfo.enabled)) return false;
         long directBoot = flags & (PackageManager.MATCH_DIRECT_BOOT_AWARE
@@ -2671,7 +2671,7 @@ public class RegistryProvider extends ContentProvider {
                 int first = matches.size();
                 findCrossGuestMatches(matches, source, crossGuestIndex(source), intent, flags);
                 for (int i = first; i < matches.size(); i++) {
-                    setCrossGuestApplicationPaths(matches.get(i).result.activityInfo.applicationInfo, source);
+                    setCrossGuestApplicationInfo(matches.get(i).result.activityInfo.applicationInfo, source);
                 }
             } catch (Exception ignored) {
                 // One missing or corrupt archive must not block other matches or Android fallback.
@@ -2697,13 +2697,20 @@ public class RegistryProvider extends ContentProvider {
             }
         } else {
             Intent intent = args.getParcelable("intent");
-            if (intent == null) return out;
-            String target = activityTargetPackage(intent);
-            Map<String, CrossGuestSource> sources = crossGuestSources(target, caller);
-            ArrayList<ResolveInfo> results = new ArrayList<>();
-            for (CrossGuestMatch match : crossGuestMatches(sources, intent, flags)) results.add(match.result);
-            out.putBoolean("matched", !results.isEmpty() || target != null && sources.containsKey(target));
-            out.putParcelableArrayList("activities", results);
+            if (intent == null) {
+                // Send names first. Component and signing metadata for all peers may exceed
+                // the Binder transaction limit, so callers fetch PackageInfo per package.
+                out.putStringArrayList("packages", new ArrayList<>(crossGuestSources(null, caller).keySet()));
+            } else {
+                String target = activityTargetPackage(intent);
+                Map<String, CrossGuestSource> sources = crossGuestSources(target, caller);
+                ArrayList<ResolveInfo> results = new ArrayList<>();
+                for (CrossGuestMatch match : crossGuestMatches(sources, intent, flags)) {
+                    if (match.result.activityInfo.exported) results.add(match.result);
+                }
+                out.putBoolean("matched", !results.isEmpty() || target != null && sources.containsKey(target));
+                out.putParcelableArrayList("activities", results);
+            }
         }
         synchronized (sStateLock) {
             requireCallerReservationLocked(caller);
@@ -2748,13 +2755,25 @@ public class RegistryProvider extends ContentProvider {
         // Explicitly scoped container requests must not launch a separate system
         // installation of the same package when the virtual target is unavailable.
         if (pkg != null && sources.containsKey(pkg)) out.putBoolean("matched", true);
+        String error = "ERR_NOT_FOUND:target";
         for (CrossGuestMatch match : crossGuestMatches(sources, intent, PackageManager.MATCH_DEFAULT_ONLY)) {
+            if (!match.result.activityInfo.exported) {
+                if (pkg != null && !"ERR_DENIED:permission".equals(error)) error = "ERR_DENIED:not_exported";
+                continue;
+            }
             out.putBoolean("matched", true);
-            if (!mayStartCrossGuestActivity(caller, match.result.activityInfo)) continue;
+            if (!mayStartCrossGuestActivity(caller, match.result.activityInfo)) {
+                error = "ERR_DENIED:permission";
+                continue;
+            }
             out.putAll(loadCrossGuestActivity(caller, match, intent));
             return;
         }
-        if (out.getBoolean("matched")) throw new SecurityException("ERR_DENIED:target");
+        if (out.getBoolean("matched")) {
+            out.putBoolean("ok", false);
+            out.putString("error", error);
+            return;
+        }
         out.putBoolean("ok", true);
     }
 
@@ -2781,8 +2800,9 @@ public class RegistryProvider extends ContentProvider {
             requireCallerReservationLocked(caller);
             requirePublishedUnchangedLocked(source.pkg, digest);
             SlotRecord rec = requireActivitySlotLocked(source.pkg, process, digest, ready, null);
-            activity = sPublished.get(source.pkg).activities.get(activity.name);
-            if (activity == null || !matchCrossGuestActivity(activity, 0)
+            ContentVersion version = sPublished.get(source.pkg);
+            activity = version.activities.get(activity.name);
+            if (activity == null || !activity.exported || !matchCrossGuestActivity(activity, 0)
                     || !process.equals(normProcess(source.pkg, activity.processName))) {
                 throw new SecurityException("ERR_STALE:reservation");
             }
@@ -2790,7 +2810,7 @@ public class RegistryProvider extends ContentProvider {
                 case ActivityInfo.LAUNCH_SINGLE_TASK ->
                         ActivityStubPool.singleTaskSuffix(rec.activityStubs.assign(activity.taskAffinity));
                 case ActivityInfo.LAUNCH_SINGLE_INSTANCE -> "SingleInstance";
-                case ActivityInfo.LAUNCH_SINGLE_TOP -> "SingleTop";
+                case ActivityInfo.LAUNCH_SINGLE_TOP -> crossGuestSingleTopSuffix(version, rec, activity);
                 default -> "Standard";
             };
             Bundle out = new Bundle();
@@ -2798,6 +2818,8 @@ public class RegistryProvider extends ContentProvider {
             out.putString("pkg", rec.pkg);
             out.putString("cls", activity.name);
             out.putString("stub", ActivityStubPool.slotPrefix(getContext().getPackageName(), rec.slot) + suffix);
+            out.putBoolean("singleTopFallback", activity.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP
+                    && "Standard".equals(suffix));
             out.putInt("slot", rec.slot);
             out.putInt("gen", rec.generation);
             out.putInt("pid", rec.pid);
@@ -2806,6 +2828,16 @@ public class RegistryProvider extends ContentProvider {
             out.putInt("documentLaunchMode", activity.documentLaunchMode);
             return out;
         }
+    }
+
+    private static String crossGuestSingleTopSuffix(ContentVersion version, SlotRecord rec, ActivityInfo target) {
+        // Intra-guest launches can already own SingleTop. Reuse it only when its
+        // logical identity is unambiguous for every launch into this process.
+        for (ActivityInfo other : version.activities.values()) {
+            if (other.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP && !target.name.equals(other.name)
+                    && rec.process.equals(normProcess(rec.pkg, other.processName))) return "Standard";
+        }
+        return "SingleTop";
     }
 
     private Bundle loadRegisteredCrossGuest(CallerReservation caller, CrossGuestSource source,
@@ -2821,9 +2853,9 @@ public class RegistryProvider extends ContentProvider {
                     break;
                 }
             }
-            if (activity == null || !mayStartCrossGuestActivity(caller, activity)) {
-                throw new SecurityException("ERR_DENIED:target");
-            }
+            if (activity == null) throw new IllegalStateException("ERR_NOT_FOUND:target");
+            if (!activity.exported) throw new SecurityException("ERR_DENIED:not_exported");
+            if (!mayStartCrossGuestActivity(caller, activity)) throw new SecurityException("ERR_DENIED:permission");
             List<SpaceStagingHelper.PinnedSnapshot> splits = new ArrayList<>();
             try {
                 if (source.splits != null) {
@@ -2893,6 +2925,12 @@ public class RegistryProvider extends ContentProvider {
     }
 
     private Bundle ensureGuestProcess(Bundle extras) throws Exception {
+        if (extras != null && extras.getBoolean("readyOnly")) {
+            CallerReservation caller = requireProcessCaller(extras.getString("pkg"),
+                    extras.getString("process"), extras, false);
+            Bundle ready = readyActivityProcess(extras, caller.contentDigest, caller);
+            return ready != null ? ready : new Bundle();
+        }
         return ensureGuestProcess(extras, null);
     }
 
@@ -4591,7 +4629,8 @@ public class RegistryProvider extends ContentProvider {
         allow(m, "ERR_INVALID_SSID", "wifiSsid", "neighborSsid");
         allow(m, "ERR_STALE",
                 "slot", "pkg", "apk", "dispatch", "reservation", "registryVersion");
-        allow(m, "ERR_DENIED",
+        allow(m, "ERR_NOT_FOUND", "target");
+        allow(m, "ERR_DENIED", "not_exported", "permission",
                 "pid", "uid", "process", "pkg", "apk", "slot", "slotPid",
                 "reservation", "bootstrap", "state", "security", "target", "authority",
                 "host_main_pid", "host_main_process",

@@ -33,16 +33,18 @@ public final class GuestBroadcast {
     }
 
     public static boolean isPrivateTarget(GuestRuntime rt, Intent intent) {
-        if (rt.manifest == null) {
+        if (rt.manifest == null
+                || (intent.getPackage() != null && !rt.pkg.equals(intent.getPackage()))
+                || (intent.getComponent() != null && !rt.pkg.equals(intent.getComponent().getPackageName()))) {
             return false;
         }
-        if (intent.getComponent() != null
-                && intent.getComponent().getPackageName().equals(rt.pkg)) {
+        if (intent.getComponent() != null) {
             for (BinaryManifest.Component c : rt.manifest.ofType("receiver")) {
                 if (c.name.equals(intent.getComponent().getClassName())) {
                     return true;
                 }
             }
+            return false;
         }
         String action = intent.getAction();
         if (action != null) {

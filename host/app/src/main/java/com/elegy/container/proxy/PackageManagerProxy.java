@@ -346,7 +346,10 @@ final class PackageManagerProxy implements InvocationHandler {
             };
         }
         if (ownUser(args, 2) && args[1] instanceof Number) {
-            if ("getPackageUid".equals(name)) return Process.myUid();
+            if ("getPackageUid".equals(name) || "getPackageUidAsUser".equals(name)) {
+                return (((Number) args[1]).longValue() & PackageManager.MATCH_SYSTEM_ONLY) == 0
+                        ? Process.myUid() : -1;
+            }
             if ("getPackageGids".equals(name)) return new int[0];
         }
         return UNHANDLED;
@@ -461,10 +464,21 @@ final class PackageManagerProxy implements InvocationHandler {
             }
         }
         if (!(contents instanceof List<?> list)) return result;
-        List<Object> visible = new java.util.ArrayList<>(list);
-        visible.removeIf(item -> item instanceof android.content.pm.PackageInfo info
-                && mRt.pkg.equals(info.packageName));
-        visible.add(packageInfo(flags));
+        Bundle reply = mRt.queryCrossGuestPackage(null, flags);
+        List<String> peers = reply != null && reply.getBoolean("ok") ? reply.getStringArrayList("packages") : null;
+        LinkedHashSet<String> virtual = new LinkedHashSet<>();
+        virtual.add(mRt.pkg);
+        List<PackageInfo> packages = new ArrayList<>();
+        packages.add(packageInfo(flags));
+        if (peers != null) for (String pkg : peers) {
+            Bundle peer = peerPackage(pkg, flags);
+            if (peer == null || !virtual.add(pkg)) continue;
+            PackageInfo info = peer.getParcelable("packageInfo");
+            if (info != null) packages.add(info);
+        }
+        List<Object> visible = new ArrayList<>(list);
+        visible.removeIf(item -> item instanceof PackageInfo info && virtual.contains(info.packageName));
+        visible.addAll(packages);
         Object projected = ProxySupport.parceledSlice(visible, method.getReturnType());
         return projected != null ? projected : result;
     }
@@ -522,7 +536,9 @@ final class PackageManagerProxy implements InvocationHandler {
             }
             return ProxySupport.invoke(mBase, method, ProxySupport.callerPackageArgs(mRt, method, args, 1));
         }
-        if ("getInstalledPackages".equals(name)) return installedPackages(method, args);
+        if ("getInstalledPackages".equals(name) || "getInstalledPackagesAsUser".equals(name)) {
+            return installedPackages(method, args);
+        }
         if (args != null && args.length >= 2 && args[0] instanceof ComponentName
                 && mRt.pkg.equals(((ComponentName) args[0]).getPackageName())) {
             ComponentName cn = (ComponentName) args[0];
@@ -644,10 +660,12 @@ final class PackageManagerProxy implements InvocationHandler {
                 && args[1] instanceof Number flags) {
             boolean packageInfo = "getPackageInfo".equals(name) && ret == PackageInfo.class;
             boolean appInfo = "getApplicationInfo".equals(name) && ret == android.content.pm.ApplicationInfo.class;
-            if (packageInfo || appInfo) {
+            boolean uid = ("getPackageUid".equals(name) || "getPackageUidAsUser".equals(name)) && ret == int.class;
+            if (packageInfo || appInfo || uid) {
                 Bundle reply = peerPackage(pkg, flags.longValue());
                 if (reply != null) {
                     PackageInfo info = reply.getParcelable("packageInfo");
+                    if (uid) return info == null || info.applicationInfo == null ? -1 : info.applicationInfo.uid;
                     return packageInfo || info == null ? info : info.applicationInfo;
                 }
             }
