@@ -6,10 +6,28 @@ import android.util.Log;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
+    private boolean policyIdentityProbe;
+    private boolean policyIdentityStarted;
+
+    @Override
+    protected void onPostResume() {
+        super.onPostResume();
+        if (policyIdentityProbe && !policyIdentityStarted) {
+            policyIdentityStarted = true;
+            new Thread(() -> PolicyIdentityCallSite.run(this), "l3l5-probe").start();
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        policyIdentityProbe = PolicyIdentityCallSite.enabled();
+        if (policyIdentityProbe) {
+            TextView probeView = new TextView(this);
+            probeView.setText("L3/L5 API probe");
+            setContentView(probeView);
+            return;
+        }
         DirectoryProbe.run(this);
         String marker;
         try {
@@ -205,18 +223,6 @@ public class MainActivity extends Activity {
                         + " during=" + during + " remove=" + rem + " after=" + after);
             } catch (Throwable t) {
                 Log.e("GuestApp", "GUEST_HOOK_FAIL", t);
-            }
-            try {
-                SdkLocation sdk = new SdkLocation();
-                double before = sdk.latitude();
-                boolean inst = SdkLocation.installAdapter();
-                double during = sdk.latitude();
-                boolean rem = SdkLocation.removeAdapter();
-                double after = sdk.latitude();
-                Log.i("GuestApp", "GUEST_SDK before=" + before + " install=" + inst
-                        + " during=" + during + " remove=" + rem + " after=" + after);
-            } catch (Throwable t) {
-                Log.e("GuestApp", "GUEST_SDK_FAIL", t);
             }
             try {
                 VirtualSensor.run();

@@ -10,6 +10,8 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction35c;
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction3rc;
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
+import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef;
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethod;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c;
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc;
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference;
@@ -25,6 +27,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,6 +36,7 @@ import java.util.Set;
 final class DexCallSiteRewriter {
     private final Map<MethodReference, Rule> redirects;
     private final Set<String> owners;
+    private final boolean generatesThunks;
 
     DexCallSiteRewriter(List<Rule> rules) {
         Map<MethodReference, Rule> methods = new HashMap<>();
@@ -45,12 +49,13 @@ final class DexCallSiteRewriter {
         }
         redirects = Map.copyOf(methods);
         owners = Set.copyOf(types);
+        generatesThunks = rules.stream().anyMatch(rule -> rule.target == null);
     }
 
     static final class Rule {
-        private final MethodReference source;
+        final MethodReference source;
         private final MethodReference target;
-        private final Opcode opcode;
+        final Opcode opcode;
 
         Rule(String owner, String name, List<String> parameters, String result,
                 String bridge, String bridgeName) {
@@ -68,7 +73,8 @@ final class DexCallSiteRewriter {
             List<String> staticParams = new ArrayList<>(parameters.size() + 1);
             if (opcode != Opcode.INVOKE_STATIC) staticParams.add(owner);
             staticParams.addAll(parameters);
-            target = new ImmutableMethodReference(bridge, bridgeName, staticParams, result);
+            target = bridge == null ? null
+                    : new ImmutableMethodReference(bridge, bridgeName, staticParams, result);
         }
     }
 
@@ -111,25 +117,24 @@ final class DexCallSiteRewriter {
         if (!candidate) return new Result(input, 0, 0);
 
         int sites = 0;
+        Set<String> affected = new HashSet<>();
         for (ClassDef cls : source.getClasses()) {
+            int previous = sites;
             for (Method method : cls.getMethods()) {
+                if (generatesThunks && PolicyDexRules.isThunk(method)) continue;
                 MethodImplementation code = method.getImplementation();
                 if (code == null) continue;
                 for (Instruction insn : code.getInstructions()) {
-                    if (target(insn) != null) sites++;
+                    if (rule(insn) != null) sites++;
                 }
             }
+            if (sites != previous) affected.add(cls.getType());
         }
         if (sites == 0) return new Result(input, 0, 0);
 
-        DexRewriter rewriter = new DexRewriter(new RewriterModule() {
-            @Override public Rewriter<Instruction> getInstructionRewriter(Rewriters unused) {
-                return DexCallSiteRewriter.this::rewriteInstruction;
-            }
-        });
         DexPool pool = new DexPool(source.getOpcodes());
         for (ClassDef cls : source.getClasses()) {
-            pool.internClass(rewriter.getClassDefRewriter().rewrite(cls));
+            pool.internClass(affected.contains(cls.getType()) ? rewriteClass(cls) : cls);
         }
         if (pool.hasOverflowed() || pool.typeSection.getItemCount() > 0xffff
                 || pool.protoSection.getItemCount() > 0xffff) {
@@ -148,22 +153,53 @@ final class DexCallSiteRewriter {
         return new Result(rewritten, sites, 0);
     }
 
-    private MethodReference target(Instruction insn) {
+    private ClassDef rewriteClass(ClassDef cls) {
+        Map<Rule, Method> thunks = new LinkedHashMap<>();
+        Set<String> names = new HashSet<>();
+        DexRewriter rewriter = new DexRewriter(new RewriterModule() {
+            @Override public Rewriter<Instruction> getInstructionRewriter(Rewriters unused) {
+                return insn -> {
+                    Rule rule = rule(insn);
+                    if (rule == null) return insn;
+                    MethodReference target = rule.target;
+                    if (target == null) {
+                        target = thunks.computeIfAbsent(rule,
+                                key -> PolicyDexRules.thunk(cls, names, key));
+                    }
+                    return rewriteInstruction(insn, target);
+                };
+            }
+        });
+        if (!generatesThunks) {
+            return rewriter.getClassDefRewriter().rewrite(cls);
+        }
+        for (Method method : cls.getMethods()) names.add(method.getName());
+        List<Method> methods = new ArrayList<>();
+        for (Method method : cls.getMethods()) {
+            // Materialize the lazy instruction rewrite before appending newly generated methods.
+            methods.add(PolicyDexRules.isThunk(method) ? method
+                    : ImmutableMethod.of(rewriter.getMethodRewriter().rewrite(method)));
+        }
+        methods.addAll(thunks.values());
+        return new ImmutableClassDef(cls.getType(), cls.getAccessFlags(), cls.getSuperclass(),
+                cls.getInterfaces(), cls.getSourceFile(), cls.getAnnotations(), cls.getFields(), methods);
+    }
+
+    private Rule rule(Instruction insn) {
         Opcode opcode = switch (insn.getOpcode()) {
             case INVOKE_VIRTUAL, INVOKE_VIRTUAL_RANGE -> Opcode.INVOKE_VIRTUAL;
             case INVOKE_STATIC, INVOKE_STATIC_RANGE -> Opcode.INVOKE_STATIC;
             case INVOKE_INTERFACE, INVOKE_INTERFACE_RANGE -> Opcode.INVOKE_INTERFACE;
+            case INVOKE_DIRECT, INVOKE_DIRECT_RANGE -> Opcode.INVOKE_DIRECT;
             default -> null;
         };
         if (opcode == null) return null;
         var reference = ((ReferenceInstruction) insn).getReference();
         Rule rule = redirects.get(reference);
-        return rule != null && rule.opcode == opcode ? rule.target : null;
+        return rule != null && rule.opcode == opcode ? rule : null;
     }
 
-    private Instruction rewriteInstruction(Instruction insn) {
-        MethodReference target = target(insn);
-        if (target == null) return insn;
+    private static Instruction rewriteInstruction(Instruction insn, MethodReference target) {
         if (insn instanceof Instruction35c call) {
             return new ImmutableInstruction35c(Opcode.INVOKE_STATIC, call.getRegisterCount(),
                     call.getRegisterC(), call.getRegisterD(), call.getRegisterE(),

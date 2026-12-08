@@ -51,9 +51,6 @@ import java.util.zip.ZipInputStream;
 public final class GuestLoader {
 
     private static final String TAG = "Container";
-    private static volatile long sConfigVersion = -1;
-    private static volatile String sConfigPayload = "";
-    private static volatile boolean sConfigApplied;
     private static final int MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
     private static final String NATIVE_ABI = "arm64-v8a";
     private static final long MAX_DEX_BYTES = 256L * 1024 * 1024;
@@ -204,7 +201,10 @@ public final class GuestLoader {
             }
             ClassLoader parentCl = buildGuestParentClassLoader();
             resourceParent = openClasspathResources(parentCl, apkPath, splits, basePfd, spfds);
-            GuestDexAdapters.rewrite(dexBuffers);
+            RuntimeConfiguration config = RuntimeConfiguration.read(hostCtx);
+            boolean policyProbe = com.elegy.container.BuildConfig.ENABLE_LOC_DEBUG_UI
+                    && com.elegy.container.core.DebugFlags.on("debug.container.l3l5_probe");
+            GuestDexAdapters.rewrite(dexBuffers, PolicyDexRules.create(config.payload(), policyProbe));
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
                     resourceParent);
@@ -221,7 +221,7 @@ public final class GuestLoader {
             for (int i = 0; i < spfds.length; i++) {
                 guestAssets.add(loadApkAssets(spfds[i], "split" + (i + 1) + ".apk"));
             }
-            PreparedGuest prepared = new PreparedGuest(pi, cl, dexPath, cmdlinePath, mf, guestAssets);
+            PreparedGuest prepared = new PreparedGuest(pi, cl, dexPath, cmdlinePath, mf, guestAssets, config);
             FutureTask<Bundle> bind = new FutureTask<>(() -> {
                 if (!active.getAsBoolean()) throw new IllegalStateException("load cancelled before bind");
                 return bindOnMain(hostCtx, slot, generation, basePfd, spfds, extras, prepared, verifiedDigest);
@@ -262,7 +262,7 @@ public final class GuestLoader {
 
     private record PreparedGuest(PackageInfo pi, ClassLoader cl, String dexPath, String cmdlinePath,
                                  com.elegy.container.manifest.BinaryManifest.Manifest manifest,
-                                 List<Object> assets) {}
+                                 List<Object> assets, RuntimeConfiguration config) {}
 
     private static Bundle bindOnMain(Context hostCtx, int slot, int generation, ParcelFileDescriptor basePfd,
                                      ParcelFileDescriptor[] spfds, Bundle extras, PreparedGuest prepared,
@@ -292,10 +292,16 @@ public final class GuestLoader {
             DiagRecorder.step(stage, "IO_HOOK_JAVA", "安装 Java IO", true);
             JavaIoHook.install(pkg, ai.dataDir, ai.deviceProtectedDataDir, cmdlinePath);
             DiagRecorder.step(stage, "IO_HOOK_NATIVE", "检查原生 IO 配置", true);
-            if (!com.elegy.container.core.DebugFlags.on("debug.container.nonio")) {
+            boolean nativeIo = !com.elegy.container.core.DebugFlags.on("debug.container.nonio");
+            if (nativeIo) {
                 installNativeIo(ai, cmdlinePath);
                 DiagRecorder.step(stage, "IO_HOOK_NATIVE", "已安装", true);
             }
+            String model = nativeIo ? prepared.config.model() : null;
+            GuestIdentityBridge.Snapshot identity = GuestIdentityBridge.snapshot(hostCtx, pkg, model);
+            if (nativeIo) log("CONFIG_PROP model=" + identity.properties.get("ro.product.model"));
+            log("CONFIG_APPLIED slot=" + slot + " gen=" + generation
+                    + " version=" + prepared.config.version());
 
             Object lp = newLoadedApk(at, ai);
             HiddenApi.setField(lp, "mClassLoader", cl);
@@ -338,7 +344,7 @@ public final class GuestLoader {
             }
 
             GuestRuntime rt = new GuestRuntime(hostCtx.getPackageName(), apkPath, slot,
-                    generation, ai, pi, lp, cl, null, appCtx, prepared.manifest, verifiedDigest);
+                    generation, ai, pi, lp, cl, null, appCtx, prepared.manifest, verifiedDigest, identity);
             ActivityHooks.putLoadedApk(at, rt);
             GuestRuntime.set(rt);
             // P5-PROXY-2 热修：LocationBinderProxy/WirelessBinderProxy 都真实安装生效后，
@@ -424,13 +430,6 @@ public final class GuestLoader {
                 // 只有测试客体提供 HookTarget。
             }
             try {
-                Class<?> sdk = cl.loadClass("com.elegy.guestapp.SdkLocation");
-                log("SDK_ADAPTER register="
-                        + com.elegy.container.core.NativeIo.nativeRegisterSdkAdapter(sdk));
-            } catch (ClassNotFoundException ignored) {
-                // 无 SDK 样本的客体不注册。
-            }
-            try {
                 Class<?> sensor = cl.loadClass("com.elegy.guestapp.VirtualSensor");
                 log("SENSOR register="
                         + com.elegy.container.core.NativeIo.nativeRegisterSensor(sensor));
@@ -446,8 +445,8 @@ public final class GuestLoader {
             }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
             log("CONFIG_RECEIPT slot=" + rt.slot + " gen=" + rt.generation
-                    + " version=" + sConfigVersion + " model=" + android.os.Build.MODEL
-                    + " applied=" + sConfigApplied + " pkg=" + rt.pkg);
+                    + " version=" + prepared.config.version() + " model=" + android.os.Build.MODEL
+                    + " applied=" + nativeIo + " pkg=" + rt.pkg);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);
             DiagRecorder.checkpoint(hostCtx);
             log("GUEST_LOAD application=" + app.getClass().getName()
@@ -494,6 +493,10 @@ public final class GuestLoader {
             Log.e(TAG, "GUEST_LOAD failed", t);
             out.putBoolean("ok", false);
             out.putString("error", Log.getStackTraceString(t));
+            GuestRuntime failed = GuestRuntime.get();
+            if (failed != null && failed.generation == generation && failed.pkg.equals(pkg)) {
+                PolicyRouter.reset();
+            }
             DiagRecorder.failure(hostCtx, out, stage, t, pkg, slot, generation);
         }
         return out;
@@ -1029,6 +1032,43 @@ public final class GuestLoader {
         }
     }
 
+    private record RuntimeConfiguration(long version, String payload) {
+        static RuntimeConfiguration read(Context host) {
+            try {
+                Bundle cfg = com.elegy.container.core.RegistryProvider.callFromSlot(host,
+                        com.elegy.container.core.RegistryProvider.M_GET_VIRTUAL_CONFIG, null, null);
+                if (cfg != null && cfg.getBoolean("ok")) {
+                    return new RuntimeConfiguration(cfg.getLong("version", -1), cfg.getString("payload", ""));
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "CONFIG read failed", e);
+            }
+            return new RuntimeConfiguration(-1, "");
+        }
+
+        String model() {
+            String selected = "GuestModel";
+            for (String entry : payload.split(";")) {
+                String[] field = entry.split("=", 2);
+                if (field.length == 2 && field[0].trim().equals("model")) {
+                    selected = field[1].trim();
+                }
+            }
+            // The existing native PLT model buffer holds 91 bytes of JNI modified UTF-8.
+            // Keep Java and native on the same complete code points.
+            int bytes = 0, end = 0;
+            while (end < selected.length()) {
+                int cp = selected.codePointAt(end);
+                int size = cp > 0xffff ? 6 : cp > 0x7ff ? 3 : cp > 0x7f ? 2 : 1;
+                if (bytes + size > 91 || Character.isISOControl(cp)
+                        || (cp >= 0xd800 && cp <= 0xdfff)) break;
+                bytes += size;
+                end += Character.charCount(cp);
+            }
+            return end == 0 ? "GuestModel" : selected.substring(0, end);
+        }
+    }
+
     private static void installNativeIo(ApplicationInfo ai, String cmdlinePath) {
         try {
             String pkg = ai.packageName;
@@ -1046,22 +1086,6 @@ public final class GuestLoader {
             }
             log("GUEST_IO installed=" + ok + " probe=" + probe
                     + " hostFile=" + new File(ai.dataDir, "probe.txt").exists());
-            try {
-                Bundle cfg = com.elegy.container.core.RegistryProvider.callFromSlot(
-                        com.elegy.container.ContainerApp.get(),
-                        com.elegy.container.core.RegistryProvider.M_GET_VIRTUAL_CONFIG,
-                        null, null);
-                com.elegy.container.guest.GuestRuntime cfgRt =
-                        com.elegy.container.guest.GuestRuntime.get();
-                sConfigVersion = cfg != null ? cfg.getLong("version") : -1;
-                sConfigPayload = cfg != null ? cfg.getString("payload") : null;
-                log("CONFIG_APPLIED slot=" + (cfgRt != null ? cfgRt.slot : -1)
-                        + " gen=" + (cfgRt != null ? cfgRt.generation : -1)
-                        + " version=" + (cfg != null ? cfg.getLong("version") : -1)
-                        + " payload=" + (cfg != null ? cfg.getString("payload") : null));
-            } catch (Throwable t) {
-                log("CONFIG read failed " + t);
-            }
             log("PROC_VIEW " + com.elegy.container.core.NativeIo.nativeProcView());
             log("LINKER host_prefix="
                     + com.elegy.container.core.NativeIo.nativeLinkerPrefixCount());
@@ -1069,15 +1093,6 @@ public final class GuestLoader {
             log("PROP model=" + com.elegy.container.core.NativeIo.nativePropProbe(
                     "ro.product.model"));
             log("CLOCK " + com.elegy.container.core.NativeIo.nativeClockProbe());
-            String cfgModel = "GuestModel";
-            String cfgPayload = sConfigPayload == null ? "" : sConfigPayload;
-            for (String kv : cfgPayload.split(";")) {
-                String[] f = kv.split("=", 2);
-                if (f.length == 2 && "model".equals(f[0].trim())) cfgModel = f[1].trim();
-            }
-            sConfigApplied = com.elegy.container.guest.BuildOverride.apply(cfgModel);
-            log("CONFIG_PROP model="
-                    + com.elegy.container.core.NativeIo.nativePropProbe("ro.product.model"));
             try {
                 Class<?> sp = Class.forName("android.os.SystemProperties");
                 java.lang.reflect.Method get = sp.getDeclaredMethod("get", String.class);
@@ -1125,6 +1140,9 @@ public final class GuestLoader {
                 if (SensorDexRules.BRIDGE_CLASS.equals(name)) return GuestSensorBridge.class;
                 if (AudioDexRules.BRIDGE_CLASS.equals(name)) return GuestAudioBridge.class;
                 if (CameraDexRules.BRIDGE_CLASS.equals(name)) return GuestCameraBridge.class;
+                if (PolicyDexRules.BRIDGE_CLASS.equals(name)) return GuestPolicyBridge.class;
+                if ((PolicyDexRules.BRIDGE_CLASS + "$Decision").equals(name)) return GuestPolicyBridge.Decision.class;
+                if (RuntimeIdentityDexRules.BRIDGE_CLASS.equals(name)) return GuestIdentityBridge.class;
                 return super.loadClass(name, resolve);
             }
         };

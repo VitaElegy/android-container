@@ -15,11 +15,6 @@ public final class BuildOverride {
     public static boolean apply(String model) {
         try {
             boolean ok = nativeSetBuildField("MODEL", model);
-            nativeSetBuildField("BRAND", "GuestBrand");
-            nativeSetBuildField("MANUFACTURER", "GuestManufacturer");
-            nativeSetBuildField("DEVICE", "guestdevice");
-            nativeSetBuildField("PRODUCT", "guestproduct");
-            com.elegy.container.core.NativeIo.nativeSetVirtualModel(model);
             String javaModel = android.os.Build.MODEL;
             Log.i(TAG, "BUILD apply ok=" + ok + " model=" + model + " java=" + javaModel);
             return ok && model.equals(javaModel);
