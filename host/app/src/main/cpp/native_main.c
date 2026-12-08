@@ -509,3 +509,58 @@ Java_com_elegy_container_core_NativeIo_nativeRegisterAudio(JNIEnv *env, jclass c
     };
     return (*env)->RegisterNatives(env, target, methods, 3) == 0 ? JNI_TRUE : JNI_FALSE;
 }
+
+extern void container_camera_start(int, int);
+extern void container_camera_stop(void);
+extern int container_camera_size(void);
+extern int container_camera_read(uint8_t *, int, int64_t *);
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_guestapp_VirtualCamera_start(JNIEnv *env, jclass c, jint w, jint h) {
+    (void) env; (void) c;
+    container_camera_start(w, h);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_elegy_guestapp_VirtualCamera_stop(JNIEnv *env, jclass c) {
+    (void) env; (void) c;
+    container_camera_stop();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_elegy_guestapp_VirtualCamera_size(JNIEnv *env, jclass c) {
+    (void) env; (void) c;
+    return container_camera_size();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_elegy_guestapp_VirtualCamera_read(JNIEnv *env, jclass c, jbyteArray out, jint cap,
+                                           jlongArray ts) {
+    (void) c;
+    if (out == NULL || (*env)->GetArrayLength(env, out) < cap) return 0;
+    uint8_t *buf = (uint8_t *) malloc((size_t) cap);
+    if (buf == NULL) return 0;
+    int64_t t = 0;
+    int n = container_camera_read(buf, cap, &t);
+    if (n > 0) {
+        (*env)->SetByteArrayRegion(env, out, 0, n, (jbyte *) buf);
+        jlong v[1] = {(jlong) t};
+        (*env)->SetLongArrayRegion(env, ts, 0, 1, v);
+    }
+    free(buf);
+    return n;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_container_core_NativeIo_nativeRegisterCamera(JNIEnv *env, jclass c,
+                                                            jclass target) {
+    (void) c;
+    JNINativeMethod methods[] = {
+        {"start", "(II)Z", (void *) Java_com_elegy_guestapp_VirtualCamera_start},
+        {"stop", "()V", (void *) Java_com_elegy_guestapp_VirtualCamera_stop},
+        {"size", "()I", (void *) Java_com_elegy_guestapp_VirtualCamera_size},
+        {"read", "([BI[J)I", (void *) Java_com_elegy_guestapp_VirtualCamera_read},
+    };
+    return (*env)->RegisterNatives(env, target, methods, 4) == 0 ? JNI_TRUE : JNI_FALSE;
+}

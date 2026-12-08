@@ -436,6 +436,13 @@ public final class GuestLoader {
             } catch (ClassNotFoundException ignored) {
                 // 无音频样本的客体不注册。
             }
+            try {
+                Class<?> camera = cl.loadClass("com.elegy.guestapp.VirtualCamera");
+                log("CAMERA register="
+                        + com.elegy.container.core.NativeIo.nativeRegisterCamera(camera));
+            } catch (ClassNotFoundException ignored) {
+                // 无相机样本的客体不注册。
+            }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);
             DiagRecorder.checkpoint(hostCtx);

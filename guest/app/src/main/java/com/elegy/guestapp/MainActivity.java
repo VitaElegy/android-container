@@ -219,6 +219,11 @@ public class MainActivity extends Activity {
                 Log.e("GuestApp", "GUEST_SDK_FAIL", t);
             }
             try {
+                VirtualCamera.run();
+            } catch (Throwable t) {
+                Log.e("GuestApp", "GUEST_CAMERA_FAIL", t);
+            }
+            try {
                 VirtualAudio.run();
             } catch (Throwable t) {
                 Log.e("GuestApp", "GUEST_AUDIO_FAIL", t);

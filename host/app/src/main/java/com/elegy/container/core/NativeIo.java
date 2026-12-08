@@ -65,6 +65,9 @@ public final class NativeIo {
     /** L4：注册客体虚拟音频入口（start/stop/read）。 */
     public static native boolean nativeRegisterAudio(Class<?> target);
 
+    /** L4：注册客体虚拟相机入口（start/stop/size/read）。 */
+    public static native boolean nativeRegisterCamera(Class<?> target);
+
     /** 只读 ArtMethod 布局探测：返回可执行区间内的疑似 entry 偏移。 */
     public static native String nativeArtProbe(java.lang.reflect.Method m);
 
