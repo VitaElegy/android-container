@@ -2,70 +2,60 @@ package com.elegy.container.guest;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.Set;
 
-/**
- * 加载期 DEX 调用点发现（L4 适配的第一步）：解析 string/type/method id，
- * 判断客体是否引用标准 SensorManager.registerListener 调用点。
- */
-public final class DexCallSiteScanner {
+/** Cheap DEX type-id prefilter. Exact method and instruction matching happens in the rewriter. */
+final class DexCallSiteScanner {
+    private DexCallSiteScanner() {}
 
-    private DexCallSiteScanner() {
-    }
-
-    private static int u4(ByteBuffer b, int off) {
-        return b.getInt(off);
-    }
-
-    private static String string(ByteBuffer b, int stringIdsOff, int idx) {
-        int dataOff = u4(b, stringIdsOff + idx * 4);
-        int p = dataOff;
-        int len = 0;
-        int shift = 0;
-        while (true) {
-            int v = b.get(p++) & 0xff;
-            len |= (v & 0x7f) << shift;
-            if ((v & 0x80) == 0) break;
-            shift += 7;
+    static int version(ByteBuffer dex) {
+        if (dex.remaining() < 0x70 || dex.get(0) != 'd' || dex.get(1) != 'e'
+                || dex.get(2) != 'x' || dex.get(3) != '\n' || dex.get(7) != 0) {
+            throw new IllegalArgumentException("invalid DEX header");
         }
-        StringBuilder sb = new StringBuilder(len);
-        while (sb.length() < len) {
-            int v = b.get(p++) & 0xff;
-            sb.append((char) v);
+        int version = 0;
+        for (int i = 4; i < 7; i++) {
+            int digit = dex.get(i) - '0';
+            if (digit < 0 || digit > 9) throw new IllegalArgumentException("invalid DEX version");
+            version = version * 10 + digit;
         }
-        return sb.toString();
+        return version;
     }
 
-    private static String type(ByteBuffer b, int typeIdsOff, int idx) {
-        int stringIdx = u4(b, typeIdsOff + idx * 4);
-        return string(b, u4(b, 0x3c), stringIdx);
-    }
+    static boolean referencesOwner(ByteBuffer input, Set<String> owners) {
+        if (owners.isEmpty()) return false;
+        ByteBuffer dex = input.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        int types = dex.getInt(0x40);
+        int typeOff = dex.getInt(0x44);
+        int strings = dex.getInt(0x38);
+        int stringOff = dex.getInt(0x3c);
+        if (dex.getInt(0x28) != 0x12345678 || types > 0xffff
+                || !inBounds(dex, typeOff, types, 4) || !inBounds(dex, stringOff, strings, 4)) {
+            throw new IllegalArgumentException("invalid DEX id tables");
+        }
 
-    /** 返回发现的调用点数量（按 method name+class 精确匹配）。 */
-    public static int countSensorCalls(ByteBuffer dex) {
-        try {
-            ByteBuffer b = dex.duplicate().order(ByteOrder.LITTLE_ENDIAN);
-            if (b.get(0) != 'd' || b.get(1) != 'e' || b.get(2) != 'x') return -1;
-            int stringIdsSize = u4(b, 0x38);
-            int typeIdsSize = u4(b, 0x40);
-            int typeIdsOff = u4(b, 0x44);
-            int methodIdsSize = u4(b, 0x58);
-            int methodIdsOff = u4(b, 0x5c);
-            if (stringIdsSize <= 0 || typeIdsSize <= 0 || methodIdsSize <= 0) return 0;
-            int found = 0;
-            for (int i = 0; i < methodIdsSize; i++) {
-                int p = methodIdsOff + i * 8;
-                int classIdx = b.getShort(p) & 0xffff;
-                int protoIdx = b.getShort(p + 2) & 0xffff;
-                int nameIdx = u4(b, p + 4);
-                if (classIdx >= typeIdsSize) continue;
-                String cls = type(b, typeIdsOff, classIdx);
-                if (!"Landroid/hardware/SensorManager;".equals(cls)) continue;
-                String name = string(b, u4(b, 0x3c), nameIdx);
-                if ("registerListener".equals(name)) found++;
+        byte[][] descriptors = owners.stream().map(s -> s.getBytes(StandardCharsets.US_ASCII))
+                .toArray(byte[][]::new);
+        for (int i = 0; i < types; i++) {
+            int idx = dex.getInt(typeOff + i * 4);
+            if (idx < 0 || idx >= strings) throw new IllegalArgumentException("invalid descriptor_idx");
+            int off = dex.getInt(stringOff + idx * 4);
+            if (off <= 0 || off >= dex.limit()) throw new IllegalArgumentException("invalid string_data_off");
+            // Rules use short ASCII owner descriptors, so the MUTF-8 length is a single ULEB byte.
+            int length = dex.get(off) & 0xff;
+            for (byte[] descriptor : descriptors) {
+                if (length != descriptor.length || length >= dex.limit() - off - 1
+                        || dex.get(off + length + 1) != 0) continue;
+                int n = 0;
+                while (n < length && dex.get(off + n + 1) == descriptor[n]) n++;
+                if (n == length) return true;
             }
-            return found;
-        } catch (Throwable t) {
-            return -2;
         }
+        return false;
+    }
+
+    private static boolean inBounds(ByteBuffer dex, int off, int size, int width) {
+        return off >= 0 && size >= 0 && off + (long) size * width <= dex.limit();
     }
 }

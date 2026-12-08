@@ -555,6 +555,8 @@ public class MainActivity extends Activity {
         tv.setPadding(24, 48, 24, 24);
         tv.setText(info);
         setContentView(tv);
+        // Start the timed sensor probe after this Activity's synchronous smoke work.
+        new android.os.Handler(getMainLooper()).post(() -> SensorCallSite.run(this));
     }
 
     /**
