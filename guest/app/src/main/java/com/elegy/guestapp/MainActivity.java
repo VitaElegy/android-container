@@ -424,6 +424,12 @@ public class MainActivity extends Activity {
             pend.send();
             Log.i("GuestApp", "GUEST_PENDING sent");
             PiMatrixProbe.run(this, "GUEST_PI_MATRIX");
+            piDataProbe("fill-missing", null, "https://fill.example/missing",
+                    android.app.PendingIntent.FLAG_MUTABLE);
+            piDataProbe("keep-existing", "https://base.example/keep",
+                    "https://fill.example/keep", android.app.PendingIntent.FLAG_MUTABLE);
+            piDataProbe("immutable-ignore", null, "https://fill.example/immutable",
+                    android.app.PendingIntent.FLAG_IMMUTABLE);
             sendPiProbe("immutable", android.app.PendingIntent.FLAG_IMMUTABLE, "imm");
             sendPiProbe("mutable", android.app.PendingIntent.FLAG_MUTABLE, "mut");
             new android.os.Handler(getMainLooper()).postDelayed(() -> {
@@ -532,6 +538,24 @@ public class MainActivity extends Activity {
             Log.i("GuestApp", "GUEST_PI_SENT mode=" + mode);
         } catch (Throwable t) {
             Log.e("GuestApp", "GUEST_PI_FAIL mode=" + mode, t);
+        }
+    }
+
+    private void piDataProbe(String mode, String base, String fillData, int mutability) {
+        try {
+            android.content.Intent target = new android.content.Intent();
+            target.setClassName(getPackageName(), "com.elegy.guestapp.PiTargetActivity");
+            target.putExtra("mode", mode);
+            if (base != null) target.setData(android.net.Uri.parse(base));
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                    this, mode.hashCode() & 0xffff, target,
+                    mutability | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            android.content.Intent fill = new android.content.Intent();
+            fill.setData(android.net.Uri.parse(fillData));
+            pi.send(this, 0, fill);
+            Log.i("GuestApp", "GUEST_PI_DATA_SENT mode=" + mode);
+        } catch (Throwable t) {
+            Log.e("GuestApp", "GUEST_PI_DATA_FAIL mode=" + mode, t);
         }
     }
 }

@@ -14,7 +14,8 @@ public class PiTargetActivity extends Activity {
         Log.i("GuestApp", "GUEST_PI_TARGET mode="
                 + (i != null ? i.getStringExtra("mode") : null)
                 + " v=" + (i != null ? i.getStringExtra("v") : null)
-                + " x=" + (i != null ? i.getStringExtra("x") : null));
+                + " x=" + (i != null ? i.getStringExtra("x") : null)
+                + " data=" + (i != null ? i.getDataString() : null));
         finish();
     }
 }

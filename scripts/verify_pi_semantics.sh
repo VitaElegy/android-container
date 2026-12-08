@@ -40,6 +40,9 @@ ck "NO_CREATE before/after/cancel" "GUEST_PI_MATRIX_NOCREATE before=false after=
 ck "UPDATE_CURRENT replaces extras" "GUEST_PI_TARGET mode=update v=2"
 ck "cross-process PI sent" "GUEST_PI_MATRIX_REMOTE sent"
 ck "cross-process target got extra" "GUEST_REMOTE_EXTRA value=pi-cross"
+ck "missing data filled" "GUEST_PI_TARGET mode=fill-missing .*data=https://fill.example/missing"
+ck "existing data kept" "GUEST_PI_TARGET mode=keep-existing .*data=https://base.example/keep"
+ck "immutable ignores data fill" "GUEST_PI_TARGET mode=immutable-ignore .*data=null"
 if grep -q "GUEST_PI_FAIL" "$OUT/log.txt"; then echo "FAIL  PI failure"; fail=1; fi
 $ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || true
 if grep -q "FATAL EXCEPTION" "$OUT/crash.txt"; then echo "FAIL  fatal"; fail=1; fi

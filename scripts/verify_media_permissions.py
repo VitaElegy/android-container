@@ -78,8 +78,15 @@ def main() -> int:
 
     checks = []
 
+    import re as _re
+
     def expect(name, text, needle):
         ok = needle if isinstance(needle, bool) else (needle in text)
+        print(f"{'PASS' if ok else 'FAIL'}  {name}")
+        checks.append(ok)
+
+    def expect_re(name, text, pattern):
+        ok = _re.search(pattern, text) is not None
         print(f"{'PASS' if ok else 'FAIL'}  {name}")
         checks.append(ok)
 
@@ -90,6 +97,7 @@ def main() -> int:
     expect("denied: picker resolved", t,
            "picker=com.android.providers.media.module/")
     expect("denied: query filtered", t, "err=none")
+    expect("denied: no media read", t, "read=-1")
     expect("denied: no FAIL", "GUEST_MEDIA_FAIL" not in t, True)
 
     perm("revoke", "READ_MEDIA_IMAGES"); perm("grant", "READ_MEDIA_VISUAL_USER_SELECTED")
@@ -103,6 +111,7 @@ def main() -> int:
     expect("granted: img", t, "GUEST_MEDIA img=granted")
     expect("granted: query rows", t, "query=1")
     expect("granted: no error", t, "err=none")
+    expect_re("granted: positive bytes", t, r"read=[1-9][0-9]*")
 
     perm("revoke", "READ_MEDIA_IMAGES")
     t = launch("revoked")

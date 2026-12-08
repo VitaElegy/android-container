@@ -47,8 +47,30 @@ public final class MediaProbe {
                 count = -3;
                 queryErr = t.getClass().getSimpleName();
             }
+            long readBytes = -1;
+            if (count > 0) {
+                long id = -1;
+                try (Cursor c = ctx.getContentResolver().query(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        new String[]{MediaStore.Images.Media._ID}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) id = c.getLong(0);
+                }
+                if (id >= 0) {
+                    android.net.Uri uri = android.content.ContentUris.withAppendedId(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id);
+                    try (java.io.InputStream in = ctx.getContentResolver().openInputStream(uri)) {
+                        if (in != null) {
+                            byte[] buf = new byte[8192];
+                            int n, total = 0;
+                            while ((n = in.read(buf)) > 0) total += n;
+                            readBytes = total;
+                        }
+                    }
+                }
+            }
             Log.i("GuestApp", tag + " img=" + img + " vis=" + vis
-                    + " picker=" + picker + " query=" + count + " err=" + queryErr);
+                    + " picker=" + picker + " query=" + count + " err=" + queryErr
+                    + " read=" + readBytes);
         } catch (Throwable t) {
             Log.e("GuestApp", tag + "_FAIL", t);
         }
