@@ -455,9 +455,106 @@ public class RegistryProvider extends ContentProvider {
     @Override
     public boolean onCreate() {
         mProcessName = Application.getProcessName();
+        synchronized (sConfigLock) {
+            try {
+                VirtualConfigStore store = configStore();
+                if (store.read().version == 0) store.apply("boot=host");
+            } catch (java.io.IOException error) {
+                Log.w(TAG, "CONFIG_INIT_FAILED", error);
+            }
+        }
         Log.i(TAG, "REGISTRY_ONCREATE process=" + mProcessName
                 + " pid=" + Process.myPid() + " uid=" + Process.myUid());
         return true;
+    }
+
+    private VirtualConfigStore configStore() {
+        return new VirtualConfigStore(new java.io.File(getContext().getDataDir(), "config-host"));
+    }
+
+    private Bundle setVirtualConfig(Bundle extras) throws java.io.IOException {
+        requireHostWrite(M_SET_VIRTUAL_CONFIG, extras);
+        VirtualConfiguration config;
+        java.util.List<SlotRecord> targets = new java.util.ArrayList<>();
+        synchronized (sConfigLock) {
+            VirtualConfigStore.Snapshot snap = configStore().apply(extras.getString("payload", ""));
+            config = new VirtualConfiguration(snap.version, snap.payload);
+            synchronized (sStateLock) {
+                for (SlotRecord r : sSlots.values()) {
+                    if (r.state == READY && !r.expired && binderAlive(r)) targets.add(r);
+                }
+            }
+        }
+        java.util.List<Bundle> receipts = new java.util.ArrayList<>();
+        boolean all = true;
+        // No registry lock across Binder. A racing SET may supersede this version, but
+        // the receiving runtime will never apply an older version over a newer one.
+        for (SlotRecord r : targets) {
+            Bundle receipt = pushSlotConfig(r, config);
+            boolean ok;
+            synchronized (sStateLock) {
+                ok = sSlots.get(r.slot) == r && r.state == READY && !r.expired
+                        && binderAlive(r) && exactConfigReceipt(receipt, r, config, false);
+            }
+            all &= ok;
+            Bundle item = new Bundle();
+            item.putInt("slot", r.slot);
+            item.putInt("generation", r.generation);
+            item.putBoolean("ok", ok);
+            if (ok) {
+                item.putLong("version", receipt.getLong("version"));
+                item.putString("model", receipt.getString("model"));
+            }
+            receipts.add(item);
+            Log.i(TAG, "CONFIG_ACK phase=hot slot=" + r.slot + " gen=" + r.generation
+                    + " version=" + config.version() + " ok=" + ok);
+        }
+        Bundle out = new Bundle();
+        out.putBoolean("committed", true);
+        out.putLong("version", config.version());
+        out.putParcelableArray("slots", receipts.toArray(new Bundle[0]));
+        out.putInt("targets", targets.size());
+        synchronized (sConfigLock) {
+            if (configStore().read().version != config.version()) {
+                out.putString("error", "ERR_STALE:configVersion");
+                all = false;
+            } else if (!all) {
+                out.putString("error", "ERR_RECEIPT:configVersion");
+            }
+        }
+        out.putBoolean("ok", all);
+        return out;
+    }
+
+    private Bundle pushSlotConfig(SlotRecord r, VirtualConfiguration config) {
+        String token = slotTokenForPid(r.pid);
+        if (token == null) return null;
+        Bundle request = new Bundle();
+        request.putString(EXTRA_SLOT_TOKEN, token);
+        request.putInt("slot", r.slot);
+        request.putInt("generation", r.generation);
+        request.putInt("pid", r.pid);
+        request.putString("pkg", r.pkg);
+        request.putString("digest", r.digest);
+        request.putLong("version", config.version());
+        request.putString("payload", config.payload());
+        try {
+            return callSlot(slotUri(r.slot),
+                    com.elegy.container.stub.BaseStubProvider.M_REFRESH_VIRTUAL_CONFIG, null, request);
+        } catch (RuntimeException error) {
+            return null;
+        }
+    }
+
+    private static boolean exactConfigReceipt(Bundle receipt, SlotRecord r,
+                                              VirtualConfiguration config, boolean allowNonio) {
+        return receipt != null && receipt.getBoolean("ok")
+                && receipt.getInt("slot", -1) == r.slot
+                && receipt.getInt("generation", -1) == r.generation
+                && receipt.getInt("pid", -1) == r.pid && r.pkg.equals(receipt.getString("pkg"))
+                && receipt.getLong("version", -1) == config.version()
+                && (config.model().equals(receipt.getString("model"))
+                    || (allowNonio && receipt.containsKey("model") && receipt.getString("model") == null));
     }
 
     @Override
@@ -532,38 +629,18 @@ public class RegistryProvider extends ContentProvider {
                     out.putBoolean("ok", true);
                     break;
                 case M_GET_VIRTUAL_CONFIG: {
-                    VirtualConfigStore store = new VirtualConfigStore(
-                            new java.io.File(getContext().getDataDir(), "config-host"));
                     VirtualConfigStore.Snapshot snap;
                     synchronized (sConfigLock) {
-                        snap = store.read();
-                        android.util.Log.i("Container", "CONFIG_DBG pid=" + android.os.Process.myPid()
-                                + " dir=" + getContext().getDataDir()
-                                + " v0=" + snap.version + " payload0=" + snap.payload);
-                        if (snap.version == 0L) {
-                            // :hs 是唯一写者：首个读者触发一次初始化后再读。
-                            store.apply("boot=host");
-                            snap = store.read();
-                        }
+                        snap = configStore().read();
                     }
                     out.putBoolean("ok", true);
                     out.putLong("version", snap.version);
                     out.putString("payload", snap.payload);
                     break;
                 }
-                case M_SET_VIRTUAL_CONFIG: {
-                    if (!isTrustedHostMainCaller()) throw new SecurityException("ERR_DENIED:host");
-                    VirtualConfigStore store = new VirtualConfigStore(
-                            new java.io.File(getContext().getDataDir(), "config-host"));
-                    String payload = extras != null ? extras.getString("payload") : "";
-                    VirtualConfigStore.Snapshot snap;
-                    synchronized (sConfigLock) {
-                        snap = store.apply(payload);
-                    }
-                    out.putBoolean("ok", true);
-                    out.putLong("version", snap.version);
+                case M_SET_VIRTUAL_CONFIG:
+                    out.putAll(setVirtualConfig(extras));
                     break;
-                }
                 case M_CLEAR_LOCATION_PROFILE:
                     out.putAll(clearLocationProfile(extras));
                     break;
@@ -1588,58 +1665,79 @@ public class RegistryProvider extends ContentProvider {
             // 并收到 applied=true / appliedVersion==current / appliedActive==expected
             // 的同步回执；否则绝不进入 READY。
             final ProfileSnapshot readyProfile = reconcileSlotProfileBeforeReady(rec);
-            synchronized (sStateLock) {
-                // P5-REG-3：提交 READY 前再次在锁内复核调用者预留仍活体。
-                requireCallerReservationLocked(caller);
-                if (sRecords.get(key) != rec || rec.generation != gen
-                        || rec.state == RECYCLING || rec.expired) {
-                    throw new IllegalStateException("ERR_STALE:slot");
+            for (int configAttempt = 0; ; configAttempt++) {
+                final VirtualConfiguration config;
+                synchronized (sConfigLock) {
+                    VirtualConfigStore.Snapshot snap = configStore().read();
+                    config = new VirtualConfiguration(snap.version, snap.payload);
                 }
-                // 在途握手期间主包可能已换版：提交 READY 前必须在锁内
-                // 复核 digest 仍等于该包当前发布版本，旧版本一律拒绝并回收。
-                // 显式装载（刚发布自身版本）与 ensure（只读已发布版本）都必须过这一关。
-                if (request.publishVersion || verifyPublished) {
-                    ContentVersion current = sPublished.get(pkg);
-                    if (current == null || !current.digest.equals(rec.digest)) {
-                        rec.expired = true;
-                        rec.state = RECYCLING;
-                        Log.w(TAG, "SLOT_READY_REJECT pkg=" + pkg + " slot=" + slot
-                                + " gen=" + gen + " code=ERR_STALE:pkg");
-                        throw new IllegalStateException("ERR_STALE:pkg");
+                Bundle configReceipt = pushSlotConfig(rec, config);
+                // This is the same lock order as SET. Either the new slot is included in
+                // the SET target snapshot, or it reconciles that version before READY.
+                synchronized (sConfigLock) {
+                    if (configStore().read().version != config.version()) {
+                        if (configAttempt < 5) continue;
+                        throw new IllegalStateException("ERR_STALE:configVersion");
+                    }
+                    if (!exactConfigReceipt(configReceipt, rec, config, true)) {
+                        throw new IllegalStateException("ERR_RECEIPT:configVersion");
+                    }
+                    out.putLong("configVersion", config.version());
+                    synchronized (sStateLock) {
+                        // P5-REG-3：提交 READY 前再次在锁内复核调用者预留仍活体。
+                        requireCallerReservationLocked(caller);
+                        if (sRecords.get(key) != rec || rec.generation != gen
+                                || rec.state == RECYCLING || rec.expired) {
+                            throw new IllegalStateException("ERR_STALE:slot");
+                        }
+                        // 在途握手期间主包可能已换版：提交 READY 前必须在锁内
+                        // 复核 digest 仍等于该包当前发布版本，旧版本一律拒绝并回收。
+                        // 显式装载（刚发布自身版本）与 ensure（只读已发布版本）都必须过这一关。
+                        if (request.publishVersion || verifyPublished) {
+                            ContentVersion current = sPublished.get(pkg);
+                            if (current == null || !current.digest.equals(rec.digest)) {
+                                rec.expired = true;
+                                rec.state = RECYCLING;
+                                Log.w(TAG, "SLOT_READY_REJECT pkg=" + pkg + " slot=" + slot
+                                        + " gen=" + gen + " code=ERR_STALE:pkg");
+                                throw new IllegalStateException("ERR_STALE:pkg");
+                            }
+                        }
+                        int loadedPid = rPid;
+                        if (rec.controlBinder == null || !rec.controlBinder.isBinderAlive()
+                                || (rec.pid > 0 && loadedPid != rec.pid)) {
+                            throw new IllegalStateException("ERR_INVALID_PID:pid");
+                        }
+                        // 对账之后 set/clear 可能又推进了版本：锁内复核版本未变化，
+                        // 变化则拒绝 READY（槽位已收到新版本的推送，重试装载即可）。
+                        ProfileSnapshot currentProfile;
+                        synchronized (sProfileLock) {
+                            currentProfile = snapshotProfileLocked(pkg);
+                        }
+                        if (currentProfile.version != readyProfile.version) {
+                            throw new IllegalStateException("ERR_STALE:registryVersion");
+                        }
+                        out.putLong("registryVersion", readyProfile.version);
+                        if (readyProfile.version > request.loadRegistryVersion) {
+                            Log.i(TAG, "SLOT_READY_REGISTRY_RECONCILE pkg=" + pkg
+                                    + " slot=" + slot + " loaded=" + request.loadRegistryVersion
+                                    + " current=" + readyProfile.version);
+                        }
+                        rec.state = READY;
+                        rec.pid = loadedPid;
+                        rec.result = new Bundle(out);
+                        synchronized (sApk) {
+                            String pk = pkgKey(pkg, process);
+                            sApk.put(pk, request.apk);
+                            if (request.splits != null) {
+                                sSplits.put(pk, request.splits);
+                            } else {
+                                sSplits.remove(pk);
+                            }
+                        }
                     }
                 }
-                int loadedPid = rPid;
-                if (rec.controlBinder == null || !rec.controlBinder.isBinderAlive()
-                        || (rec.pid > 0 && loadedPid != rec.pid)) {
-                    throw new IllegalStateException("ERR_INVALID_PID:pid");
-                }
-                // 对账之后 set/clear 可能又推进了版本：锁内复核版本未变化，
-                // 变化则拒绝 READY（槽位已收到新版本的推送，重试装载即可）。
-                ProfileSnapshot currentProfile;
-                synchronized (sProfileLock) {
-                    currentProfile = snapshotProfileLocked(pkg);
-                }
-                if (currentProfile.version != readyProfile.version) {
-                    throw new IllegalStateException("ERR_STALE:registryVersion");
-                }
-                out.putLong("registryVersion", readyProfile.version);
-                if (readyProfile.version > request.loadRegistryVersion) {
-                    Log.i(TAG, "SLOT_READY_REGISTRY_RECONCILE pkg=" + pkg
-                            + " slot=" + slot + " loaded=" + request.loadRegistryVersion
-                            + " current=" + readyProfile.version);
-                }
-                rec.state = READY;
-                rec.pid = loadedPid;
-                rec.result = new Bundle(out);
-                synchronized (sApk) {
-                    String pk = pkgKey(pkg, process);
-                    sApk.put(pk, request.apk);
-                    if (request.splits != null) {
-                        sSplits.put(pk, request.splits);
-                    } else {
-                        sSplits.remove(pk);
-                    }
-                }
+                break;
             }
             synchronized (mon) {
                 mon.notifyAll();

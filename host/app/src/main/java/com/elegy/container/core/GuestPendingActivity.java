@@ -3,6 +3,7 @@ package com.elegy.container.core;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.ComponentName;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.util.Log;
@@ -94,8 +95,8 @@ public final class GuestPendingActivity extends Activity {
         if (mode == null) return null;
         Intent intent = new Intent(old.getAction());
         intent.setClassName(host, ActivityStubPool.slotPrefix(host, slot) + mode);
-        intent.setDataAndType(old.getData(), old.getType());
-        intent.setClipData(old.getClipData());
+        intent.setDataAndType(DocumentLaunchRoute.data(old), old.getType());
+        intent.setClipData(DocumentLaunchRoute.clip(old));
         if (old.getCategories() != null) for (String category : old.getCategories()) intent.addCategory(category);
         intent.setFlags(old.getIntExtra("_c_flags", old.getFlags()));
         intent.putExtra("_c_payload", old.getBundleExtra("_c_payload"));
@@ -108,6 +109,10 @@ public final class GuestPendingActivity extends Activity {
         intent.putExtra("_c_target_pid", ready.getInt("pid"));
         intent.putExtra("_c_target_digest", digest);
         intent.putExtra("_c_notification", true);
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0) {
+            DocumentLaunchRoute.encode(intent, new ComponentName(in.getString("pkg"), in.getString("cls")),
+                    generation, ready.getInt("pid"));
+        }
         return intent;
     }
 }

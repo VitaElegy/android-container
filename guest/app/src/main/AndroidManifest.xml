@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+
     <application
         android:name="com.elegy.guestapp.GuestApp"
         android:allowBackup="false"
@@ -121,6 +124,36 @@
             android:name="com.elegy.guestapp.DocActivity"
             android:exported="false"
             android:documentLaunchMode="always" />
+
+        <activity
+            android:name="com.elegy.guestapp.L1L5Probe$Relay"
+            android:exported="false"
+            android:process=":l1probe"
+            android:documentLaunchMode="none" />
+
+        <activity
+            android:name="com.elegy.guestapp.L1L5Probe$Always"
+            android:exported="false"
+            android:process=":l1probe"
+            android:documentLaunchMode="always" />
+
+        <activity
+            android:name="com.elegy.guestapp.L1L5Probe$Into"
+            android:exported="false"
+            android:process=":l1probe"
+            android:documentLaunchMode="intoExisting" />
+
+        <activity
+            android:name="com.elegy.guestapp.L1L5Probe$IntoOther"
+            android:exported="false"
+            android:process=":l1probe"
+            android:documentLaunchMode="intoExisting" />
+
+        <activity
+            android:name="com.elegy.guestapp.L1L5Probe$Never"
+            android:exported="false"
+            android:process=":l1probe"
+            android:documentLaunchMode="never" />
 
         <activity
             android:name="com.elegy.guestapp.PiTargetActivity"

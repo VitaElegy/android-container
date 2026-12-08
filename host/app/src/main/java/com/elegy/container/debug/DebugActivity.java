@@ -28,32 +28,37 @@ public class DebugActivity extends Activity {
     private TextView mText;
 
     /** 门禁用：--es config_model X 时向 :hs 提交一次非默认配置。 */
-    private void maybeSetVirtualConfig() {
-        Intent in = getIntent();
-        String model = in != null ? in.getStringExtra("config_model") : null;
+    private void setVirtualConfig(String model, String runId) {
         if (model == null) return;
         try {
-            Bundle in2 = new Bundle();
-            in2.putString("payload", "model=" + model);
-            Bundle out = getContentResolver().call(
-                    com.elegy.container.core.RegistryProvider.URI,
-                    com.elegy.container.core.RegistryProvider.M_SET_VIRTUAL_CONFIG, null, in2);
-            Log.i(TAG, "CONFIG_SET model=" + model + " version="
-                    + (out != null ? out.getLong("version") : -1));
-        } catch (Throwable t) {
+            Bundle request = new Bundle();
+            request.putString("payload", "model=" + model);
+            Bundle out = HostControl.call(this, RegistryProvider.M_SET_VIRTUAL_CONFIG, request);
+            Log.i(TAG, "CONFIG_SET model=" + model + " version=" + out.getLong("version", -1)
+                    + " ok=" + out.getBoolean("ok") + " targets=" + out.getInt("targets")
+                    + " run_id=" + runId);
+        } catch (RuntimeException t) {
             Log.w(TAG, "CONFIG_SET failed", t);
         }
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        maybeSetVirtualConfig();
         if (getIntent() != null && getIntent().getBooleanExtra("seccomp_probe", false)) {
             new Thread(() -> Log.i(TAG, "SECCOMP2 "
                     + com.elegy.container.core.NativeIo.nativeSeccompProbe2())).start();
         }
         super.onCreate(savedInstanceState);
         if (!HostControl.requireTrustedActivityIngress(this, "DebugActivity")) {
+            return;
+        }
+        String configModel = getIntent().getStringExtra("config_model");
+        if (configModel != null && !getIntent().hasExtra("guest_apk")) {
+            String runId = getIntent().getStringExtra("run_id");
+            new Thread(() -> {
+                setVirtualConfig(configModel, runId);
+                runOnUiThread(this::finish);
+            }, "config-set").start();
             return;
         }
         mText = new TextView(this);
@@ -70,6 +75,7 @@ public class DebugActivity extends Activity {
             } else {
                 new Thread(() -> {
                     try {
+                        setVirtualConfig(configModel, req.runId);
                         runSmoke(req);
                     } finally {
                         mSmokeRunning.set(false);

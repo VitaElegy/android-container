@@ -233,6 +233,53 @@ public class SlotCollaborationTest {
         checkEnsure(false);
     }
 
+    @Test public void crossSlotDocumentFlagsAndGrantSurviveThePhysicalIntent() throws Exception {
+        var info = new android.content.pm.ActivityInfo();
+        info.name = PKG + ".Document";
+        info.packageName = PKG;
+        info.processName = PKG;
+        info.applicationInfo = target.ai;
+        info.enabled = true;
+        source.pi.activities = new android.content.pm.ActivityInfo[]{info};
+        var caller = new GuestRuntime(source.hostPkg, null, source.slot, source.generation,
+                source.ai, source.pi, null, source.cl, null, context, source.manifest);
+        caller.contentDigest = "digest";
+        table("sPublished").put(PKG, construct("ContentVersion", "/unused", null, "digest",
+                Map.of(info.name, info)));
+        var proxy = new ActivityManagerProxy(caller, am);
+        Method route = ActivityManagerProxy.class.getDeclaredMethod(
+                "assetStub", android.content.Intent.class, boolean.class);
+        route.setAccessible(true);
+        var data = android.net.Uri.parse("content://media/picker/document");
+        final int document = android.content.Intent.FLAG_ACTIVITY_NEW_DOCUMENT;
+        final int multiple = android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK;
+        final int read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        int[][] cases = {
+                {android.content.pm.ActivityInfo.DOCUMENT_LAUNCH_ALWAYS, 0, document | multiple},
+                {android.content.pm.ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING, 0, document},
+                {android.content.pm.ActivityInfo.DOCUMENT_LAUNCH_NEVER, document | multiple, 0},
+                {android.content.pm.ActivityInfo.DOCUMENT_LAUNCH_NONE, 0, 0},
+        };
+        for (int[] mode : cases) {
+            info.documentLaunchMode = mode[0];
+            var guest = new android.content.Intent().setClassName(PKG, info.name)
+                    .setDataAndType(data, "image/png").setFlags(mode[1] | read);
+            var stub = (android.content.Intent) route.invoke(proxy, guest, false);
+            assertEquals(target.hostPkg + ".stub.slot.P0Standard", stub.getComponent().getClassName());
+            assertEquals(TARGET, stub.getIntExtra("_c_target_pid", -1));
+            assertEquals(mode[2] | read, stub.getFlags());
+            assertEquals(stub.getFlags(), stub.getIntExtra("_c_flags", -1));
+            assertEquals(mode[1] | read, guest.getFlags());
+            assertEquals(data, com.elegy.container.core.DocumentLaunchRoute.data(stub));
+            if ((mode[2] & document) != 0) {
+                assertNotEquals(data, stub.getData());
+                assertEquals(data, stub.getClipData().getItemAt(0).getUri());
+            } else {
+                assertEquals(data, stub.getData());
+            }
+        }
+    }
+
     @Test public void singleTaskRoutesShareTheTargetPoolAndRecycleWithItsReservation() throws Exception {
         Map<String, android.content.pm.ActivityInfo> activities = new java.util.LinkedHashMap<>();
         for (int i = 0; i < 7; i++) {
