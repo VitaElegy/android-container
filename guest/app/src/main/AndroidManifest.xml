@@ -73,6 +73,11 @@
             android:name="com.elegy.guestapp.GuestRemoteService"
             android:exported="false"
             android:process=":remote" />
+
+        <service
+            android:name="com.elegy.guestapp.GuestWebService"
+            android:exported="false"
+            android:process=":web" />
     </application>
 
 </manifest>

@@ -1,7 +1,7 @@
 ﻿ID,类别,证据级别,源码事实/语义,缺口或待验证,计划动作,优先级,状态,门禁
-BASE,基线,A1,main@bdd145a; probe APK c46e73d4…3fa4; API36 设备 <serial>; 4KiB 页; WebView 152.0.7977.64,后续门禁以此为对照,-,-,已记录
-B1,v0.8 主线,A1/A2/B,"connected 三参在 :592-603；组件未解析直接返回 0(:515-518,631-633)；AOSP 8/15/16 均三参",派发失败无等价回调（null+dead→onBindingDied）；二参条目无来源已移除,5 场景拆分；ACTUAL/OK/DRIFT 对账；派发失败记 bindingDied,P0,已验证 a/b/c/d/f；e 未验证,G2.1-a~f
-W1,v0.8 主线,A1,"后缀按 (pkg,process) 在 Application 前设置(:283-284/1107-1126)；数据根 :1052-1067",并发首次初始化/双进程独立后缀/重启 Cookie 未回归,四场景回归；必要时补首次初始化目录锁；profile 宿主前缀记为已知暴露面,P0,未验证,G2.2-a~d
+BASE,基线,A1,main@bdd145a…; probe 基线随实现更新（见各门禁 env.txt）,后续门禁以此为对照,-,-,已记录
+B1,v0.8 主线,A1/A2/B,connected 三参在 :592-603；组件未解析直接返回 0(:515-518,631-633)；AOSP 8/15/16 均三参,派发失败无等价回调（null+dead→onBindingDied）；二参条目无来源已移除,5 场景拆分；ACTUAL/OK/DRIFT 对账；派发失败记 bindingDied,P0,已验证 a/b/c/d/f；e 未验证,G2.1-a~f
+W1,v0.8 主线,A1,后缀按 (pkg,process) 在 Application 前设置(:283-284/1107-1126)；数据根 :1052-1067,并发首次初始化/双进程独立后缀/重启 Cookie 未回归,四场景回归：双客体隔离、冷重启保留、双进程独立后缀、首次初始化时序,P0,已验证（20261208-135757）,G2.2-a~d
 R1,v0.8 主线,A1/B,外部显式 Intent 指向未安装组件不可达；进程内 resolveGuestActivity :498-513,缺宿主 exported 入口与白名单路由；浏览器不保证 callingPackage,LinkEntryActivity + RouteTable + caller 透传；不伪造 PM 可见性,P0,未验证,G2.3-a~c
 P1,v0.8 主线,A1/B,requestCode 原样透传；身份用 identifier(:491-496)；AOSP Key 含 requestCode；UPDATE_CURRENT 为创建时,发送时 fill-in、mutable/immutable、跨槽、NO_CREATE/cancel 未验证,以验证为主；必要时按 Intent.fillIn 重建壳层,P0,未验证,G2.4-a~d
 M1,v0.8 主线,A1,权限已声明 :28-31；checkPermission 按真实授予 :427-434；flags 回填 :162-186,requestPermissions 路由/回注；三态；Picker 授权链；撤权重启后行为,最小补齐请求路由+回注+三态；不引入虚拟 MediaProvider,P1,未验证,G2.5-a~d

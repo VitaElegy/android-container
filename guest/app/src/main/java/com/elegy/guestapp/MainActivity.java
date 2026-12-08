@@ -182,6 +182,13 @@ public class MainActivity extends Activity {
             android.util.Log.e("GuestApp", "GUEST_SEND_BROADCAST_FAIL", t);
         }
         try {
+            // WebView 探针：主进程 + :web 进程各自初始化，Cookie 用于跨客体重启校验。
+            WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
+            try {
+                startService(new android.content.Intent(this, GuestWebService.class));
+            } catch (Throwable t) {
+                android.util.Log.e("GuestApp", "GUEST_WEBVIEW_SVC_FAIL", t);
+            }
             final android.content.Intent si = new android.content.Intent();
             si.setClassName(getPackageName(), "com.elegy.guestapp.GuestService");
             si.putExtra("svc_extra", "start");
