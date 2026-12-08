@@ -2829,6 +2829,106 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
 }
 
 /* Keep the original JNI ABI for the Phase 4 probes and native ELF gate. */
+/*
+ * /proc 虚拟视图自检：从被 patch 的 libhooktest 走 open/read/readlink，
+ * 统计宿主前缀残留。返回值只包含计数与首条样例，不落盘、不进日志。
+ */
+JNIEXPORT jstring JNICALL
+Java_com_elegy_container_core_NativeIo_nativeProcView(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    char result[320];
+    snprintf(result, sizeof(result), "disabled");
+    if (!__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) {
+        return (*env)->NewStringUTF(env, result);
+    }
+
+    void *handle = dlopen("libhooktest.so", RTLD_NOW);
+    if (handle == NULL) {
+        snprintf(result, sizeof(result), "dlopen_fail=%s", dlerror());
+        return (*env)->NewStringUTF(env, result);
+    }
+    if (patch_rescan_or_disable("procview") != 0) {
+        dlclose(handle);
+        snprintf(result, sizeof(result), "probe_patch_fail");
+        return (*env)->NewStringUTF(env, result);
+    }
+    int (*ht_open_ro)(const char *) = (int (*)(const char *)) dlsym(handle, "ht_open_ro");
+    int (*ht_read_file)(const char *, char *, size_t) =
+            (int (*)(const char *, char *, size_t)) dlsym(handle, "ht_read_file");
+    ssize_t (*ht_readlink)(const char *, char *, size_t) =
+            (ssize_t (*)(const char *, char *, size_t)) dlsym(handle, "ht_readlink");
+    if (ht_open_ro == NULL || ht_read_file == NULL || ht_readlink == NULL) {
+        dlclose(handle);
+        snprintf(result, sizeof(result), "dlsym_fail");
+        return (*env)->NewStringUTF(env, result);
+    }
+
+    size_t cap = 1u << 20;
+    char *buf = (char *) malloc(cap);
+    if (buf == NULL) {
+        dlclose(handle);
+        snprintf(result, sizeof(result), "oom");
+        return (*env)->NewStringUTF(env, result);
+    }
+    int n = ht_read_file("/proc/self/maps", buf, cap);
+    if (n <= 0) {
+        free(buf);
+        dlclose(handle);
+        snprintf(result, sizeof(result), "read_fail=%d", n);
+        return (*env)->NewStringUTF(env, result);
+    }
+
+    int lines = 0;
+    int leaked = 0;
+    char sample[96];
+    sample[0] = '\0';
+    int start = 0;
+    for (int i = 0; i <= n; i++) {
+        if (i != n && buf[i] != '\n') continue;
+        int len = i - start;
+        if (len > 0) {
+            lines++;
+            int hit = 0;
+            for (int k = start; k + (int) strlen(g_host_root) <= i; k++) {
+                if (memcmp(buf + k, g_host_root, strlen(g_host_root)) == 0) { hit = 1; break; }
+            }
+            if (hit) {
+                leaked++;
+                if (sample[0] == '\0') {
+                    int copy = len < (int) sizeof(sample) - 1 ? len : (int) sizeof(sample) - 1;
+                    memcpy(sample, buf + start, (size_t) copy);
+                    sample[copy] = '\0';
+                    for (int k = 0; k < copy; k++) {
+                        if (sample[k] == '"') sample[k] = '\'';
+                    }
+                }
+            }
+        }
+        start = i + 1;
+    }
+
+    /* readlink 反查：合成的 maps fd 必须回报 /proc/self/maps，而不是 memfd 名。 */
+    int fd = ht_open_ro("/proc/self/maps");
+    char link[128];
+    link[0] = '\0';
+    int link_ok = 0;
+    if (fd >= 0) {
+        char proc[64];
+        snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
+        ssize_t ln = ht_readlink(proc, link, sizeof(link) - 1);
+        if (ln > 0) {
+            link[ln] = '\0';
+            link_ok = strcmp(link, "/proc/self/maps") == 0;
+        }
+        close(fd);
+    }
+    free(buf);
+    dlclose(handle);
+    snprintf(result, sizeof(result), "ok=1 lines=%d leak=%d readlink=%d sample=%s",
+             lines, leaked, link_ok, sample);
+    return (*env)->NewStringUTF(env, result);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_elegy_container_core_NativeIo_nativeInstall(JNIEnv *env, jclass clazz,
                                                     jstring host_root, jstring guest_pkg) {

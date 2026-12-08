@@ -229,3 +229,26 @@ int ht_readlinkat_long(const char *dir) {
     close(fd);
     return ok;
 }
+
+/* /proc 虚拟视图探针：必须经 PLT 走到容器的 open/read/readlink。 */
+int ht_open_ro(const char *path) {
+    return open(path, O_RDONLY | O_CLOEXEC);
+}
+
+int ht_read_file(const char *path, char *buf, size_t cap) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    size_t off = 0;
+    for (;;) {
+        if (off >= cap) break;
+        ssize_t n = read(fd, buf + off, cap - off);
+        if (n < 0) {
+            close(fd);
+            return -1;
+        }
+        if (n == 0) break;
+        off += (size_t) n;
+    }
+    close(fd);
+    return (int) off;
+}

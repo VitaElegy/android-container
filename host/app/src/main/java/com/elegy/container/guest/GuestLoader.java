@@ -970,6 +970,7 @@ public final class GuestLoader {
             }
             log("GUEST_IO installed=" + ok + " probe=" + probe
                     + " hostFile=" + new File(ai.dataDir, "probe.txt").exists());
+            log("PROC_VIEW " + com.elegy.container.core.NativeIo.nativeProcView());
             log("BINDER_SIG_SELFTEST ok="
                     + com.elegy.container.proxy.BinderSignatures.selftest());
         } catch (Throwable t) {

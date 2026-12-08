@@ -27,4 +27,7 @@ public final class NativeIo {
 
     /** FORTIFY 越界负例：子进程中分别触发 getcwd/readlink/realpath 的 SIGABRT。 */
     public static native String nativeFortifyNegative();
+
+    /** /proc 虚拟视图自检：ok/lines/leak/readlink/sample。 */
+    public static native String nativeProcView();
 }
