@@ -14,6 +14,11 @@ TS="$(date +%Y%m%d-%H%M%S)"; OUT="$ROOT/artifacts/webview-$TS"
 die() { echo "FAIL  $*"; exit 1; }
 step() { echo "== $*"; }
 mkdir -p "$OUT"
+{
+  echo "gate=webview-isolation"; echo "git_commit=$(git -C "$ROOT" rev-parse HEAD)"
+  echo "git_dirty=$(git -C "$ROOT" status --porcelain | wc -l | tr -d ' ')"
+  echo "device_serial=${SERIAL:-default}"; echo "started_at=$(date -u +%FT%TZ)"
+} > "$OUT/meta.txt"
 
 S0="$(shasum -a 256 "$APK" | cut -d' ' -f1)"
 S1="$(shasum -a 256 "$G1" | cut -d' ' -f1)"
@@ -56,9 +61,11 @@ run_pair() { # run_pair <log> <run_id>
     --ez load_guest true --ez launch_guest true --es run_id "$rid" \
     --es _c_diag_nonce "$nonce" > "$OUT/am_$rid.txt" 2>&1 || die "am start failed ($rid)"
   grep -q "Status: ok" "$OUT/am_$rid.txt" || die "launch rejected ($rid)"
+  grep -q "SMOKE load_guest=ok=true" "$OUT/logcat_probe_$rid.txt" 2>/dev/null || true
   sleep 20
   $ADB logcat -d -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E > "$log" 2>&1 || die "logcat failed ($rid)"
   [[ -s "$log" ]] || die "logcat empty ($rid)"
+  grep -q "SMOKE load_guest=ok=true" "$log" || die "load receipt missing ($rid)"
 }
 
 step "run1 (cold, both guests)"
@@ -76,5 +83,6 @@ python3 "$ROOT/scripts/verify_webview_isolation.py" \
 RC=${PIPESTATUS[0]}
 $ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || true
 grep -q "FATAL EXCEPTION" "$OUT/crash.txt" && RC=1
+echo "exit=$RC" >> "$OUT/meta.txt"
 echo "artifacts=$OUT"
 exit "$RC"

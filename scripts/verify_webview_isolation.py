@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 SUFFIX = re.compile(r"^\S+\s+\S+\s+(\d+)\s+\d+\s+I Container: .*webview suffix=(slot\w+)")
+RUN = re.compile(r"SMOKE BEGIN run_id=(\S+)")
 COOKIE = re.compile(r"(\d+)\s+\d+\s+I GuestApp: (GUEST_WEBVIEW_MAIN|GUEST_WEBVIEW_REMOTE) "
                     r"cookie_before=(\S*) cookie_after=(\S*)")
 
@@ -23,7 +24,7 @@ def parse(lines):
     for line in lines or []:
         m = SUFFIX.match(line)
         if m:
-            suffixes[int(m.group(1))] = m.group(2)
+            suffixes.setdefault(int(m.group(1)), []).append(m.group(2))
             continue
         c = COOKIE.search(line)
         if c:
@@ -41,6 +42,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     for name in ("run1", "run2", "dirs"):
         ap.add_argument(f"--{name}", required=True)
+    ap.add_argument("--run-id-1", default="")
     ap.add_argument("--pkg1", default="com.elegy.guestapp")
     ap.add_argument("--pkg2", default="com.elegy.guestapp2")
     args = ap.parse_args()
@@ -80,7 +82,11 @@ def main() -> int:
                 errors.append(f"run1: {pkg} not fresh: before={m['before']}")
             if run == "run2" and m["before"] != f"who={pkg}":
                 errors.append(f"run2: {pkg} cookie lost: before={m['before']}")
-            msfx = suffixes.get(m["pid"])
+            msfx_list = suffixes.get(m["pid"], [])
+            if len(msfx_list) != 1:
+                errors.append(f"{run}: {pkg} main pid {m['pid']} suffix count={len(msfx_list)}")
+                continue
+            msfx = msfx_list[0]
             if not msfx:
                 errors.append(f"{run}: {pkg} main pid {m['pid']} has no suffix log")
                 continue
@@ -89,7 +95,11 @@ def main() -> int:
             if len(remotes) != 1:
                 errors.append(f"{run}: {pkg} :web probe count={len(remotes)}")
                 continue
-            rsfx = suffixes.get(remotes[0]["pid"])
+            rsfx_list = suffixes.get(remotes[0]["pid"], [])
+            if len(rsfx_list) != 1:
+                errors.append(f"{run}: {pkg} :web pid {remotes[0]['pid']} suffix count={len(rsfx_list)}")
+                continue
+            rsfx = rsfx_list[0]
             if not rsfx:
                 errors.append(f"{run}: {pkg} :web pid {remotes[0]['pid']} has no suffix log")
                 continue
@@ -110,6 +120,16 @@ def main() -> int:
         for line in lines or []:
             if "GUEST_WEBVIEW_" in line and "_FAIL" in line:
                 errors.append(f"{name}: probe failure: {line.strip()}")
+
+    if args.run_id_1 and r1:
+        found = [m.group(1) for line in r1 for m in [RUN.search(line)] if m]
+        if args.run_id_1 not in found:
+            errors.append(f"run1: run_id {args.run_id_1} not observed")
+    if r1 and r2:
+        p1 = [m["pid"] for m in main_entries("run1", args.pkg1)]
+        p2 = [m["pid"] for m in main_entries("run2", args.pkg1)]
+        if p1 and p2 and p1[0] == p2[0]:
+            errors.append("guestapp pid did not change across restart")
 
     if errors:
         for e in errors:
