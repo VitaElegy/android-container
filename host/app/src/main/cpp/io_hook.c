@@ -876,6 +876,11 @@ static int consider_reloc(RelocCtx *c, uintptr_t r_offset, unsigned type,
     }
     for (size_t k = 0; k < sizeof(kHooks) / sizeof(kHooks[0]); k++) {
         if (strcmp(sym_name, kHooks[k].name) == 0) {
+            if (kHooks[k].fn == (void *) hook_system_property_get
+                    && real_system_property_get == NULL) {
+                /* 真实符号缺失时宁可不装，避免关闭态/未命中返回 0 破坏透传。 */
+                return 0;
+            }
             if ((r_offset & 7u) != 0) {
                 *c->invalid = 1;
                 return -1;

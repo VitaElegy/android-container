@@ -19,12 +19,21 @@ public final class PolicyRouter {
     private static final Map<Activity, Integer> INSTANCES = new IdentityHashMap<>();
     private static Application sApp;
     private static Application.ActivityLifecycleCallbacks sCallbacks;
+    private static int sGeneration = -1;
 
     private PolicyRouter() {
     }
 
-    public static synchronized void install(Application app, final String pkg) {
-        if (app == null || app == sApp) return;
+    public static synchronized void install(Application app, final String pkg, int generation) {
+        if (app == null || (app == sApp && generation == sGeneration)) return;
+        if (generation != sGeneration) {
+            if (!INSTANCES.isEmpty()) {
+                Log.i(TAG, "POLICY_RESET generation " + sGeneration + " -> " + generation
+                        + " instances=" + INSTANCES.size());
+            }
+            INSTANCES.clear();
+            sGeneration = generation;
+        }
         if (sApp != null && sCallbacks != null) {
             sApp.unregisterActivityLifecycleCallbacks(sCallbacks);
             INSTANCES.clear();

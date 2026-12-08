@@ -8,6 +8,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.StandardOpenOption;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Properties;
 
 /**
@@ -22,6 +23,7 @@ public final class VirtualConfigStore {
     private static final String KEY_UPDATED = "updated";
     private static final String KEY_PAYLOAD = "payload";
 
+    private static final ConcurrentHashMap<String, Object> JVM_LOCKS = new ConcurrentHashMap<>();
     private final File file;
 
     public VirtualConfigStore(File dir) {
@@ -57,14 +59,18 @@ public final class VirtualConfigStore {
     /** 原子写入新版本；返回提交后的版本号。 */
     public Snapshot apply(String payload) throws IOException {
         File parent = file.getParentFile();
-        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()
+                && !parent.isDirectory()) {
             throw new IOException("config dir unavailable: " + parent);
         }
-        File lockFile = new File(parent, file.getName() + ".lock");
-        try (FileChannel ch = FileChannel.open(lockFile.toPath(),
-                StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock ignored = ch.lock()) {
-            return applyLocked(payload);
+        Object jvmLock = JVM_LOCKS.computeIfAbsent(file.getAbsolutePath(), k -> new Object());
+        synchronized (jvmLock) {
+            File lockFile = new File(parent, file.getName() + ".lock");
+            try (FileChannel ch = FileChannel.open(lockFile.toPath(),
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 FileLock ignored = ch.lock()) {
+                return applyLocked(payload);
+            }
         }
     }
 
