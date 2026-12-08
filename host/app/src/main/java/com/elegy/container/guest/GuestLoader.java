@@ -1161,6 +1161,13 @@ public final class GuestLoader {
         } catch (Throwable ignored) {
         }
         HiddenApi.setField(lp, "mApplication", app);
+        // 让 ActivityThread.currentApplication() 返回客体 Application，避免原生 SDK
+        // 通过 JNI 获取 currentApplication().getAssets()/getPackageName() 时误读宿主资源。
+        try {
+            HiddenApi.setField(at, "mInitialApplication", app);
+        } catch (Throwable t) {
+            log("GUEST_LOAD set mInitialApplication warn: " + t);
+        }
         // addApplication 仍存在但被 blocked 隐藏名单拦截，这里直接维护 mAllApplications
         Object all = HiddenApi.getField(at, "mAllApplications");
         if (all instanceof java.util.List) {

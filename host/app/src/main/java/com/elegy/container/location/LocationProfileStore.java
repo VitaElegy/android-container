@@ -230,6 +230,8 @@ public final class LocationProfileStore {
                 mApplyLock.notifyAll();
             }
         }
+        // 启动阶段已由 seedPending 下发初始快照，避免在槽位进入 READY 前触发多余的 getLocationProfile 拉取。
+        mLastAttemptMs = SystemClock.elapsedRealtime();
     }
 
     /** 由 BaseStubProvider 在调用 GuestLoader.load 之前设置。 */
