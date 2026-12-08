@@ -39,4 +39,7 @@ public final class NativeIo {
 
     /** L3 静态入口 shim 自检：分发一次并尾跳到 backup（返回 1 表示通过）。 */
     public static native int nativeArtShimTest();
+
+    /** 只读 ArtMethod 布局探测：返回可执行区间内的疑似 entry 偏移。 */
+    public static native String nativeArtProbe(java.lang.reflect.Method m);
 }

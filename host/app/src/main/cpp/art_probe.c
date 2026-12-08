@@ -1,0 +1,60 @@
+/* 只读 ArtMethod 布局探测：把 jmethodID 前 64 字节里的指针值与
+ * /proc/self/maps 的可执行区间比对，报告疑似 entry 偏移。 */
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+typedef struct {
+    uintptr_t start, end;
+} exec_range;
+
+static int load_exec_ranges(exec_range *out, int cap) {
+    int fd = (int) syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char buf[65536];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = '\0';
+    int count = 0;
+    char *line = buf;
+    while (line != NULL && *line != '\0' && count < cap) {
+        char *nl = strchr(line, '\n');
+        if (nl != NULL) *nl = '\0';
+        unsigned long s = 0, e = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%lx-%lx %7s", &s, &e, perms) == 3 && strchr(perms, 'x') != NULL) {
+            out[count].start = (uintptr_t) s;
+            out[count].end = (uintptr_t) e;
+            count++;
+        }
+        line = nl != NULL ? nl + 1 : NULL;
+    }
+    return count;
+}
+
+/* 返回 exec 区间内指针个数；offsets/vals 最多 cap 项。 */
+int container_art_probe(void *method, int *offsets, unsigned long *vals, int cap) {
+    if (method == NULL) return -1;
+    exec_range ranges[256];
+    int n = load_exec_ranges(ranges, 256);
+    if (n <= 0) return -2;
+    int found = 0;
+    for (int i = 0; i < 8 && found < cap; i++) {
+        uintptr_t v = ((const uintptr_t *) method)[i];
+        if (v < 0x1000) continue;
+        for (int r = 0; r < n; r++) {
+            if (v >= ranges[r].start && v < ranges[r].end) {
+                offsets[found] = i;
+                vals[found] = (unsigned long) v;
+                found++;
+                break;
+            }
+        }
+    }
+    return found;
+}

@@ -132,3 +132,20 @@ Java_com_elegy_container_core_NativeIo_nativeArtShimTest(JNIEnv *env, jclass cla
     (void) env; (void) clazz;
     return container_art_shim_test();
 }
+
+extern int container_art_probe(void *method, int *offsets, unsigned long *vals, int cap);
+
+JNIEXPORT jstring JNICALL
+Java_com_elegy_container_core_NativeIo_nativeArtProbe(JNIEnv *env, jclass clazz, jobject m) {
+    (void) clazz;
+    char out[512];
+    jmethodID id = m != NULL ? (*env)->FromReflectedMethod(env, m) : NULL;
+    int offs[8];
+    unsigned long vals[8];
+    int n = container_art_probe((void *) id, offs, vals, 8);
+    int pos = snprintf(out, sizeof(out), "found=%d", n);
+    for (int i = 0; i < n && pos > 0 && pos < (int) sizeof(out); i++) {
+        pos += snprintf(out + pos, sizeof(out) - pos, " off%d=%lx", offs[i], vals[i]);
+    }
+    return (*env)->NewStringUTF(env, out);
+}
