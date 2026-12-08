@@ -16,6 +16,42 @@
         </activity>
 
         <activity
+            android:name="com.elegy.guestapp.AffinityActivity0"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff0" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity1"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff1" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity2"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff2" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity3"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff3" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity4"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff4" />
+
+        <activity
+            android:name="com.elegy.guestapp.AffinityActivity5"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.elegy.guestapp.aff5" />
+
+        <activity
             android:name="com.elegy.guestapp.PiTargetActivity"
             android:exported="false" />
 

@@ -183,6 +183,16 @@ public class MainActivity extends Activity {
         }
         try {
             // WebView 探针：主进程 + :web 进程各自初始化，Cookie 用于跨客体重启校验。
+            for (int i = 0; i < 6; i++) {
+                try {
+                    android.content.Intent ai = new android.content.Intent();
+                    ai.setClassName(getPackageName(), "com.elegy.guestapp.AffinityActivity" + i);
+                    ai.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(ai);
+                } catch (Throwable t) {
+                    android.util.Log.e("GuestApp", "GUEST_AFFINITY_FAIL " + i, t);
+                }
+            }
             MediaProbe.run(this, "GUEST_MEDIA");
             WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
             WebViewProbe.concurrent(this, "GUEST_WEBVIEW_MAIN", 8);

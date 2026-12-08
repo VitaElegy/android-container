@@ -64,17 +64,27 @@ def main() -> int:
         if not nonce:
             print(f"FAIL nonce {tag}"); return ""
         run(adb + ["logcat", "-c"])
+        rid = f"{ts}-{tag}"
         a = run(adb + ["shell", "am", "start", "-W", "-n", ACT,
                        "--es", "guest_apk", f"/data/data/{PKG}/files/guest.apk",
                        "--es", "guest_apk_sha256", sha, "--es", "guest_pkg", "com.elegy.guestapp",
                        "--ez", "load_guest", "true", "--ez", "launch_guest", "true",
-                       "--es", "run_id", f"{ts}-{tag}", "--es", "_c_diag_nonce", nonce])
+                       "--es", "run_id", rid, "--es", "_c_diag_nonce", nonce])
         if a.returncode != 0 or "Status: ok" not in a.stdout:
             print(f"FAIL launch {tag}"); return ""
         time.sleep(12)
         log = run(adb + ["logcat", "-d", "-s", "Container:I", "GuestApp:I", "AndroidRuntime:E"])
-        (out / f"{tag}.log").write_text(log.stdout)
-        return log.stdout
+        text = log.stdout
+        (out / f"{tag}.log").write_text(text)
+        crash = run(adb + ["logcat", "-d", "-b", "crash"])
+        (out / f"crash-{tag}.txt").write_text(crash.stdout)
+        if f"SMOKE BEGIN run_id={rid}" not in text:
+            print(f"FAIL {tag}: no SMOKE BEGIN"); return ""
+        if "GUEST_LOAD start pkg=com.elegy.guestapp" not in text:
+            print(f"FAIL {tag}: no load receipt"); return ""
+        if "FATAL EXCEPTION" in crash.stdout:
+            print(f"FAIL {tag}: fatal"); return ""
+        return text
 
     checks = []
 

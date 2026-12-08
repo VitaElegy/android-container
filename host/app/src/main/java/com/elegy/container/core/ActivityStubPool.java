@@ -1,5 +1,7 @@
 package com.elegy.container.core;
 
+import android.util.Log;
+
 import java.util.HashMap;
 import java.util.Map;
 
@@ -21,8 +23,12 @@ public final class ActivityStubPool {
         Integer index = affinities.get(key);
         if (index != null) return index;
         if (affinities.size() == SINGLE_TASK_COUNT) {
-            // Keep the first five reservations stable and bound memory for overflow keys.
-            return Math.floorMod(key.hashCode(), SINGLE_TASK_COUNT);
+            // Keep the first five reservations stable and bound memory for overflow keys,
+            // but surface the collision instead of silently merging two tasks.
+            int bucket = Math.floorMod(key.hashCode(), SINGLE_TASK_COUNT);
+            Log.w("Container", "TASK_BUCKET_FULL guest=" + guestPkg + " key=" + key
+                    + " bucket=" + bucket + " cap=" + SINGLE_TASK_COUNT);
+            return bucket;
         }
         int next = affinities.size();
         affinities.put(key, next);

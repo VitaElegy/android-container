@@ -577,8 +577,7 @@ final class ActivityManagerProxy implements InvocationHandler {
                 // 设备门禁专用：debug.container.force_dispatch_fail=1 时在派发前失败，
                 // 触发下面的 connected(name, null, true) 失败回调（onBindingDied）。
                 if (optimistic && method.getName().startsWith("bind")
-                        && com.elegy.container.debug.TestHooks.forceDispatchFailure(
-                                target != null ? target.name : null)) {
+                        && forceDispatchFailure(target != null ? target.name : null)) {
                     throw new IllegalStateException("injected dispatch failure");
                 }
                 if (target != null) {
@@ -616,6 +615,19 @@ final class ActivityManagerProxy implements InvocationHandler {
             }
         });
         return completion;
+    }
+
+    /** 仅 probe 变体带 TestHooks；非 probe 产物通过反射找不到该类，恒为 false。 */
+    private static boolean forceDispatchFailure(String targetClass) {
+        try {
+            Class<?> c = Class.forName("com.elegy.container.debug.TestHooks");
+            java.lang.reflect.Method m = c.getDeclaredMethod(
+                    "forceDispatchFailure", String.class);
+            Object r = m.invoke(null, targetClass);
+            return r instanceof Boolean && (Boolean) r;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static boolean rejectedServiceResult(Object result) {
