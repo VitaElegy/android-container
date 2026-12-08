@@ -268,3 +268,9 @@ int ht_iterate_host_prefix(void) {
     dl_iterate_phdr(phdr_count, &hits);
     return hits;
 }
+
+extern int __system_property_get(const char *name, char *value);
+
+int ht_getprop(const char *name, char *value) {
+    return __system_property_get(name, value);
+}

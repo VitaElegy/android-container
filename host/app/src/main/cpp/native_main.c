@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <dlfcn.h>
 #include <android/log.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -164,4 +165,19 @@ Java_com_elegy_container_core_NativeIo_nativeArtProbe(JNIEnv *env, jclass clazz,
         pos += snprintf(out + pos, sizeof(out) - pos, " off%d=%lx", offs[i], vals[i]);
     }
     return (*env)->NewStringUTF(env, out);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_elegy_container_core_NativeIo_nativePropProbe(JNIEnv *env, jclass clazz, jstring name) {
+    (void) clazz;
+    const char *n = (*env)->GetStringUTFChars(env, name, NULL);
+    char value[128] = {0};
+    void *h = dlopen("libhooktest.so", RTLD_NOW);
+    if (h != NULL) {
+        int (*f)(const char *, char *) = (int (*)(const char *, char *)) dlsym(h, "ht_getprop");
+        if (f != NULL) f(n, value);
+        dlclose(h);
+    }
+    (*env)->ReleaseStringUTFChars(env, name, n);
+    return (*env)->NewStringUTF(env, value);
 }

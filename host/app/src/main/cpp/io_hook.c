@@ -493,6 +493,21 @@ static int hook_dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *)
     return real_dl_iterate_phdr(phdr_iter_trampoline, &ctx);
 }
 
+
+/* L5：属性读取的第一跳。只改写白名单键，其余透传到真实符号。 */
+static int (*real_system_property_get)(const char *, char *);
+
+static int hook_system_property_get(const char *name, char *value) {
+    if (name != NULL && value != NULL && strcmp(name, "ro.product.model") == 0) {
+        const char *virtual = "GuestModel";
+        size_t n = strlen(virtual);
+        memcpy(value, virtual, n + 1);
+        return (int) n;
+    }
+    if (real_system_property_get == NULL) return 0;
+    return real_system_property_get(name, value);
+}
+
 static const HookEntry kHooks[] = {
         {"open",           (void *) hook_open},
         {"openat",         (void *) hook_openat},
@@ -524,6 +539,7 @@ static const HookEntry kHooks[] = {
         {"execve",         (void *) hook_execve},
         {"realpath",       (void *) hook_realpath},
         {"__realpath_chk", (void *) hook_realpath_chk},
+        {"__system_property_get", (void *) hook_system_property_get},
         {"dl_iterate_phdr", (void *) hook_dl_iterate_phdr},
         {"dlopen",         (void *) hook_dlopen},
         {"android_dlopen_ext", (void *) hook_android_dlopen_ext},
@@ -2817,6 +2833,8 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
         }
         g_page_size = (size_t) ps;
 
+        real_system_property_get = (int (*)(const char *, char *))
+                dlsym(RTLD_DEFAULT, "__system_property_get");
         real_dl_iterate_phdr = (int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *))
                 dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
         real_dlopen = (void *(*)(const char *, int)) dlsym(RTLD_DEFAULT, "dlopen");
