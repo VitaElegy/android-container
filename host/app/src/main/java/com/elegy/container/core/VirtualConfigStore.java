@@ -60,7 +60,11 @@ public final class VirtualConfigStore {
         p.setProperty(KEY_VERSION, Long.toString(version));
         p.setProperty(KEY_UPDATED, Long.toString(now));
         p.setProperty(KEY_PAYLOAD, payload == null ? "" : payload);
-        File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("config dir unavailable: " + parent);
+        }
+        File tmp = new File(parent, file.getName() + ".tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             p.store(out, null);
             out.getFD().sync();

@@ -971,6 +971,16 @@ public final class GuestLoader {
             }
             log("GUEST_IO installed=" + ok + " probe=" + probe
                     + " hostFile=" + new File(ai.dataDir, "probe.txt").exists());
+            try {
+                com.elegy.container.core.VirtualConfigStore store =
+                        new com.elegy.container.core.VirtualConfigStore(
+                                new java.io.File(ai.dataDir, "config"));
+                com.elegy.container.core.VirtualConfigStore.Snapshot snap = store.apply(
+                        "boot=" + Application.getProcessName());
+                log("CONFIG version=" + snap.version + " payload=" + snap.payload);
+            } catch (Throwable t) {
+                log("CONFIG apply failed " + t);
+            }
             log("PROC_VIEW " + com.elegy.container.core.NativeIo.nativeProcView());
             log("LINKER host_prefix="
                     + com.elegy.container.core.NativeIo.nativeLinkerPrefixCount());
