@@ -3089,8 +3089,32 @@ Java_com_elegy_container_core_NativeIo_nativeProcView(JNIEnv *env, jclass clazz)
     }
     free(buf);
     dlclose(handle);
-    snprintf(result, sizeof(result), "ok=1 lines=%d leak=%d readlink=%d sample=%s",
-             lines, leaked, link_ok, sample);
+    int mounts_leak = 0;
+    int mounts_lines = 0;
+    char *mbuf = (char *) malloc(cap);
+    if (mbuf != NULL) {
+        int mn = ht_read_file("/proc/self/mounts", mbuf, cap);
+        if (mn > 0) {
+            int st = 0;
+            for (int i = 0; i <= mn; i++) {
+                if (i != mn && mbuf[i] != '\n') continue;
+                if (i > st) {
+                    mounts_lines++;
+                    for (int k = st; k + (int) strlen(g_host_root) <= i; k++) {
+                        if (memcmp(mbuf + k, g_host_root, strlen(g_host_root)) == 0) {
+                            mounts_leak++;
+                            break;
+                        }
+                    }
+                }
+                st = i + 1;
+            }
+        }
+        free(mbuf);
+    }
+    snprintf(result, sizeof(result),
+             "ok=1 lines=%d leak=%d readlink=%d mounts=%d leak_mounts=%d sample=%s",
+             lines, leaked, link_ok, mounts_lines, mounts_leak, sample);
     return (*env)->NewStringUTF(env, result);
 }
 
