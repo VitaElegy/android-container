@@ -975,13 +975,6 @@ public final class GuestLoader {
             log("LINKER host_prefix="
                     + com.elegy.container.core.NativeIo.nativeLinkerPrefixCount());
             log("ART_SHIM ok=" + com.elegy.container.core.NativeIo.nativeArtShimTest());
-            try {
-                java.lang.reflect.Method mProbe = com.elegy.container.guest.PolicyRouter.class
-                        .getDeclaredMethod("install", android.app.Application.class, String.class);
-                log("ART_PROBE " + com.elegy.container.core.NativeIo.nativeArtProbe(mProbe));
-            } catch (Throwable t) {
-                log("ART_PROBE_FAIL " + t);
-            }
             // 同步 seccomp 探针会阻塞客体启动，改为按需调用；启动路径不执行。
             log("BINDER_SIG_SELFTEST ok="
                     + com.elegy.container.proxy.BinderSignatures.selftest());

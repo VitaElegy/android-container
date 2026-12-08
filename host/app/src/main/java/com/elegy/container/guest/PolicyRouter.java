@@ -6,8 +6,8 @@ import android.content.Context;
 import android.os.Bundle;
 import android.util.Log;
 
-import java.util.LinkedHashSet;
-import java.util.Set;
+import java.util.IdentityHashMap;
+import java.util.Map;
 
 /**
  * L3 策略路由/生命周期最小闭环：按 (包名, 进程名, Activity 类) 维护挂接集合，
@@ -16,16 +16,22 @@ import java.util.Set;
 public final class PolicyRouter {
 
     private static final String TAG = "Container";
-    private static final Set<String> ATTACHED = new LinkedHashSet<>();
+    private static final Map<Activity, Integer> INSTANCES = new IdentityHashMap<>();
     private static Application sApp;
+    private static Application.ActivityLifecycleCallbacks sCallbacks;
 
     private PolicyRouter() {
     }
 
     public static synchronized void install(Application app, final String pkg) {
-        if (sApp != null || app == null) return;
+        if (app == null || app == sApp) return;
+        if (sApp != null && sCallbacks != null) {
+            sApp.unregisterActivityLifecycleCallbacks(sCallbacks);
+            INSTANCES.clear();
+            Log.i(TAG, "POLICY_ROUTER rebind old=" + sApp.getClass().getName());
+        }
         sApp = app;
-        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+        sCallbacks = new Application.ActivityLifecycleCallbacks() {
             @Override
             public void onActivityCreated(Activity a, Bundle b) {
             }
@@ -55,7 +61,8 @@ public final class PolicyRouter {
             public void onActivityDestroyed(Activity a) {
                 if (a != null && !a.isChangingConfigurations()) detach(a);
             }
-        });
+        };
+        app.registerActivityLifecycleCallbacks(sCallbacks);
         Log.i(TAG, "POLICY_ROUTER installed pkg=" + pkg);
     }
 
@@ -65,19 +72,28 @@ public final class PolicyRouter {
         return pkg + "|" + proc + "|" + a.getClass().getName();
     }
 
+    private static int countForKey(String k) {
+        int n = 0;
+        for (Activity a : INSTANCES.keySet()) {
+            if (key(a).equals(k)) n++;
+        }
+        return n;
+    }
+
     private static synchronized void attach(Activity a) {
         String k = key(a);
-        if (!ATTACHED.add(k)) {
-            Log.i(TAG, "POLICY_ATTACH_SKIP " + k + " count=" + ATTACHED.size());
+        if (INSTANCES.put(a, 1) != null) {
+            Log.i(TAG, "POLICY_ATTACH_SKIP " + k + " instances=" + countForKey(k));
             return;
         }
-        Log.i(TAG, "POLICY_ATTACH " + k + " count=" + ATTACHED.size());
+        Log.i(TAG, "POLICY_ATTACH " + k + " instances=" + countForKey(k));
     }
 
     private static synchronized void detach(Activity a) {
         String k = key(a);
-        if (ATTACHED.remove(k)) {
-            Log.i(TAG, "POLICY_DETACH " + k + " count=" + ATTACHED.size());
-        }
+        if (INSTANCES.remove(a) == null) return;
+        int left = countForKey(k);
+        Log.i(TAG, "POLICY_DETACH " + k + " instances=" + left
+                + (left == 0 ? " released" : " retained"));
     }
 }

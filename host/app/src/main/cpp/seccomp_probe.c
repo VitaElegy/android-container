@@ -1,3 +1,6 @@
+/* UNSAFE-UNTIL-FIXED: 监督线程在装过滤器之后创建，会继承过滤器；
+ * 超时后工作线程仍可能持有栈上 probe_state（UAF），listener 未关闭。
+ * 冷启动不调用本探针；启用前必须先完成堆所有权与监督端隔离改造。 */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
