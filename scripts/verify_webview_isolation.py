@@ -8,6 +8,7 @@ from pathlib import Path
 
 RUN = re.compile(r"SMOKE BEGIN run_id=(\S+)")
 LOAD = re.compile(r"GUEST_LOAD start pkg=(\S+)")
+END = re.compile(r"GUEST_LOAD end ok=(\w+)")
 SUF = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s.*webview suffix=(slot\w+)")
 INIT = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+GuestApp: "
                   r"(GUEST_WEBVIEW_(?:MAIN|REMOTE))_INIT pid=(\d+)")
@@ -16,7 +17,8 @@ PROBE = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+GuestApp: "
 
 
 def parse(text):
-    r = {"run": None, "loads": [], "suffix": {}, "init": {}, "probe": []}
+    r = {"run": None, "loads": [], "ends": [], "suffix": {}, "init": {}, "probe": [],
+         "init_bad": []}
     for line in (text or "").splitlines():
         m = RUN.search(line)
         if m:
@@ -26,12 +28,18 @@ def parse(text):
         if m:
             r["loads"].append(m.group(1))
             continue
+        m = END.search(line)
+        if m:
+            r["ends"].append(m.group(1))
+            continue
         m = SUF.search(line)
         if m:
-            r["suffix"].setdefault(int(m.group(2)), []).append(m.group(3))
+            r["suffix"].setdefault(int(m.group(2)), []).append((m.group(1), m.group(3)))
             continue
         m = INIT.search(line)
         if m:
+            if int(m.group(4)) != int(m.group(2)):
+                r["init_bad"].append(f"{m.group(3)} pid header {m.group(2)} != message {m.group(4)}")
             r["init"].setdefault(int(m.group(2)), []).append(m.group(1))
             continue
         m = PROBE.search(line)
@@ -41,15 +49,24 @@ def parse(text):
     return r
 
 
-def check(run1, run2, dirs, pkg1, pkg2, run_id1):
+def check(run1, run2, dirs, pkg1, pkg2, run_id1, crash=""):
     errors = []
+    if crash is not None:
+        if "FATAL EXCEPTION" in crash:
+            errors.append("FATAL EXCEPTION in crash buffer")
     r1, r2 = parse(run1), parse(run2)
+    errors.extend(f"run1: {b}" for b in r1["init_bad"])
     if r1["run"] != run_id1:
         errors.append(f"run1 id {r1['run']} != {run_id1}")
+    if "false" in r1["ends"]:
+        errors.append("run1 has failed GUEST_LOAD end")
     if pkg1 not in r1["loads"]:
         errors.append("run1 missing load receipt for guest1")
     if pkg2 not in r1["loads"]:
         errors.append("run1 missing load receipt for guest2")
+    expect2 = run_id1[:-2] + "r2" if run_id1.endswith("r1") else run_id1 + "-r2"
+    if r2["run"] != expect2:
+        errors.append(f"run2 id {r2['run']} != {expect2}")
     if pkg1 not in r2["loads"]:
         errors.append("run2 missing load receipt for guest1")
 
@@ -80,10 +97,12 @@ def check(run1, run2, dirs, pkg1, pkg2, run_id1):
                 continue
             if not (i[0] < e["ts"]):
                 errors.append(f"run1 {label} {tag}: init after cookie")
+            if not (s[0][0] < i[0]):
+                errors.append(f"run1 {label} {tag}: suffix not before init")
             if tag == "main":
-                sfx[label] = s[0]
-                if f"app_webview_{s[0]}" not in dirs:
-                    errors.append(f"run1 {label}: dir missing {s[0]}")
+                sfx[label] = s[0][1]
+                if f"app_webview_{s[0][1]}" not in dirs:
+                    errors.append(f"run1 {label}: dir missing {s[0][1]}")
     if len(sfx) == 2 and sfx["A"] == sfx["B"]:
         errors.append("run1 guests share suffix")
 
@@ -102,6 +121,7 @@ def selftest():
     run1 = "\n".join([
         h + "Container: SMOKE BEGIN run_id=r1",
         h + "Container: GUEST_LOAD start pkg=com.elegy.guestapp",
+        h + "Container: GUEST_LOAD end ok=true",
         h + "Container: GUEST_LOAD start pkg=com.elegy.guestapp2",
         "12-08 10:00:00.100  100  100 I Container: GUEST_LOAD webview suffix=slotA",
         "12-08 10:00:00.150  300  300 I Container: GUEST_LOAD webview suffix=slotA2",
@@ -119,12 +139,15 @@ def selftest():
     run2 = "\n".join([
         h + "Container: SMOKE BEGIN run_id=r2",
         h + "Container: GUEST_LOAD start pkg=com.elegy.guestapp",
+        h + "Container: GUEST_LOAD end ok=true",
         h + "GuestApp: GUEST_WEBVIEW_MAIN cookie_before=who=com.elegy.guestapp cookie_after=who=com.elegy.guestapp",
         "12-08 10:00:01.000  100  100 I GuestApp: GUEST_WEBVIEW_MAIN_INIT pid=100",
     ])
     dirs = ("app_webview_slotA\napp_webview_slotA2\napp_webview_slotB\n"
             "app_webview_slotB2\n")
     good = check(run1, run2, dirs, "com.elegy.guestapp", "com.elegy.guestapp2", "r1")
+    if good:
+        print("DEBUG good errors:", good, file=sys.stderr)
     cases = {"good": good == []}
     mutations = {
         "no run id": run1.replace("run_id=r1", "run_id=x"),
@@ -155,6 +178,7 @@ def main():
     ap.add_argument("--run1")
     ap.add_argument("--run2")
     ap.add_argument("--dirs")
+    ap.add_argument("--crash")
     ap.add_argument("--run-id-1", default="")
     ap.add_argument("--pkg1", default="com.elegy.guestapp")
     ap.add_argument("--pkg2", default="com.elegy.guestapp2")
@@ -166,7 +190,9 @@ def main():
         return 2
     read = lambda p: Path(p).read_text(encoding="utf-8", errors="replace")
     try:
-        errs = check(read(a.run1), read(a.run2), read(a.dirs), a.pkg1, a.pkg2, a.run_id_1)
+        crash = read(a.crash) if a.crash else ""
+        errs = check(read(a.run1), read(a.run2), read(a.dirs), a.pkg1, a.pkg2,
+                     a.run_id_1, crash)
     except OSError as e:
         print(f"FAIL read: {e}", file=sys.stderr)
         return 2

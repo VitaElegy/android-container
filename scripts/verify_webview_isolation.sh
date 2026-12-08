@@ -18,6 +18,10 @@ mkdir -p "$OUT"
   echo "gate=webview-isolation"; echo "git_commit=$(git -C "$ROOT" rev-parse HEAD)"
   echo "git_dirty=$(git -C "$ROOT" status --porcelain | wc -l | tr -d ' ')"
   echo "device_serial=${SERIAL:-default}"; echo "started_at=$(date -u +%FT%TZ)"
+  cp "$APK" "$OUT/installed-probe.apk" 2>/dev/null || true
+  cp "$G1" "$OUT/installed-guest.apk" 2>/dev/null || true
+  cp "$G2" "$OUT/installed-guest2.apk" 2>/dev/null || true
+  git -C "$ROOT" diff > "$OUT/worktree.diff" 2>/dev/null || true
 } > "$OUT/meta.txt"
 
 S0="$(shasum -a 256 "$APK" | cut -d' ' -f1)"

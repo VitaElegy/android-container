@@ -16,7 +16,7 @@ TABLE = Path(__file__).resolve().parent.parent / (
 DESC = re.compile(r"^\((?:\[*(?:[ZBCSIJFD]|L[^;]+;))*\)(?:V|\[*(?:[ZBCSIJFD]|L[^;]+;))$")
 ACTUAL = re.compile(r"BINDER_SIG_ACTUAL (\S+) pid=(\d+) src=framework \[(.*)\]")
 OK = re.compile(r"BINDER_SIG_OK (\S+) pid=(\d+) src=framework (\S+)")
-HEADER = re.compile(r"^\S+\s+\S+\s+(\d+)\s+\d+\s+[A-Z]/")
+HEADER = re.compile(r"^\s*\S+\s+\S+\s+(\d+)\s+\d+\s+[A-Z]\s")
 RUN = re.compile(r"SMOKE BEGIN run_id=(\S+)")
 
 
@@ -64,23 +64,28 @@ def parse(text):
     return table, errors
 
 
-def check_log(text, table, required=(), run_id=""):
+def check_log(text, table, required=(), run_id="", expect_pids=()):
     lines = text.splitlines()
     if not lines:
         return ["empty logcat"]
-    if run_id:
-        ids = [m.group(1) for line in lines for m in [RUN.search(line)] if m]
-        if ids != [run_id]:
-            return [f"run_id mismatch: seen={ids} expected={run_id}"]
-    actual, ok, bad = {}, [], []
+    if not run_id:
+        return ["--run-id is required for device reconciliation"]
+    ids = [m.group(1) for line in lines for m in [RUN.search(line)] if m]
+    if ids != [run_id]:
+        return [f"run_id mismatch: seen={ids} expected={run_id}"]
+
+    errors = []
+    actual, order, ok, bad = {}, {}, [], []
     for line in lines:
         hdr = HEADER.match(line)
         m = ACTUAL.search(line)
         if m:
             if hdr and int(hdr.group(1)) != int(m.group(2)):
                 errors.append(f"header pid {hdr.group(1)} != message pid {m.group(2)}")
+            key, pid = m.group(1), int(m.group(2))
             descs = [d for d in m.group(3).split(", ") if d]
-            actual.setdefault((m.group(1), int(m.group(2))), set()).update(descs)
+            actual.setdefault((key, pid), set()).update(descs)
+            order[(key, pid)] = len(order)
             continue
         m = OK.search(line)
         if m:
@@ -92,34 +97,41 @@ def check_log(text, table, required=(), run_id=""):
                 or "BINDER_SIG_INVOKE_FAIL" in line:
             bad.append(line.strip())
 
-    errors = [f"drift/failure: {b}" for b in bad]
+    errors.extend(f"drift/failure: {b}" for b in bad)
     if not actual:
         errors.append("no framework BINDER_SIG_ACTUAL (dispatch path not exercised)")
     if not ok:
         errors.append("no framework BINDER_SIG_OK")
     for (key, pid), descs in actual.items():
         if key not in table:
-            errors.append(f"actual key not in table: {key}")
+            errors.append(f"actual key not in table: {key} pid={pid}")
             continue
         for d in descs:
             if d not in table[key]:
                 errors.append(f"actual descriptor not in table: {key} pid={pid} {d}")
+    ok_seen = {}
     for key, pid, desc in ok:
         if key not in table:
-            errors.append(f"ok key not in table: {key}")
+            errors.append(f"ok key not in table: {key} pid={pid}")
             continue
         if desc not in table[key]:
-            errors.append(f"ok descriptor not in table: {key} {desc}")
+            errors.append(f"ok descriptor not in table: {key} pid={pid} {desc}")
         if (key, pid) not in actual:
             errors.append(f"ok pid={pid} has no ACTUAL for {key} (cross-pid stitch)")
         elif desc not in actual[(key, pid)]:
             errors.append(f"ok desc not in same pid ACTUAL: {key} pid={pid} {desc}")
-    actual_pids = {(k, pid) for (k, pid) in actual}
-    ok_pids = {(k, pid) for k, pid, _ in ok}
-    for key, pid in sorted(actual_pids - ok_pids):
-        errors.append(f"ACTUAL without OK: {key} pid={pid}")
-    for key, pid in sorted(ok_pids - actual_pids):
-        errors.append(f"OK without ACTUAL: {key} pid={pid}")
+        ok_seen[(key, pid)] = max(ok_seen.get((key, pid), -1), 0)
+    for (key, pid) in actual:
+        if (key, pid) not in ok_seen:
+            errors.append(f"ACTUAL without OK: {key} pid={pid}")
+    for (key, pid), _ in ok_seen.items():
+        if (key, pid) not in actual:
+            errors.append(f"OK without ACTUAL: {key} pid={pid}")
+    pids = {pid for (_, pid) in actual} | {pid for (_, pid, _) in ok}
+    if expect_pids:
+        want = {int(p) for p in expect_pids}
+        if pids != want:
+            errors.append(f"pid set {sorted(pids)} != expected {sorted(want)}")
     keys = {k for k, _, _ in ok}
     for key in required:
         if key not in keys:

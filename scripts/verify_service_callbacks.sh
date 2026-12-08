@@ -29,6 +29,9 @@ mkdir -p "$OUT"
   git -C "$ROOT" diff --stat | sed 's/^/diff: /' 
   echo "device_serial=${SERIAL:-default}"
   echo "started_at=$(date -u +%FT%TZ)"
+  cp "$APK" "$OUT/installed-probe.apk" 2>/dev/null || true
+  cp "$GUEST_APK" "$OUT/installed-guest.apk" 2>/dev/null || true
+  git -C "$ROOT" diff > "$OUT/worktree.diff" 2>/dev/null || true
 } > "$OUT/meta.txt"
 
 APK_SHA="$(shasum -a 256 "$APK" | cut -d' ' -f1)"

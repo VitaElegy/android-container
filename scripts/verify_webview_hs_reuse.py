@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""同 :hs 内的槽位复用与冷重启判定（含离线反例自测）。"""
+"""G2.2-f：同一 :hs 内回收 A → 首次装载 B → A 回读（含离线反例自测）。"""
 
 import argparse
 import re
@@ -7,140 +7,181 @@ import sys
 from pathlib import Path
 
 RUN = re.compile(r"SMOKE BEGIN run_id=(\S+)")
+HOST = re.compile(r"SMOKE process=com\.elegy\.container pid=(\d+)")
 HS = re.compile(r"registry_ping=ok=true proc=com\.elegy\.container:hs pid=(\d+)")
-LOAD = re.compile(r"SMOKE load_guest=ok=true slot=(\d+) pkg=(\S+)")
+LOAD = re.compile(r"GUEST_LOAD start pkg=(\S+)")
+SLOT = re.compile(r"SMOKE load_guest=ok=true slot=(\d+) pkg=(\S+)")
 SUF = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s.*webview suffix=(slot\w+)")
-INIT = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+GuestApp: (GUEST_WEBVIEW_(?:MAIN|REMOTE))_INIT pid=(\d+)")
+INIT = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+GuestApp: "
+                  r"(GUEST_WEBVIEW_(?:MAIN|REMOTE))_INIT pid=(\d+)")
 PROBE = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+GuestApp: "
                    r"(GUEST_WEBVIEW_(?:MAIN|REMOTE)) cookie_before=(\S*) cookie_after=(\S*)")
 
 
-def read(p):
-    f = Path(p)
-    return None if not f.is_file() else f.read_text(encoding="utf-8", errors="replace").splitlines()
-
-
-def parse(lines):
-    out = {"run": None, "hs": None, "load": None, "suffix": {}, "init": {}, "probe": []}
-    for line in lines or []:
+def parse(text):
+    r = {"run": None, "host": None, "hs": None, "load": None, "slot": None,
+         "suffix": {}, "init": {}, "probe": []}
+    for line in (text or "").splitlines():
         m = RUN.search(line)
         if m:
-            out["run"] = m.group(1)
+            r["run"] = m.group(1)
+            continue
+        m = HOST.search(line)
+        if m:
+            r["host"] = int(m.group(1))
             continue
         m = HS.search(line)
         if m:
-            out["hs"] = int(m.group(1))
+            r["hs"] = int(m.group(1))
             continue
         m = LOAD.search(line)
         if m:
-            out["load"] = (int(m.group(1)), m.group(2))
+            r["load"] = m.group(1)
+            continue
+        m = SLOT.search(line)
+        if m:
+            r["slot"] = int(m.group(1))
             continue
         m = SUF.search(line)
         if m:
-            out["suffix"].setdefault(int(m.group(2)), []).append(m.group(3))
+            r["suffix"].setdefault(int(m.group(2)), []).append(m.group(3))
             continue
         m = INIT.search(line)
         if m:
-            out["init"].setdefault(int(m.group(2)), []).append(m.group(3))
+            r["init"].setdefault(int(m.group(2)), []).append(m.group(1))
             continue
         m = PROBE.search(line)
         if m:
-            out["probe"].append({"pid": int(m.group(2)), "tag": m.group(3),
-                                 "ts": m.group(1), "before": m.group(4), "after": m.group(5)})
-    return out
+            r["probe"].append({"pid": int(m.group(2)), "tag": m.group(3),
+                               "ts": m.group(1), "before": m.group(4), "after": m.group(5)})
+    return r
 
 
-def check_runs(runs, runs_meta, pkgA, pkgB):
-    """runs: dict name->parsed; runs_meta: name->(expected run_id, expected pkg, expect_cookie)."""
+def check(runs, dirs, pkgA, pkgB):
     errors = []
-    hs_pids = set()
-    for name, meta in runs_meta.items():
-        r = runs[name]
-        if not r:
-            errors.append(f"{name}: log missing")
-            continue
-        if r["run"] != meta["run_id"]:
-            errors.append(f"{name}: run_id {r['run']} != {meta['run_id']}")
-        if r["load"] is None or r["load"][1] != meta["pkg"]:
-            errors.append(f"{name}: load receipt {r['load']} != {meta['pkg']}")
+    hs = set()
+    for name, r in runs.items():
+        if r["run"] != name and not (r["run"] or "").endswith("-" + name):
+            errors.append(f"{name}: run_id {r['run']}")
         if r["hs"] is None:
             errors.append(f"{name}: :hs pid missing")
         else:
-            hs_pids.add(r["hs"])
+            hs.add(r["hs"])
+        pkg = pkgA if name.startswith("a") else pkgB
+        if r["load"] != pkg:
+            errors.append(f"{name}: load pkg {r['load']} != {pkg}")
+        if r["slot"] is None:
+            errors.append(f"{name}: load success receipt missing")
         mains = [p for p in r["probe"] if p["tag"] == "GUEST_WEBVIEW_MAIN"]
-        web = [p for p in r["probe"] if p["tag"] == "GUEST_WEBVIEW_REMOTE"]
-        if len(mains) != 1 or len(web) != 1:
-            errors.append(f"{name}: probe count main={len(mains)} web={len(web)}")
+        webs = [p for p in r["probe"] if p["tag"] == "GUEST_WEBVIEW_REMOTE"]
+        if len(mains) != 1 or len(webs) != 1:
+            errors.append(f"{name}: probes main={len(mains)} web={len(webs)}")
             continue
-        for tag, e in (("MAIN", mains[0]), ("REMOTE", web[0])):
-            sfx = r["suffix"].get(e["pid"], [])
-            ini = r["init"].get(e["pid"], [])
-            if len(sfx) != 1:
-                errors.append(f"{name}: {tag} suffix count={len(sfx)}")
+        for tag, e in (("main", mains[0]), ("web", webs[0])):
+            s = r["suffix"].get(e["pid"], [])
+            i = r["init"].get(e["pid"], [])
+            if len(s) != 1 or len(i) != 1:
+                errors.append(f"{name}: {tag} suffix={len(s)} init={len(i)}")
                 continue
-            if len(ini) != 1:
-                errors.append(f"{name}: {tag} init count={len(ini)}")
-                continue
-            if not (ini[0] < e["ts"]):
-                errors.append(f"{name}: {tag} init not before cookie")
-        before = mains[0]["before"]
-        if meta["cookie"] is None:
-            if before not in ("null", ""):
-                errors.append(f"{name}: expected fresh, before={before}")
-        elif before != meta["cookie"]:
-            errors.append(f"{name}: cookie before={before} expected {meta['cookie']}")
-    if len(hs_pids) > 1:
-        errors.append(f":hs restarted during reuse: {sorted(hs_pids)}")
+            if not (i[0] < e["ts"]):
+                errors.append(f"{name}: {tag} init after cookie")
+            if f"app_webview_{s[0]}" not in dirs:
+                errors.append(f"{name}: dir missing {s[0]}")
+    if len(hs) != 1:
+        errors.append(f":hs changed during reuse: {sorted(hs)}")
+    a_pids = [runs[n]["host"] for n in ("a1", "a2", "a3") if runs[n]["host"]]
+    if len(set(a_pids)) != 3:
+        errors.append(f"host pid did not change: {a_pids}")
+    want = {"a1": None, "a2": f"who={pkgA}", "a3": f"who={pkgA}", "a4": f"who={pkgA}",
+            "b": "null"}
+    for name, expect in want.items():
+        m = [p for p in runs[name]["probe"] if p["tag"] == "GUEST_WEBVIEW_MAIN"]
+        if not m:
+            continue
+        before = m[0]["before"]
+        if expect is None and before not in ("null", ""):
+            errors.append(f"{name}: unexpected cookie {before}")
+        if expect and before != expect:
+            errors.append(f"{name}: cookie {before} != {expect}")
+    def main_suffix(name):
+        m = [p for p in runs[name]["probe"] if p["tag"] == "GUEST_WEBVIEW_MAIN"]
+        if not m:
+            return None
+        lst = runs[name]["suffix"].get(m[0]["pid"], [])
+        return lst[0] if len(lst) == 1 else None
+    sa, sb = main_suffix("a3"), main_suffix("b")
+    if sa and sb and sa == sb:
+        errors.append(f"A/B share suffix {sa}")
+    slots = [runs[n]["slot"] for n in ("a3", "b", "a4")]
+    if None in slots or len(set(slots)) != 1:
+        errors.append(f"slot not reused: {slots}")
     return errors
+
+
+def selftest():
+    def mk(run, hs, host, pkg, slot, main_pid, web_pid, sfx1, sfx2, before):
+        return "\n".join([
+            f"12-08 10:00:00.000   {host}  {host} I Container: SMOKE BEGIN run_id={run}",
+            f"12-08 10:00:00.010   {host}  {host} I Container: SMOKE process=com.elegy.container pid={host}",
+            f"12-08 10:00:00.020   {host}  {host} I Container: registry_ping=ok=true proc=com.elegy.container:hs pid={hs}",
+            f"12-08 10:00:00.030   {host}  {host} I Container: SMOKE load_guest=ok=true slot={slot} pkg={pkg}",
+            f"12-08 10:00:00.040   {host}  {host} I Container: GUEST_LOAD start pkg={pkg}",
+            f"12-08 10:00:00.100   {main_pid}  {main_pid} I Container: GUEST_LOAD webview suffix={sfx1}",
+            f"12-08 10:00:00.110   {web_pid}  {web_pid} I Container: GUEST_LOAD webview suffix={sfx2}",
+            f"12-08 10:00:00.120   {main_pid}  {main_pid} I GuestApp: GUEST_WEBVIEW_MAIN_INIT pid={main_pid}",
+            f"12-08 10:00:00.130   {web_pid}  {web_pid} I GuestApp: GUEST_WEBVIEW_REMOTE_INIT pid={web_pid}",
+            f"12-08 10:00:00.140   {main_pid}  {main_pid} I GuestApp: GUEST_WEBVIEW_MAIN cookie_before={before} cookie_after=who={pkg}",
+            f"12-08 10:00:00.150   {web_pid}  {web_pid} I GuestApp: GUEST_WEBVIEW_REMOTE cookie_before={before} cookie_after=who={pkg}",
+        ])
+    A, B = "com.elegy.guestapp", "com.elegy.guestapp2"
+    runs = {
+        "a1": parse(mk("a1", 9, 100, A, 0, 200, 201, "slotA", "slotA2", "null")),
+        "a2": parse(mk("a2", 9, 101, A, 0, 210, 211, "slotA", "slotA2", f"who={A}")),
+        "a3": parse(mk("a3", 9, 102, A, 0, 220, 221, "slotA", "slotA2", f"who={A}")),
+        "b": parse(mk("b", 9, 103, B, 0, 230, 231, "slotB", "slotB2", "null")),
+        "a4": parse(mk("a4", 9, 104, A, 0, 240, 241, "slotA", "slotA2", f"who={A}")),
+    }
+    dirs = "\n".join(f"app_webview_{s}" for s in ("slotA", "slotA2", "slotB", "slotB2"))
+    good = check(runs, dirs, A, B)
+    cases = {"good": good == []}
+    import copy
+    for name, mut in {
+        "hs restart": lambda r: r["b"].update({"hs": 10}),
+        "slot change": lambda r: r["b"].update({"slot": 1}),
+        "lost cookie": lambda r: r["a4"]["probe"][0].update({"before": "null"}),
+        "no init": lambda r: r["a3"]["init"].pop(220, None),
+        "same suffix": lambda r: r["b"].update({"suffix": {230: ["slotA"], 231: ["slotB2"]}}),
+    }.items():
+        rr = copy.deepcopy(runs)
+        mut(rr)
+        cases[name] = check(rr, dirs, A, B) != []
+    failed = 0
+    for name, ok in cases.items():
+        if not ok:
+            print(f"FAIL selftest {name}", file=sys.stderr)
+            failed += 1
+    if failed:
+        return 1
+    print(f"selftest OK ({len(cases)} cases)")
+    return 0
 
 
 def main():
     ap = argparse.ArgumentParser()
-    for n in ("a1", "a2", "a3", "b1", "a4", "dirs"):
-        ap.add_argument(f"--{n}", required=True)
-    ap.add_argument("--pkgA", default="com.elegy.guestapp")
-    ap.add_argument("--pkgB", default="com.elegy.guestapp2")
+    ap.add_argument("--selftest", action="store_true")
+    for n in ("a1", "a2", "a3", "b", "a4", "dirs"):
+        ap.add_argument(f"--{n}")
     a = ap.parse_args()
-
-    runs, metas = {}, {}
-    for name in ("a1", "a2", "a3", "b1", "a4"):
-        runs[name] = parse(read(getattr(a, name)))
-    metas["a1"] = {"run_id": "", "pkg": a.pkgA, "cookie": None}
-    for name in ("a2", "a3", "a4"):
-        metas[name] = {"run_id": "", "pkg": a.pkgA, "cookie": f"who={a.pkgA}"}
-    metas["b1"] = {"run_id": "", "pkg": a.pkgB, "cookie": None}
-    # run_id/expect 由调用方通过文件名旁路注入（meta.json）；此处从日志自校验一致性。
-    for name in runs:
-        r = runs[name]
-        if r and r["run"]:
-            metas[name]["run_id"] = r["run"]
-
-    errors = check_runs(runs, metas, a.pkgA, a.pkgB)
-
-    sa = runs["a3"]["load"][0] if runs["a3"]["load"] else None
-    sb = runs["b1"]["load"][0] if runs["b1"]["load"] else None
-    if sa is None or sb is None or sa != sb:
-        errors.append(f"slot not reused: A={sa} B={sb}")
-    if runs["a4"]["load"] and runs["a3"]["load"] and runs["a4"]["load"][0] != sa:
-        errors.append("A did not return to same slot after B")
-
-    suf_a = {s for s in runs["a3"]["suffix"].get(
-        next((p["pid"] for p in runs["a3"]["probe"] if p["tag"] == "GUEST_WEBVIEW_MAIN"), -1), [])}
-    suf_b = set(runs["b1"]["suffix"].get(
-        next((p["pid"] for p in runs["b1"]["probe"] if p["tag"] == "GUEST_WEBVIEW_MAIN"), -1), []))
-    if suf_a & suf_b:
-        errors.append("A/B share suffix in same slot")
-    dirs = "\n".join(read(a.dirs) or [])
-    for name in ("a3", "b1", "a4"):
-        for pid, list_ in runs[name]["suffix"].items():
-            for s in list_:
-                if f"app_webview_{s}" not in dirs:
-                    errors.append(f"{name}: dir missing {s}")
-    if errors:
-        for e in errors:
-            print(f"FAIL  {e}", file=sys.stderr)
+    if a.selftest:
+        return selftest()
+    read = lambda p: Path(p).read_text(encoding="utf-8", errors="replace")
+    runs = {n: parse(read(getattr(a, n))) for n in ("a1", "a2", "a3", "b", "a4")}
+    errs = check(runs, read(a.dirs), "com.elegy.guestapp", "com.elegy.guestapp2")
+    for e in errs:
+        print(f"FAIL {e}", file=sys.stderr)
+    if errs:
         return 1
-    print("OK  same-:hs slot reuse, cold restarts, profile retention")
+    print("OK  same-:hs reuse with profile retention")
     return 0
 
 

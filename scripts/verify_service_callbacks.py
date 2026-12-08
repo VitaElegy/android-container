@@ -99,6 +99,12 @@ def check(pre, post, run_id, kill_rc, before_ms, after_ms):
         errors.append(f"SLOT_DEATH pkg {death.group(1)}")
 
     drops = [m for line in post for m in [DROP.search(line)] if m]
+    post_conn = [i for i, line in enumerate(post) if "GUEST_REMOTE_SVC_CONNECTED" in line]
+    drop_idx = [i for i, line in enumerate(post) if "GUEST_REMOTE_SVC_DISCONNECTED" in line]
+    if len(post_conn) > 1:
+        errors.append(f"duplicate reconnect after kill: {len(post_conn)}")
+    if post_conn and drop_idx and post_conn[0] < drop_idx[0]:
+        errors.append("reconnect observed before disconnect in post window")
     if len(drops) != 1:
         errors.append(f"disconnect after kill count={len(drops)}")
     if rc:
