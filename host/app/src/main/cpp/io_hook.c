@@ -29,6 +29,8 @@
 #include <unistd.h>
 #include <utime.h>
 
+#include "proc_view.h"
+
 #define TAG "ContainerNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
@@ -1812,6 +1814,14 @@ static int needs_mode(int flags) {
 }
 
 static int openat_impl(int dirfd, const char *path, int flags, mode_t mode) {
+    if (__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) {
+        int kind = proc_view_kind(path);
+        if (kind != PROC_VIEW_NONE) {
+            (void) dirfd;
+            (void) mode;
+            return proc_view_open(kind, path, flags);
+        }
+    }
     char buf[CONTAINER_PATH_MAX];
     const char *p = redirect_path(path, buf, sizeof(buf));
     return (int) syscall(SYS_openat, p != NULL ? AT_FDCWD : dirfd,
@@ -2329,6 +2339,20 @@ static int hook_mknod(const char *path, mode_t mode, dev_t dev) {
 }
 
 /* readlink 语义：返回写入字节数（不含 NUL），缓冲不足时截断且不加 NUL。 */
+static int proc_view_fd_from_path(const char *path) {
+    static const char prefix[] = "/proc/self/fd/";
+    if (path == NULL || strncmp(path, prefix, sizeof(prefix) - 1) != 0) return -1;
+    const char *p = path + sizeof(prefix) - 1;
+    if (*p < '0' || *p > '9') return -1;
+    int fd = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (fd > (INT_MAX - (*p - '0')) / 10) return -1;
+        fd = fd * 10 + (*p - '0');
+        p++;
+    }
+    return *p == '\0' ? fd : -1;
+}
+
 static ssize_t readlink_common(int dirfd, const char *path, char *buf, size_t size) {
     if (size == 0) {
         errno = EINVAL;
@@ -2337,6 +2361,16 @@ static ssize_t readlink_common(int dirfd, const char *path, char *buf, size_t si
     if (size > (size_t) SSIZE_MAX) {
         errno = EINVAL;
         return -1;
+    }
+    int tracked = proc_view_fd_from_path(path);
+    if (tracked >= 0) {
+        const char *label = proc_view_fd_label(tracked);
+        if (label != NULL) {
+            size_t len = strlen(label);
+            if (len > size) len = size;
+            memcpy(buf, label, len);
+            return (ssize_t) len;
+        }
     }
     char tmp[CONTAINER_PATH_MAX];
     const char *p = redirect_path(path, tmp, sizeof(tmp));
@@ -2737,6 +2771,7 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
             snprintf(g_host_root_alias, sizeof(g_host_root_alias), "/data/data/%s",
                      root + 13);
         }
+        proc_view_configure(g_host_root, g_host_root_alias, g_guest_canonical, pkg);
         long ps = sysconf(_SC_PAGESIZE);
         if (ps <= 0 || (ps & (ps - 1)) != 0) {
             LOGE("io_hook invalid page size %ld", ps);
