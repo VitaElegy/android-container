@@ -996,6 +996,20 @@ public final class GuestLoader {
                     "ro.product.model"));
             log("CLOCK " + com.elegy.container.core.NativeIo.nativeClockProbe());
             com.elegy.container.guest.BuildOverride.apply();
+            try {
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                java.lang.reflect.Method get = sp.getDeclaredMethod("get", String.class);
+                get.setAccessible(true);
+                Object flag = get.invoke(null, "debug.container.art_probe");
+                if ("1".equals(flag)) {
+                    java.lang.reflect.Method mProbe = com.elegy.container.guest.PolicyRouter.class
+                            .getDeclaredMethod("install", android.app.Application.class,
+                                    String.class, int.class);
+                    log("ART_PROBE " + com.elegy.container.core.NativeIo.nativeArtProbe(mProbe));
+                }
+            } catch (Throwable t) {
+                log("ART_PROBE_FAIL " + t);
+            }
             // 同步 seccomp 探针会阻塞客体启动，改为按需调用；启动路径不执行。
             log("BINDER_SIG_SELFTEST ok="
                     + com.elegy.container.proxy.BinderSignatures.selftest());

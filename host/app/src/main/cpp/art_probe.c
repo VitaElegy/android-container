@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <sys/uio.h>
 
 typedef struct {
     uintptr_t start, end;
@@ -46,12 +47,18 @@ static int load_exec_ranges(exec_range *out, int cap) {
 /* 返回 exec 区间内指针个数；offsets/vals 最多 cap 项。 */
 int container_art_probe(void *method, int *offsets, unsigned long *vals, int cap) {
     if (method == NULL) return -1;
+    /* 先安全读：process_vm_readv 失败返回 EFAULT 而不是 SIGSEGV。 */
+    uintptr_t words[8];
+    struct iovec local = {words, sizeof(words)};
+    struct iovec remote = {method, sizeof(words)};
+    ssize_t got = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+    if (got != (ssize_t) sizeof(words)) return -3;
     exec_range ranges[256];
     int n = load_exec_ranges(ranges, 256);
     if (n <= 0) return -2;
     int found = 0;
     for (int i = 0; i < 8 && found < cap; i++) {
-        uintptr_t v = ((const uintptr_t *) method)[i];
+        uintptr_t v = words[i];
         if (v < 0x1000) continue;
         for (int r = 0; r < n; r++) {
             if (v >= ranges[r].start && v < ranges[r].end) {
