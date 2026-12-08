@@ -25,6 +25,10 @@ public final class GuestSensorBridge {
 
     private GuestSensorBridge() {}
 
+    private static boolean isEnabled() {
+        return DebugFlags.on(MODE) || GuestRuntime.configFlag("sensor");
+    }
+
     public static boolean registerListener(SensorManager manager, SensorEventListener listener,
             Sensor sensor, int rate) {
         Boolean result = trySubscribe(manager, listener, sensor, rate, 0, null);
@@ -67,7 +71,7 @@ public final class GuestSensorBridge {
         Objects.requireNonNull(manager);
         if (sensor == null || sensor.getType() != Sensor.TYPE_ACCELEROMETER
                 || listener == null || rate < 0 || latency < 0) return null;
-        if (!DebugFlags.on(MODE)) {
+        if (!isEnabled()) {
             cancel(manager, listener, sensor);
             return null;
         }
@@ -152,7 +156,7 @@ public final class GuestSensorBridge {
         @Override public void run() {
             synchronized (LOCK) {
                 if (!ACTIVE.contains(this)) return;
-                if (!DebugFlags.on(MODE)) {
+                if (!isEnabled()) {
                     ACTIVE.remove(this);
                     return;
                 }

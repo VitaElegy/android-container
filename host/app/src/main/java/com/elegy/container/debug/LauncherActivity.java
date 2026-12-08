@@ -8,6 +8,7 @@ import com.elegy.container.diag.DiagStage;
 import com.elegy.container.diag.DiagStore;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -49,6 +50,7 @@ import com.elegy.container.ui.IosSwitchView;
 import com.elegy.container.ui.SpaceAppStore;
 import com.elegy.container.ui.SpaceStagingHelper;
 import com.elegy.container.ui.UiTokens;
+import com.elegy.container.ui.VirtualConfigDialog;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -224,6 +226,7 @@ public class LauncherActivity extends Activity {
     private LinearLayout rootFrame;
     private TextView headerTitle;
     private UpdateDialog updates;
+    private Dialog virtualConfigDialog;
     private TextView addButton;
     private TextView keyPillButton;
     private TextView bannerView;
@@ -301,6 +304,7 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onDestroy() {
         updates.close();
+        if (virtualConfigDialog != null) virtualConfigDialog.dismiss();
         stopCrashWatch();
         if (launchError != null) launchError.dismiss();
         super.onDestroy();
@@ -581,6 +585,22 @@ public class LauncherActivity extends Activity {
     private void renderSpacePage() {
         spaceContent.removeAllViews();
 
+        TextView configButton = new TextView(this);
+        configButton.setText("虚拟化设置");
+        configButton.setTextSize(UiTokens.TYPE_SUBHEAD);
+        configButton.setTextColor(t.accent);
+        configButton.setGravity(Gravity.CENTER);
+        configButton.setMinimumHeight(UiTokens.dp(this, UiTokens.MIN_TOUCH_DP));
+        int inset = UiTokens.dp(this, UiTokens.SPACE_LG);
+        configButton.setPadding(inset, 0, inset, 0);
+        configButton.setBackground(t.rippleRounded(this, t.bgSurface, UiTokens.RADIUS_PILL));
+        configButton.setOnClickListener(v -> virtualConfigDialog = VirtualConfigDialog.show(this, io));
+        LinearLayout.LayoutParams configParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        configParams.gravity = Gravity.END;
+        configParams.bottomMargin = UiTokens.dp(this, UiTokens.SPACE_MD);
+        spaceContent.addView(configButton, configParams);
+
         if (spaceApps.isEmpty()) {
             renderEmptySpace();
             return;
@@ -631,7 +651,7 @@ public class LauncherActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(UiTokens.dp(this, 16), UiTokens.dp(this, 96),
+        box.setPadding(UiTokens.dp(this, 16), UiTokens.dp(this, 48),
                 UiTokens.dp(this, 16), UiTokens.dp(this, 32));
 
         TextView glyph = new TextView(this);

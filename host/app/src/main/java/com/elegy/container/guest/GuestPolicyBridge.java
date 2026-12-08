@@ -71,7 +71,8 @@ public final class GuestPolicyBridge {
     }
 
     private static Decision geocode(GuestRuntime runtime, Object receiver, Object[] args) {
-        if (runtime == null || !DebugFlags.on("debug.container.policy")) {
+        if (runtime == null || !(DebugFlags.on("debug.container.policy")
+                || GuestRuntime.configFlag("policy"))) {
             logGeocode("platform");
             return null;
         }
