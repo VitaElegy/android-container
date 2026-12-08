@@ -139,11 +139,27 @@ JNIEXPORT jstring JNICALL
 Java_com_elegy_container_core_NativeIo_nativeArtProbe(JNIEnv *env, jclass clazz, jobject m) {
     (void) clazz;
     char out[512];
-    jmethodID id = m != NULL ? (*env)->FromReflectedMethod(env, m) : NULL;
+    void *method = NULL;
+    const char *via = "none";
+    if (m != NULL) {
+        jclass mc = (*env)->GetObjectClass(env, m);
+        jfieldID fid = (*env)->GetFieldID(env, mc, "artMethod", "J");
+        if (fid != NULL) {
+            jlong ptr = (*env)->GetLongField(env, m, fid);
+            if (ptr != 0) {
+                method = (void *) (uintptr_t) ptr;
+                via = "field";
+            }
+        }
+        if (method == NULL) {
+            method = (void *) (*env)->FromReflectedMethod(env, m);
+            via = "reflect";
+        }
+    }
     int offs[8];
     unsigned long vals[8];
-    int n = container_art_probe((void *) id, offs, vals, 8);
-    int pos = snprintf(out, sizeof(out), "found=%d", n);
+    int n = container_art_probe(method, offs, vals, 8);
+    int pos = snprintf(out, sizeof(out), "via=%s found=%d", via, n);
     for (int i = 0; i < n && pos > 0 && pos < (int) sizeof(out); i++) {
         pos += snprintf(out + pos, sizeof(out) - pos, " off%d=%lx", offs[i], vals[i]);
     }

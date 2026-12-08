@@ -15,11 +15,17 @@ typedef struct {
 static int load_exec_ranges(exec_range *out, int cap) {
     int fd = (int) syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
-    char buf[65536];
-    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    static char buf[1 << 20];
+    size_t off = 0;
+    for (;;) {
+        if (off + 1 >= sizeof(buf)) break;
+        ssize_t n = read(fd, buf + off, sizeof(buf) - 1 - off);
+        if (n <= 0) break;
+        off += (size_t) n;
+    }
     close(fd);
-    if (n <= 0) return -1;
-    buf[n] = '\0';
+    if (off == 0) return -1;
+    buf[off] = '\0';
     int count = 0;
     char *line = buf;
     while (line != NULL && *line != '\0' && count < cap) {
