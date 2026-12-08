@@ -546,60 +546,39 @@ Java_com_elegy_container_core_NativeIo_nativeAudioRead(JNIEnv *env, jclass c, jl
 struct jni_camera_delivery {
     JNIEnv *env;
     jbyteArray out;
-    jlongArray ts;
 };
 
 static void deliver_camera(void *ctx, const uint8_t *frame, int size, int64_t ts) {
+    (void) ts;
     struct jni_camera_delivery *d = ctx;
     (*d->env)->SetByteArrayRegion(d->env, d->out, 0, size, (const jbyte *) frame);
-    if (!(*d->env)->ExceptionCheck(d->env)) {
-        jlong stamp = (jlong) ts;
-        (*d->env)->SetLongArrayRegion(d->env, d->ts, 0, 1, &stamp);
-    }
 }
 
-JNIEXPORT jboolean JNICALL
-Java_com_elegy_guestapp_VirtualCamera_start(JNIEnv *env, jclass c, jint w, jint h) {
+JNIEXPORT jlong JNICALL
+Java_com_elegy_container_core_NativeIo_nativeCameraOpen(JNIEnv *env, jclass c, jint w, jint h) {
     (void) env; (void) c;
-    return container_camera_start(w, h) ? JNI_TRUE : JNI_FALSE;
+    return (jlong) container_camera_open(w, h);
 }
 
 JNIEXPORT void JNICALL
-Java_com_elegy_guestapp_VirtualCamera_stop(JNIEnv *env, jclass c) {
+Java_com_elegy_container_core_NativeIo_nativeCameraClose(JNIEnv *env, jclass c, jlong session) {
     (void) env; (void) c;
-    container_camera_stop();
+    if (session > 0) container_camera_close((uint64_t) session);
 }
 
 JNIEXPORT jint JNICALL
-Java_com_elegy_guestapp_VirtualCamera_size(JNIEnv *env, jclass c) {
-    (void) env; (void) c;
-    return container_camera_size();
-}
-
-JNIEXPORT jint JNICALL
-Java_com_elegy_guestapp_VirtualCamera_read(JNIEnv *env, jclass c, jbyteArray out, jint cap,
-                                           jlongArray ts) {
+Java_com_elegy_container_core_NativeIo_nativeCameraRead(JNIEnv *env, jclass c, jlong session,
+                                                       jbyteArray out) {
     (void) c;
-    if (out == NULL || cap <= 0 || ts == NULL
-            || (*env)->GetArrayLength(env, out) < cap
-            || (*env)->GetArrayLength(env, ts) < 1) return 0;
-    uint8_t *buf = (uint8_t *) malloc((size_t) cap);
+    if (session <= 0 || out == NULL) return 0;
+    int cap = (*env)->GetArrayLength(env, out);
+    const int max_frame = 4096 * 4096 * 3 / 2;
+    if (cap <= 0) return 0;
+    if (cap > max_frame) cap = max_frame;
+    uint8_t *buf = malloc((size_t) cap);
     if (buf == NULL) return 0;
-    struct jni_camera_delivery d = {env, out, ts};
-    int n = container_camera_read(buf, cap, deliver_camera, &d);
+    struct jni_camera_delivery d = {env, out};
+    int n = container_camera_read((uint64_t) session, buf, cap, deliver_camera, &d);
     free(buf);
     return n;
-}
-
-JNIEXPORT jboolean JNICALL
-Java_com_elegy_container_core_NativeIo_nativeRegisterCamera(JNIEnv *env, jclass c,
-                                                            jclass target) {
-    (void) c;
-    JNINativeMethod methods[] = {
-        {"start", "(II)Z", (void *) Java_com_elegy_guestapp_VirtualCamera_start},
-        {"stop", "()V", (void *) Java_com_elegy_guestapp_VirtualCamera_stop},
-        {"size", "()I", (void *) Java_com_elegy_guestapp_VirtualCamera_size},
-        {"read", "([BI[J)I", (void *) Java_com_elegy_guestapp_VirtualCamera_read},
-    };
-    return (*env)->RegisterNatives(env, target, methods, 4) == 0 ? JNI_TRUE : JNI_FALSE;
 }

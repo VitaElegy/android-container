@@ -12,7 +12,8 @@ final class GuestDexAdapters {
 
     static final List<Adapter> ADAPTERS = List.of(
             new Adapter("sensor", SensorDexRules.REWRITER),
-            new Adapter("audio", AudioDexRules.REWRITER));
+            new Adapter("audio", AudioDexRules.REWRITER),
+            new Adapter("camera", CameraDexRules.REWRITER));
 
     static void rewrite(List<ByteBuffer> buffers) throws IOException {
         int[] counts = new int[ADAPTERS.size()];

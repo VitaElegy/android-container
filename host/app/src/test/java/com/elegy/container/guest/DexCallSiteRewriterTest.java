@@ -123,7 +123,7 @@ public class DexCallSiteRewriterTest {
         verifyTablesAndDigests(output);
     }
 
-    @Test public void audioAndSensorPassesComposeWithVerifierCompatibleBridgeSignatures()
+    @Test public void sensorAudioAndCameraPassesComposeWithVerifierCompatibleBridgeSignatures()
             throws Exception {
         String audio = "Landroid/media/AudioRecord;";
         String builder = "Landroid/media/AudioRecord$Builder;";
@@ -153,49 +153,88 @@ public class DexCallSiteRewriterTest {
                 media(recorder, "prepare", "V"), media(recorder, "start", "V"),
                 media(recorder, "stop", "V"), media(recorder, "reset", "V"),
                 media(recorder, "release", "V"));
+        List<BridgeCall> calls = new ArrayList<>();
+        for (MethodReference ref : targets) {
+            calls.add(new BridgeCall(ref, Opcode.INVOKE_VIRTUAL, AudioDexRules.BRIDGE_CLASS));
+        }
+        String cameraFixture = "Lfixture/CameraCalls;";
+        ClassLoader loader = getClass().getClassLoader();
+        Class<?> cameraBridge = Class.forName(CameraDexRules.BRIDGE_CLASS, false, loader);
+        for (var method : cameraBridge.getDeclaredMethods()) {
+            if (!Modifier.isPublic(method.getModifiers())) continue;
+            List<Class<?>> params = new ArrayList<>(List.of(method.getParameterTypes()));
+            boolean staticCall = switch (method.getName()) {
+                case "open", "getNumberOfCameras", "getCameraInfo" -> true;
+                default -> false;
+            };
+            Class<?> owner = staticCall ? android.hardware.Camera.class : params.remove(0);
+            var platform = owner.getMethod(method.getName(), params.toArray(Class<?>[]::new));
+            assertEquals(method.getReturnType(), platform.getReturnType());
+            assertEquals(staticCall, Modifier.isStatic(platform.getModifiers()));
+            MethodReference ref = new ImmutableMethodReference(owner.descriptorString(),
+                    method.getName(), params.stream().map(Class::descriptorString).toList(),
+                    method.getReturnType().descriptorString());
+            Opcode opcode = staticCall ? Opcode.INVOKE_STATIC
+                    : owner.isInterface() ? Opcode.INVOKE_INTERFACE : Opcode.INVOKE_VIRTUAL;
+            calls.add(new BridgeCall(ref, opcode, CameraDexRules.BRIDGE_CLASS));
+        }
+        assertEquals(32, calls.size() - targets.size());
         DexPool pool = new DexPool(Opcodes.forDexVersion(39));
         new DexBackedDexFile(null, fixture(true, false)).getClasses().forEach(pool::internClass);
         List<ImmutableMethod> methods = new ArrayList<>();
-        for (int i = 0; i < targets.size(); i++) {
-            MethodReference target = targets.get(i);
-            List<CharSequence> args = new ArrayList<>();
-            args.add(target.getDefiningClass());
-            args.addAll(target.getParameterTypes());
+        List<ImmutableMethod> cameraMethods = new ArrayList<>();
+        for (int i = 0; i < calls.size(); i++) {
+            BridgeCall call = calls.get(i);
+            MethodReference target = call.source();
+            List<CharSequence> args = call.operands();
             List<Instruction> code = new ArrayList<>();
-            boolean range = (i & 1) != 0;
-            code.add(range ? new ImmutableInstruction3rc(Opcode.INVOKE_VIRTUAL_RANGE, 1, args.size(), target)
-                    : new ImmutableInstruction35c(Opcode.INVOKE_VIRTUAL, args.size(), 1, 2, 3, 4, 5, target));
+            boolean range = call.range(i);
+            Opcode rangeOpcode = switch (call.opcode()) {
+                case INVOKE_STATIC -> Opcode.INVOKE_STATIC_RANGE;
+                case INVOKE_INTERFACE -> Opcode.INVOKE_INTERFACE_RANGE;
+                default -> Opcode.INVOKE_VIRTUAL_RANGE;
+            };
+            code.add(range ? new ImmutableInstruction3rc(rangeOpcode, 1, args.size(), target)
+                    : new ImmutableInstruction35c(call.opcode(), args.size(), args.size() == 0 ? 0 : 1,
+                            2, 3, 4, 5, target));
             if (!"V".equals(target.getReturnType())) {
-                code.add(new ImmutableInstruction11x("I".equals(target.getReturnType())
-                        ? Opcode.MOVE_RESULT : Opcode.MOVE_RESULT_OBJECT, 0));
+                code.add(new ImmutableInstruction11x(resultOpcode(target), 0));
             }
             code.add(new ImmutableInstruction10x(Opcode.RETURN_VOID));
-            methods.add(audioMethod(audioFixture, "call" + i, args, code));
+            boolean camera = i >= targets.size();
+            (camera ? cameraMethods : methods).add(fixtureMethod(
+                    camera ? cameraFixture : audioFixture, "call" + i, args, code));
         }
         MethodReference constructor = media(audio, "<init>", "V", "I", "I", "I", "I", "I");
-        methods.add(audioMethod(audioFixture, "legacy", constructor.getParameterTypes(), List.of(
+        methods.add(fixtureMethod(audioFixture, "legacy", constructor.getParameterTypes(), List.of(
                 new ImmutableInstruction21c(Opcode.NEW_INSTANCE, 0, new ImmutableTypeReference(audio)),
                 new ImmutableInstruction3rc(Opcode.INVOKE_DIRECT_RANGE, 0, 6, constructor),
                 new ImmutableInstruction10x(Opcode.RETURN_VOID))));
         pool.internClass(new ImmutableClassDef(audioFixture, 1, "Ljava/lang/Object;", List.of(),
                 "Audio.java", Set.of(), List.of(), methods));
+        pool.internClass(new ImmutableClassDef(cameraFixture, 1, "Ljava/lang/Object;", List.of(),
+                "Camera.java", Set.of(), List.of(), cameraMethods));
         MemoryDataStore data = new MemoryDataStore();
         pool.writeTo(data);
         ByteBuffer original = ByteBuffer.wrap(data.getData());
         ByteBuffer adapted = original;
         for (GuestDexAdapters.Adapter adapter : GuestDexAdapters.ADAPTERS) {
             DexCallSiteRewriter.Result result = adapter.rewriter().rewrite(adapted);
-            assertEquals("sensor".equals(adapter.name()) ? 6 : targets.size(), result.sites);
+            assertEquals(switch (adapter.name()) {
+                case "sensor" -> 6;
+                case "audio" -> targets.size();
+                case "camera" -> cameraMethods.size();
+                default -> throw new AssertionError(adapter.name());
+            }, result.sites);
             adapted = result.buffer;
         }
         byte[] output = read(adapted);
         verifyTablesAndDigests(output);
         DexBackedDexFile dex = new DexBackedDexFile(null, output);
         assertTrue(dex.getTypeSection().contains(BRIDGE));
-        ClassLoader loader = getClass().getClassLoader();
-        Class<?> bridge = Class.forName(AudioDexRules.BRIDGE_CLASS, false, loader);
+
         for (var cls : dex.getClasses()) {
-            if (!audioFixture.equals(cls.getType())) continue;
+            if (!audioFixture.equals(cls.getType()) && !cameraFixture.equals(cls.getType())) continue;
             for (var method : cls.getMethods()) {
                 MethodImplementation code = method.getImplementation();
                 List<Instruction> ops = new ArrayList<>();
@@ -207,19 +246,19 @@ public class DexCallSiteRewriterTest {
                     continue;
                 }
                 int i = Integer.parseInt(method.getName().substring(4));
-                MethodReference source = targets.get(i);
+                BridgeCall expected = calls.get(i);
+                MethodReference source = expected.source();
+                Class<?> bridge = Class.forName(expected.bridge(), false, loader);
                 Instruction call = ops.get(0);
                 MethodReference target = reference(call);
-                assertEquals("L" + AudioDexRules.BRIDGE_CLASS.replace('.', '/') + ";", target.getDefiningClass());
+                assertEquals(bridge.descriptorString(), target.getDefiningClass());
                 assertEquals(source.getName(), target.getName());
                 assertEquals(source.getReturnType(), target.getReturnType());
-                List<CharSequence> params = new ArrayList<>();
-                params.add(source.getDefiningClass());
-                params.addAll(source.getParameterTypes());
+                List<CharSequence> params = expected.operands();
                 assertEquals(params, target.getParameterTypes());
                 assertEquals(1 + params.size(), code.getRegisterCount());
                 assertEquals(3, call.getCodeUnits());
-                if ((i & 1) != 0) {
+                if (expected.range(i)) {
                     assertEquals(Opcode.INVOKE_STATIC_RANGE, call.getOpcode());
                     assertEquals(1, ((Instruction3rc) call).getStartRegister());
                     assertEquals(params.size(), ((Instruction3rc) call).getRegisterCount());
@@ -229,11 +268,7 @@ public class DexCallSiteRewriterTest {
                     assertEquals(params.size(), operands[0]);
                     for (int r = 1; r <= params.size(); r++) assertEquals(r, operands[r]);
                 }
-                assertEquals(switch (target.getReturnType()) {
-                    case "V" -> Opcode.RETURN_VOID;
-                    case "I" -> Opcode.MOVE_RESULT;
-                    default -> Opcode.MOVE_RESULT_OBJECT;
-                }, ops.get(1).getOpcode());
+                assertEquals(resultOpcode(target), ops.get(1).getOpcode());
                 String descriptor = "(" + String.join("", params) + ")" + target.getReturnType();
                 MethodType type = MethodType.fromMethodDescriptorString(descriptor, loader);
                 var javaMethod = bridge.getDeclaredMethod(target.getName(), type.parameterArray());
@@ -246,11 +281,35 @@ public class DexCallSiteRewriterTest {
         }
     }
 
+    private record BridgeCall(MethodReference source, Opcode opcode, String bridge) {
+        List<CharSequence> operands() {
+            List<CharSequence> types = new ArrayList<>();
+            if (opcode != Opcode.INVOKE_STATIC) types.add(source.getDefiningClass());
+            types.addAll(source.getParameterTypes());
+            return types;
+        }
+
+        boolean range(int index) {
+            // Both DEX forms for indexed Camera.open and interface close are significant.
+            if (opcode == Opcode.INVOKE_INTERFACE
+                    || (opcode == Opcode.INVOKE_STATIC && !source.getParameterTypes().isEmpty())) return true;
+            return opcode != Opcode.INVOKE_STATIC && (index & 1) != 0;
+        }
+    }
+
+    private static Opcode resultOpcode(MethodReference method) {
+        return switch (method.getReturnType()) {
+            case "V" -> Opcode.RETURN_VOID;
+            case "I", "Z" -> Opcode.MOVE_RESULT;
+            default -> Opcode.MOVE_RESULT_OBJECT;
+        };
+    }
+
     private static MethodReference media(String owner, String name, String result, String... params) {
         return new ImmutableMethodReference(owner, name, List.of(params), result);
     }
 
-    private static ImmutableMethod audioMethod(String owner, String name, List<? extends CharSequence> args,
+    private static ImmutableMethod fixtureMethod(String owner, String name, List<? extends CharSequence> args,
             List<Instruction> code) {
         List<ImmutableMethodParameter> params = new ArrayList<>();
         for (CharSequence type : args) {

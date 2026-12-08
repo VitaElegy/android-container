@@ -53,6 +53,7 @@ static void camera_sink(void *out, const uint8_t *data, int size, int64_t ns) {
 
 enum { CAMERA_CAP = 8 * 6 * 3 / 2, AUDIO_FRAMES = 31, AUDIO_READERS = 8 };
 struct camera_result {
+    uint64_t session;
     uint8_t data[CAMERA_CAP];
     int size;
 };
@@ -61,39 +62,37 @@ static void *old_camera_read(void *arg) {
     struct camera_result *out = arg;
     uint8_t scratch[CAMERA_CAP];
     block_once = 1;
-    out->size = container_camera_read(scratch, sizeof(scratch), camera_sink, out->data);
+    out->size = container_camera_read(out->session, scratch, sizeof(scratch), camera_sink, out->data);
     return NULL;
 }
 
 static void test_camera(void) {
-    assert(!container_camera_start(3, 6));
-    assert(!container_camera_start(8, 5));
-    assert(!container_camera_start(0, 0));
-    assert(container_camera_size() == 0);
-    assert(container_camera_start(8, 6));
-    assert(!container_camera_start(7, 6));
-    assert(container_camera_size() == CAMERA_CAP);
+    assert(!container_camera_open(3, 6));
+    assert(!container_camera_open(8, 5));
+    assert(!container_camera_open(0, 0));
+    assert(!container_camera_open(4098, 8));
+    uint64_t first = container_camera_open(8, 6);
+    uint64_t second = container_camera_open(4, 8);
+    assert(first && second && first != second);
 
     pthread_t read;
-    struct camera_result stale = {0};
+    struct camera_result stale = {.session = first};
     assert(!pthread_create(&read, NULL, old_camera_read, &stale));
     wait_until_reserved();
-    container_camera_stop();
-    assert(container_camera_size() == 0);
+    container_camera_close(first);
     uint8_t scratch[CAMERA_CAP], out[CAMERA_CAP];
-    assert(!container_camera_read(scratch, sizeof(scratch), camera_sink, out));
-    assert(container_camera_start(4, 8)); // Different width AND height.
-    assert(container_camera_size() == 48);
-    assert(!container_camera_read(scratch, 47, camera_sink, out));
-    assert(container_camera_read(scratch, sizeof(scratch), camera_sink, out) == 48);
+    assert(!container_camera_read(first, scratch, sizeof(scratch), camera_sink, out));
+    assert(!container_camera_read(second, scratch, 47, camera_sink, out));
+    assert(container_camera_read(second, scratch, sizeof(scratch), camera_sink, out) == 48);
     assert(out[0] == 17 && out[3] == 20 && out[4] == 18 && out[31] == 27);
     for (int i = 32; i < 48; i++) assert(out[i] == 128);
     resume();
     assert(!pthread_join(read, NULL));
     assert(stale.size == 0 && stale.data[0] == 0);
-    assert(container_camera_read(scratch, sizeof(scratch), camera_sink, out) == 48);
+    assert(container_camera_read(second, scratch, sizeof(scratch), camera_sink, out) == 48);
     assert(out[0] == 34);
-    container_camera_stop();
+    container_camera_close(second);
+    assert(!container_camera_read(second, scratch, sizeof(scratch), camera_sink, out));
 }
 
 static void audio_sink(void *out, const int16_t *data, int frames) {
