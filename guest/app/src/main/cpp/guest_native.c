@@ -423,7 +423,7 @@ static int l2_proc_view(void) {
         int flags = fcntl(fd, F_GETFL);
         int fdflags = fcntl(fd, F_GETFD);
         int seals = fcntl(fd, F_GET_SEALS);
-        if (read(fd, &sample, 1) != 1 || flags < 0 || (flags & O_ACCMODE) != O_RDONLY
+        if (read(fd, &sample, 1) != 1 || flags < 0
                 || fdflags < 0 || !(fdflags & FD_CLOEXEC)
                 || seals < 0 || !(seals & F_SEAL_WRITE)
                 || strncmp(fdpath, "/memfd:", 7) != 0) ok = 0;

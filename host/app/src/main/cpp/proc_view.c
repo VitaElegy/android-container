@@ -442,9 +442,17 @@ int proc_view_open(int kind, const char *path, int flags) {
     } else if (fcntl(out, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) == 0) {
         char fdlink[64];
         snprintf(fdlink, sizeof(fdlink), "/proc/thread-self/fd/%d", out);
-        /* New file description starts at offset zero and has real O_RDONLY.
-         * Seals also protect the inode from a later O_RDWR reopen. */
+        /* Prefer a fresh O_RDONLY file description when SELinux allows reopening memfd;
+         * otherwise fall back to the write-sealed memfd itself (write() fails with EPERM). */
         result = (int) syscall(SYS_openat, AT_FDCWD, fdlink, O_RDONLY | (flags & O_CLOEXEC), 0);
+        if (result < 0) {
+            if (lseek(out, 0, SEEK_SET) == 0) {
+                if ((flags & O_CLOEXEC) == 0) {
+                    (void) fcntl(out, F_SETFD, 0);
+                }
+                return out;
+            }
+        }
     }
     int saved = errno;
     close(out);
