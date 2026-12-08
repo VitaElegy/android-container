@@ -51,6 +51,7 @@ import java.util.zip.ZipInputStream;
 public final class GuestLoader {
 
     private static final String TAG = "Container";
+    private static volatile long sConfigVersion = -1;
     private static final int MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
     private static final String NATIVE_ABI = "arm64-v8a";
     private static final long MAX_DEX_BYTES = 256L * 1024 * 1024;
@@ -448,6 +449,8 @@ public final class GuestLoader {
                 // 无相机样本的客体不注册。
             }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
+            log("CONFIG_RECEIPT slot=" + rt.slot + " gen=" + rt.generation
+                    + " version=" + sConfigVersion + " pkg=" + rt.pkg);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);
             DiagRecorder.checkpoint(hostCtx);
             log("GUEST_LOAD application=" + app.getClass().getName()
@@ -1053,6 +1056,7 @@ public final class GuestLoader {
                         null, null);
                 com.elegy.container.guest.GuestRuntime cfgRt =
                         com.elegy.container.guest.GuestRuntime.get();
+                sConfigVersion = cfg != null ? cfg.getLong("version") : -1;
                 log("CONFIG_APPLIED slot=" + (cfgRt != null ? cfgRt.slot : -1)
                         + " gen=" + (cfgRt != null ? cfgRt.generation : -1)
                         + " version=" + (cfg != null ? cfg.getLong("version") : -1)
