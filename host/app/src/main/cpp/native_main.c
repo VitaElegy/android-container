@@ -1,3 +1,4 @@
+#include "media_hubs.h"
 #include <jni.h>
 #include <stdlib.h>
 #include <time.h>
@@ -471,9 +472,15 @@ Java_com_elegy_container_core_NativeIo_nativeRegisterSensor(JNIEnv *env, jclass 
     return (*env)->RegisterNatives(env, target, methods, 3) == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
-extern void container_audio_start(void);
-extern void container_audio_stop(void);
-extern int container_audio_read(int16_t *, int);
+struct jni_audio_delivery {
+    JNIEnv *env;
+    jshortArray out;
+};
+
+static void deliver_audio(void *ctx, const int16_t *frames, int count) {
+    struct jni_audio_delivery *d = ctx;
+    (*d->env)->SetShortArrayRegion(d->env, d->out, 0, count, (const jshort *) frames);
+}
 
 JNIEXPORT jboolean JNICALL
 Java_com_elegy_guestapp_VirtualAudio_start(JNIEnv *env, jclass c) {
@@ -491,11 +498,11 @@ Java_com_elegy_guestapp_VirtualAudio_stop(JNIEnv *env, jclass c) {
 JNIEXPORT jint JNICALL
 Java_com_elegy_guestapp_VirtualAudio_read(JNIEnv *env, jclass c, jshortArray out, jint frames) {
     (void) c;
-    if (out == NULL || (*env)->GetArrayLength(env, out) < frames) return 0;
+    if (out == NULL || frames <= 0 || (*env)->GetArrayLength(env, out) < frames) return 0;
     int16_t *buf = (int16_t *) malloc(sizeof(int16_t) * (size_t) frames);
     if (buf == NULL) return 0;
-    int n = container_audio_read(buf, frames);
-    if (n > 0) (*env)->SetShortArrayRegion(env, out, 0, n, (jshort *) buf);
+    struct jni_audio_delivery d = {env, out};
+    int n = container_audio_read(buf, frames, deliver_audio, &d);
     free(buf);
     return n;
 }
@@ -511,16 +518,25 @@ Java_com_elegy_container_core_NativeIo_nativeRegisterAudio(JNIEnv *env, jclass c
     return (*env)->RegisterNatives(env, target, methods, 3) == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
-extern void container_camera_start(int, int);
-extern void container_camera_stop(void);
-extern int container_camera_size(void);
-extern int container_camera_read(uint8_t *, int, int64_t *);
+struct jni_camera_delivery {
+    JNIEnv *env;
+    jbyteArray out;
+    jlongArray ts;
+};
+
+static void deliver_camera(void *ctx, const uint8_t *frame, int size, int64_t ts) {
+    struct jni_camera_delivery *d = ctx;
+    (*d->env)->SetByteArrayRegion(d->env, d->out, 0, size, (const jbyte *) frame);
+    if (!(*d->env)->ExceptionCheck(d->env)) {
+        jlong stamp = (jlong) ts;
+        (*d->env)->SetLongArrayRegion(d->env, d->ts, 0, 1, &stamp);
+    }
+}
 
 JNIEXPORT jboolean JNICALL
 Java_com_elegy_guestapp_VirtualCamera_start(JNIEnv *env, jclass c, jint w, jint h) {
     (void) env; (void) c;
-    container_camera_start(w, h);
-    return JNI_TRUE;
+    return container_camera_start(w, h) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
@@ -544,13 +560,8 @@ Java_com_elegy_guestapp_VirtualCamera_read(JNIEnv *env, jclass c, jbyteArray out
             || (*env)->GetArrayLength(env, ts) < 1) return 0;
     uint8_t *buf = (uint8_t *) malloc((size_t) cap);
     if (buf == NULL) return 0;
-    int64_t t = 0;
-    int n = container_camera_read(buf, cap, &t);
-    if (n > 0) {
-        (*env)->SetByteArrayRegion(env, out, 0, n, (jbyte *) buf);
-        jlong v[1] = {(jlong) t};
-        (*env)->SetLongArrayRegion(env, ts, 0, 1, v);
-    }
+    struct jni_camera_delivery d = {env, out, ts};
+    int n = container_camera_read(buf, cap, deliver_camera, &d);
     free(buf);
     return n;
 }

@@ -203,11 +203,17 @@ public final class GuestLoader {
             ClassLoader parentCl = buildGuestParentClassLoader();
             resourceParent = openClasspathResources(parentCl, apkPath, splits, basePfd, spfds);
             int sensorCalls = 0;
-            for (ByteBuffer db : dexBuffers) {
-                int n = com.elegy.container.guest.DexCallSiteScanner.countSensorCalls(db);
-                if (n > 0) sensorCalls += n;
+            for (int i = 0; i < dexBuffers.size(); i++) {
+                DexCallSiteRewriter.Result adapted =
+                        SensorDexRules.REWRITER.rewrite(dexBuffers.get(i));
+                dexBuffers.set(i, adapted.buffer);
+                sensorCalls += adapted.sites;
+                if (adapted.unsupportedVersion != 0) {
+                    Log.w(TAG, "DEX_ADAPT unsupported_version=" + adapted.unsupportedVersion
+                            + " buffer=" + i + " (unmodified)");
+                }
             }
-            log("DEX_ADAPT sensor_registerlistener_sites=" + sensorCalls);
+            log("DEX_ADAPT sensor_sites_rewritten=" + sensorCalls);
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
                     resourceParent);
@@ -1117,10 +1123,15 @@ public final class GuestLoader {
                 sb.append(p);
             }
         }
-        if (sb.length() == 0) {
-            return sys;
-        }
-        return new dalvik.system.PathClassLoader(sb.toString(), sys);
+        ClassLoader shared = sb.length() == 0
+                ? sys : new dalvik.system.PathClassLoader(sb.toString(), sys);
+        return new ClassLoader(shared) {
+            @Override protected Class<?> loadClass(String name, boolean resolve)
+                    throws ClassNotFoundException {
+                if (SensorDexRules.BRIDGE_CLASS.equals(name)) return GuestSensorBridge.class;
+                return super.loadClass(name, resolve);
+            }
+        };
     }
 
     static Object newLoadedApk(Object at, ApplicationInfo ai) throws Exception {

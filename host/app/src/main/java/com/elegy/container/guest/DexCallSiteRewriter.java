@@ -1,0 +1,166 @@
+package com.elegy.container.guest;
+
+import com.android.tools.smali.dexlib2.Opcode;
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
+import com.android.tools.smali.dexlib2.iface.ClassDef;
+import com.android.tools.smali.dexlib2.iface.Method;
+import com.android.tools.smali.dexlib2.iface.MethodImplementation;
+import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
+import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction35c;
+import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction3rc;
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction35c;
+import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction3rc;
+import com.android.tools.smali.dexlib2.immutable.reference.ImmutableMethodReference;
+import com.android.tools.smali.dexlib2.rewriter.DexRewriter;
+import com.android.tools.smali.dexlib2.rewriter.Rewriter;
+import com.android.tools.smali.dexlib2.rewriter.RewriterModule;
+import com.android.tools.smali.dexlib2.rewriter.Rewriters;
+import com.android.tools.smali.dexlib2.writer.io.MemoryDataStore;
+import com.android.tools.smali.dexlib2.writer.pool.DexPool;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Virtual-to-static invoke adaptation. One logical APK DEX in, one logical DEX out. */
+final class DexCallSiteRewriter {
+    private final Map<MethodReference, MethodReference> redirects;
+    private final Set<String> owners;
+
+    DexCallSiteRewriter(List<Rule> rules) {
+        Map<MethodReference, MethodReference> methods = new HashMap<>();
+        Set<String> types = new HashSet<>();
+        for (Rule rule : rules) {
+            if (methods.put(rule.source, rule.target) != null) {
+                throw new IllegalArgumentException("duplicate DEX invoke rule " + rule.source);
+            }
+            types.add(rule.source.getDefiningClass());
+        }
+        redirects = Map.copyOf(methods);
+        owners = Set.copyOf(types);
+    }
+
+    static final class Rule {
+        private final MethodReference source;
+        private final MethodReference target;
+
+        Rule(String owner, String name, List<String> parameters, String result,
+                String bridge, String bridgeName) {
+            // Keep the virtual receiver in the first operand, including for wide parameters.
+            if (!owner.matches("L[!-~]{1,125};")) {
+                throw new IllegalArgumentException("source owner must be a short ASCII descriptor");
+            }
+            source = new ImmutableMethodReference(owner, name, parameters, result);
+            List<String> staticParams = new ArrayList<>(parameters.size() + 1);
+            staticParams.add(owner);
+            staticParams.addAll(parameters);
+            target = new ImmutableMethodReference(bridge, bridgeName, staticParams, result);
+        }
+    }
+
+    static final class Result {
+        final ByteBuffer buffer;
+        final int sites;
+        final int unsupportedVersion;
+
+        Result(ByteBuffer buffer, int sites, int unsupportedVersion) {
+            this.buffer = buffer;
+            this.sites = sites;
+            this.unsupportedVersion = unsupportedVersion;
+        }
+    }
+
+    Result rewrite(ByteBuffer input) throws IOException {
+        ByteBuffer view = input.slice();
+        int version = DexCallSiteScanner.version(view);
+        if (version != 35 && version != 37 && version != 38 && version != 39 && version != 40) {
+            // 041 is an experimental multi-DEX container, not a standalone APK DEX.
+            return new Result(input, 0, version);
+        }
+        if (!DexCallSiteScanner.referencesOwner(view, owners)) return new Result(input, 0, 0);
+        byte[] bytes = new byte[view.remaining()];
+        view.get(bytes);
+        // 040 only extends identifier characters. dexlib2 3.0.3 parses the same
+        // layout/opcodes as 039, and we restore the input magic on written output.
+        if (version == 40) {
+            bytes[5] = '3';
+            bytes[6] = '9';
+        }
+        DexBackedDexFile source = new DexBackedDexFile(null, bytes);
+        boolean candidate = false;
+        for (MethodReference ref : source.getMethodSection()) {
+            if (redirects.containsKey(ref)) {
+                candidate = true;
+                break;
+            }
+        }
+        if (!candidate) return new Result(input, 0, 0);
+
+        int sites = 0;
+        for (ClassDef cls : source.getClasses()) {
+            for (Method method : cls.getMethods()) {
+                MethodImplementation code = method.getImplementation();
+                if (code == null) continue;
+                for (Instruction insn : code.getInstructions()) {
+                    if (target(insn) != null) sites++;
+                }
+            }
+        }
+        if (sites == 0) return new Result(input, 0, 0);
+
+        DexRewriter rewriter = new DexRewriter(new RewriterModule() {
+            @Override public Rewriter<Instruction> getInstructionRewriter(Rewriters unused) {
+                return DexCallSiteRewriter.this::rewriteInstruction;
+            }
+        });
+        DexPool pool = new DexPool(source.getOpcodes());
+        for (ClassDef cls : source.getClasses()) {
+            pool.internClass(rewriter.getClassDefRewriter().rewrite(cls));
+        }
+        if (pool.hasOverflowed() || pool.typeSection.getItemCount() > 0xffff
+                || pool.protoSection.getItemCount() > 0xffff) {
+            throw new IOException("DEX invoke adaptation exceeds id limits");
+        }
+        MemoryDataStore data = new MemoryDataStore();
+        pool.writeTo(data);
+        byte[] output = data.getBuffer();
+        if (version == 40) {
+            // Neither the SHA-1 (offset 32 onwards) nor Adler32 (offset 12 onwards) covers the magic.
+            output[5] = '4';
+            output[6] = '0';
+        }
+        ByteBuffer rewritten = ByteBuffer.allocateDirect(data.getSize());
+        rewritten.put(output, 0, data.getSize()).flip();
+        return new Result(rewritten, sites, 0);
+    }
+
+    private MethodReference target(Instruction insn) {
+        if (insn.getOpcode() == Opcode.INVOKE_VIRTUAL) {
+            return redirects.get(((Instruction35c) insn).getReference());
+        }
+        if (insn.getOpcode() == Opcode.INVOKE_VIRTUAL_RANGE) {
+            return redirects.get(((Instruction3rc) insn).getReference());
+        }
+        return null;
+    }
+
+    private Instruction rewriteInstruction(Instruction insn) {
+        MethodReference target = target(insn);
+        if (target == null) return insn;
+        if (insn.getOpcode() == Opcode.INVOKE_VIRTUAL) {
+            Instruction35c call = (Instruction35c) insn;
+            return new ImmutableInstruction35c(Opcode.INVOKE_STATIC, call.getRegisterCount(),
+                    call.getRegisterC(), call.getRegisterD(), call.getRegisterE(),
+                    call.getRegisterF(), call.getRegisterG(), target);
+        }
+        Instruction3rc call = (Instruction3rc) insn;
+        return new ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, call.getStartRegister(),
+                call.getRegisterCount(), target);
+    }
+}
