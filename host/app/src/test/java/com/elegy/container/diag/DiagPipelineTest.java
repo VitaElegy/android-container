@@ -9,7 +9,6 @@ import android.os.Process;
 import com.elegy.container.core.RegistryProvider;
 import com.elegy.container.stub.BaseStubProvider;
 import com.elegy.container.stub.slot.P0Provider;
-import com.sun.net.httpserver.HttpServer;
 import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
@@ -20,14 +19,19 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowBinder;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -40,6 +44,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPInputStream;
@@ -233,8 +238,8 @@ public class DiagPipelineTest {
         assertEquals(id, store.listRecent().get(0).reportId);
         Path dir = app.getFilesDir().toPath().resolve("diag_reports");
         assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(dir.resolve(id + ".json"))));
-        assertFalse(Files.readString(dir.resolve(id + ".json")).contains(MAIL));
-        Files.writeString(dir.resolve(".report-aborted.tmp"), "partial write");
+        assertFalse(new String(Files.readAllBytes(dir.resolve(id + ".json")), StandardCharsets.UTF_8).contains(MAIL));
+        Files.write(dir.resolve(".report-aborted.tmp"), "partial write".getBytes(StandardCharsets.UTF_8));
         assertEquals(30, store.listRecent().size());
         assertFalse(Files.exists(dir.resolve(".report-aborted.tmp")));
         store.markUploaded(id, "receipt");
@@ -422,27 +427,64 @@ public class DiagPipelineTest {
     }
 
     @Test public void gzipPostToLoopbackServer() throws Exception {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        AtomicReference<String> received = new AtomicReference<>();
-        AtomicInteger calls = new AtomicInteger();
-        server.createContext("/upload", exchange -> {
-            try (exchange; InputStream in = new GZIPInputStream(exchange.getRequestBody())) {
-                received.set(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                byte[] receipt = "{\"ok\":true,\"id\":\"server-1\"}".getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(calls.incrementAndGet() == 1 ? 503 : 201, receipt.length);
-                exchange.getResponseBody().write(receipt);
-            }
-        });
-        try {
-            server.start();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try (ServerSocket server = new ServerSocket()) {
+            server.bind(new InetSocketAddress("127.0.0.1", 0));
+            server.setSoTimeout(5000);
             DiagReport r = report(DiagStage.APP_CREATE, 111, 1);
             store.save(r);
-            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/upload";
+            Future<List<String>> received = worker.submit(() -> List.of(
+                    serveGzipPost(server, "503 Service Unavailable"), serveGzipPost(server, "201 Created")));
+            String url = "http://127.0.0.1:" + server.getLocalPort() + "/upload";
             DiagUploader.Result result = new DiagUploader(store, url, "").upload(r);
+            List<String> posts = received.get(6, TimeUnit.SECONDS);
             assertTrue(result.message, result.ok);
-            assertEquals(2, calls.get());
             assertEquals("server-1", store.getById(r.reportId).serverReceiptId);
-            assertEquals(r.reportId, new JSONObject(received.get()).getString("reportId"));
-        } finally { server.stop(0); }
+            for (String post : posts) assertEquals(r.reportId, new JSONObject(post).getString("reportId"));
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    private static String serveGzipPost(ServerSocket server, String status) throws IOException {
+        try (Socket socket = server.accept()) {
+            socket.setSoTimeout(5000);
+            DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            assertEquals("POST /upload HTTP/1.1", readHttpLine(in));
+            int length = -1;
+            String encoding = null;
+            for (String line; !(line = readHttpLine(in)).isEmpty(); ) {
+                int colon = line.indexOf(':');
+                if (colon <= 0) throw new IOException("Malformed HTTP header");
+                String name = line.substring(0, colon);
+                if (name.equalsIgnoreCase("Content-Length")) length = Integer.parseInt(line.substring(colon + 1).trim());
+                if (name.equalsIgnoreCase("Content-Encoding")) encoding = line.substring(colon + 1).trim();
+            }
+            assertEquals("gzip", encoding);
+            if (length <= 0 || length > 1024 * 1024) throw new IOException("Invalid Content-Length: " + length);
+            byte[] body = new byte[length];
+            in.readFully(body);
+            String payload;
+            try (InputStream gzip = new GZIPInputStream(new ByteArrayInputStream(body))) {
+                payload = new String(gzip.readAllBytes(), StandardCharsets.UTF_8);
+            }
+            byte[] receipt = "{\"ok\":true,\"id\":\"server-1\"}".getBytes(StandardCharsets.UTF_8);
+            OutputStream out = socket.getOutputStream();
+            out.write(("HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
+                    + receipt.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.write(receipt);
+            out.flush();
+            return payload;
+        }
+    }
+
+    private static String readHttpLine(InputStream in) throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        for (int b; (b = in.read()) != -1; ) {
+            if (b == '\r' && in.read() == '\n') return new String(line.toByteArray(), StandardCharsets.US_ASCII);
+            if (b == '\r' || b == '\n' || line.size() >= 8192) throw new IOException("Invalid HTTP line");
+            line.write(b);
+        }
+        throw new EOFException("Truncated HTTP line");
     }
 }

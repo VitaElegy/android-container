@@ -16,6 +16,7 @@ import com.elegy.container.manifest.BinaryManifest;
  */
 public final class GuestBroadcast {
 
+    private static final String TAG = "Container";
     private static final java.util.List<Reg> REGS = new java.util.ArrayList<>();
 
     private static final class Reg {
@@ -233,12 +234,13 @@ public final class GuestBroadcast {
                     reg.component = c.name;
                     reg.permission = c.permission;
                     reg.exported = c.exported;
-                    reg.hasFilter = true;
                     reg.hasFilter = false;
                     synchronized (REGS) {
                         REGS.add(reg);
                     }
                     count++;
+                } catch (ClassNotFoundException | NoClassDefFoundError missing) {
+                    Log.i(TAG, "GUEST_BROADCAST skip missing class=" + c.name);
                 } catch (Throwable t) {
                     Log.w("Container", "GUEST_BROADCAST explicit register failed", t);
                 }
@@ -266,6 +268,9 @@ public final class GuestBroadcast {
                     count++;
                     Log.i("Container", "GUEST_BROADCAST registered " + c.name
                             + " filter=" + f.actions);
+                } catch (ClassNotFoundException | NoClassDefFoundError missing) {
+                    Log.i(TAG, "GUEST_BROADCAST skip missing class=" + c.name);
+                    break; // The remaining filters still need the same receiver class.
                 } catch (Throwable t) {
                     Log.w("Container", "GUEST_BROADCAST register failed " + c.name, t);
                 }

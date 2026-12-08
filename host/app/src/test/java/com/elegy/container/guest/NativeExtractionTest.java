@@ -3,6 +3,7 @@ package com.elegy.container.guest;
 import static org.junit.Assert.*;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -73,9 +74,9 @@ public class NativeExtractionTest {
         Path dir = temporary.newFolder().toPath();
         Path so = Files.write(dir.resolve("libold.so"), new byte[]{0});
         Files.setPosixFilePermissions(so, PosixFilePermissions.fromString("rwx------"));
-        byte[] oldIdentity = "native-v1\narm64-v8a\nbase".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] oldIdentity = "native-v1\narm64-v8a\nbase".getBytes(StandardCharsets.US_ASCII);
         String oldStamp = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(oldIdentity));
-        Files.writeString(dir.resolve(".extract_stamp"), oldStamp + "\n1");
+        Files.write(dir.resolve(".extract_stamp"), (oldStamp + "\n1").getBytes(StandardCharsets.UTF_8));
         Path apk = temporary.newFile().toPath();
         try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(Files.newOutputStream(apk))) {
             zip.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/libold.so"));

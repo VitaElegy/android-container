@@ -2,8 +2,13 @@ package com.elegy.container.proxy;
 
 import com.elegy.container.diag.DiagRecorder;
 
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
+import android.content.AttributionSource;
 import android.content.ComponentName;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Process;
 import android.util.Log;
 
 import com.elegy.container.core.HiddenApi;
@@ -396,10 +401,47 @@ final class SystemServiceProxies {
         }
         Class<?> stub = Class.forName("android.app.job.IJobScheduler$Stub");
         Object base = stub.getMethod("asInterface", binderCls).invoke(null, binder);
-        Object proxy = ProxySupport.newProxy("android.app.job.IJobScheduler", new GuestJobScheduler(rt, base));
+        GuestJobScheduler jobs = new GuestJobScheduler(rt, base);
+        Object proxy = ProxySupport.newProxy("android.app.job.IJobScheduler",
+                (p, method, args) -> invokeJobScheduler(rt, jobs, p, method, args));
         boolean cached = ProxySupport.replaceCachedService("jobscheduler", binder, proxy, "android.app.job.IJobScheduler");
         DiagRecorder.recordProxyStatus("JOB", cached, "ServiceManager.sCache unavailable");
         GuestRuntime.log("PROXY_JOB installed base=" + base.getClass().getName());
+    }
+
+    private static Object invokeJobScheduler(GuestRuntime rt, GuestJobScheduler jobs, Object proxy,
+                                             Method method, Object[] args) throws Throwable {
+        String name = method.getName();
+        Class<?>[] types = method.getParameterTypes();
+        if (method.getReturnType() == int.class && (name.equals("schedule") || name.equals("enqueue"))) {
+            // Before namespaces the job is first. On API 34+ the first String is a
+            // namespace, not a package. Leave all ID allocation and ownership to the job proxy.
+            int index = types.length > 0 && types[0] == String.class ? 1 : 0;
+            if (index >= types.length || types[index] != JobInfo.class) return JobScheduler.RESULT_FAILURE;
+            if (!(args[index] instanceof JobInfo job) || job.getService() == null
+                    || !rt.pkg.equals(job.getService().getPackageName())) return JobScheduler.RESULT_FAILURE;
+            try {
+                return jobs.invoke(proxy, method, args);
+            } catch (SecurityException | IllegalArgumentException denied) {
+                Log.i(TAG, "PROXY_JOB rejected " + name + " " + denied.getClass().getSimpleName());
+                return JobScheduler.RESULT_FAILURE;
+            }
+        }
+        if (method.getReturnType() == boolean.class && (name.equals("canRunUserInitiatedJobs")
+                || name.equals("hasRunUserInitiatedJobsPermission"))) {
+            int pkg = uniqueParameter(types, String.class);
+            int user = uniqueParameter(types, int.class);
+            if (selfPackage(rt, args, pkg) && (name.equals("canRunUserInitiatedJobs")
+                    || (user >= 0 && rt.isCurrentUser((Integer) args[user])))) {
+                try {
+                    return jobs.invoke(proxy, method, ProxySupport.callerPackageArgs(rt, method, args, pkg));
+                } catch (SecurityException | IllegalArgumentException denied) {
+                    return false;
+                }
+            }
+        }
+        // In particular, don't change the delegated source package in scheduleAsPackage.
+        return jobs.invoke(proxy, method, args);
     }
 
     static void installWindowSession(GuestRuntime rt) throws Exception {
@@ -538,6 +580,73 @@ final class SystemServiceProxies {
         GuestRuntime.log("PROXY_CLIPBOARD installed base=" + base.getClass().getName());
     }
 
+    static int uniqueParameter(Class<?>[] types, Class<?> type) {
+        int found = -1;
+        for (int i = 0; i < types.length; i++) {
+            if (types[i] != type) continue;
+            if (found >= 0) return -1;
+            found = i;
+        }
+        return found;
+    }
+
+    static boolean selfPackage(GuestRuntime rt, Object[] args, int index) {
+        return args != null && index >= 0 && index < args.length
+                && (rt.pkg.equals(args[index]) || rt.hostPkg.equals(args[index]));
+    }
+
+    private static int appOpsPackage(Method method, Class<?>[] types, Object[] args) {
+        int pkg = switch (method.getName()) {
+            case "checkPackage", "getOpsForPackage" -> 1;
+            case "checkOperation", "checkOperationRaw", "checkOperationForDevice", "checkOperationRawForDevice",
+                 "noteOperation", "noteOperationForDevice", "isOperationActive" -> 2;
+            case "startOperation", "startOperationForDevice", "finishOperation", "finishOperationForDevice" ->
+                    types.length > 0 && types[0] == IBinder.class ? 3 : -1;
+            case "checkAudioOperation" -> 3;
+            // These calls have no UID argument. Their payload strings are not package names.
+            case "reportRuntimeAppOpAccessMessageAndGetConfig" ->
+                    types.length >= 2 && types[1].getName().equals("android.app.SyncNotedAppOp") ? 0 : -1;
+            case "collectNoteOpCallsForValidation" ->
+                    types.length >= 4 && types[0] == String.class && types[1] == int.class
+                            && types[3] == long.class ? 2 : -1;
+            case "startWatchingAsyncNoted", "stopWatchingAsyncNoted", "extractAsyncOps" ->
+                    uniqueParameter(types, String.class);
+            default -> -1;
+        };
+        if (pkg < 0 || pkg >= types.length || types[pkg] != String.class) return -1;
+        switch (method.getName()) {
+            case "reportRuntimeAppOpAccessMessageAndGetConfig", "collectNoteOpCallsForValidation",
+                 "startWatchingAsyncNoted", "stopWatchingAsyncNoted", "extractAsyncOps" -> { return pkg; }
+            default -> {
+                // For these methods the UID immediately precedes the package. Verify the
+                // complete prefix before relying on it for an unlisted overload.
+                for (int i = types[0] == IBinder.class ? 1 : 0; i < pkg; i++) {
+                    if (types[i] != int.class) return -1;
+                }
+                return Integer.valueOf(Process.myUid()).equals(args[pkg - 1]) ? pkg : -1;
+            }
+        }
+    }
+
+    private static int alarmWindow(Class<?>[] types) {
+        // The window is the middle of (type, trigger, window, interval, flags).
+        // Don't change a random long if a new overload inserts leading arguments.
+        for (int i = 1; i + 4 < types.length; i++) {
+            if (types[i] == int.class && types[i + 1] == long.class && types[i + 2] == long.class
+                    && types[i + 3] == long.class && types[i + 4] == int.class) return i + 2;
+        }
+        return -1;
+    }
+
+    private static int alarmPackage(Method method, Class<?>[] types, int window) {
+        return switch (method.getName()) {
+            case "set" -> window < 0 ? -1 : uniqueParameter(
+                    java.util.Arrays.copyOf(types, window - 2), String.class);
+            case "canScheduleExactAlarms", "hasScheduleExactAlarm" -> uniqueParameter(types, String.class);
+            default -> -1;
+        };
+    }
+
     private static final class ServiceHandler implements InvocationHandler {
         private final GuestRuntime mRt;
         private final Object mBase;
@@ -550,45 +659,64 @@ final class SystemServiceProxies {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
+            if (args == null || args.length == 0) return ProxySupport.invoke(mBase, method, args);
             // AppOps' existing delegated attribution contract also translates matching
             // nodes in the chain. Other services only translate the caller at its head.
-            boolean appOps = method.getDeclaringClass().getName().equals("com.android.internal.app.IAppOpsService");
-            if (appOps && args != null) {
+            String descriptor = method.getDeclaringClass().getName();
+            boolean appOps = descriptor.equals("com.android.internal.app.IAppOpsService");
+            boolean alarm = descriptor.equals("android.app.IAlarmManager");
+            Object[] translated = args;
+            if (appOps) {
                 for (int i = 0; i < args.length; i++) {
-                    if (args[i] instanceof android.content.AttributionSource
+                    if (args[i] instanceof AttributionSource
                             || (args[i] != null && args[i].getClass().getName().equals("android.content.AttributionSourceState"))) {
-                        ProxySupport.rewriteCaller(mRt, args, i);
+                        if (translated == args) translated = args.clone();
+                        ProxySupport.rewriteCaller(mRt, translated, i);
                     }
                 }
             }
-            Object[] translated = CallerArguments.rewrite(mRt, method, args);
-            boolean rewritten = translated != args;
-            args = translated;
-            if (rewritten) ProxySupport.logRewrite(mRt, name, args);
-            Object result;
+            Class<?>[] types = method.getParameterTypes();
+            int window = alarm && name.equals("set") ? alarmWindow(types) : -1;
+            int pkg = appOps ? appOpsPackage(method, types, args) : alarmPackage(method, types, window);
+            translated = ProxySupport.callerPackageArgs(mRt, method, translated, pkg);
+            translated = CallerArguments.rewrite(mRt, method, translated);
+            if (translated != args) ProxySupport.logRewrite(mRt, name, translated);
             try {
-                result = method.invoke(mBase, args);
-            } catch (InvocationTargetException e) {
-                Throwable cause = e.getCause();
-                // API 31+/34+：精确闹钟无 SCHEDULE_EXACT_ALARM 权限时，安全降级为非精确窗口重试一次。
-                if ("set".equals(name) && cause instanceof SecurityException
-                        && cause.getMessage() != null
-                        && cause.getMessage().contains("SCHEDULE_EXACT_ALARM")
-                        && args != null && args.length >= 5 && args[3] instanceof Long
-                        && ((Long) args[3]) == 0L) {
-                    args[3] = -1L; // AlarmManager.WINDOW_HEURISTIC
-                    try {
-                        result = method.invoke(mBase, args);
-                        Log.i(TAG, "PROXY_ALARM exact downgraded to inexact");
-                    } catch (InvocationTargetException retryEx) {
-                        Throwable rc = retryEx.getCause();
-                        throw rc != null ? rc : retryEx;
+                return ProxySupport.invoke(mBase, method, translated);
+            } catch (SecurityException | IllegalArgumentException denied) {
+                if (appOps && selfPackage(mRt, args, pkg)) {
+                    switch (name) {
+                        case "collectNoteOpCallsForValidation", "startWatchingAsyncNoted", "stopWatchingAsyncNoted" -> {
+                            if (method.getReturnType() == void.class) return null;
+                        }
+                        case "extractAsyncOps" -> {
+                            if (method.getReturnType() == java.util.List.class) return java.util.Collections.emptyList();
+                        }
+                        case "reportRuntimeAppOpAccessMessageAndGetConfig" -> {
+                            if (method.getReturnType().getName().equals("com.android.internal.app.MessageSamplingConfig")) {
+                                // AppOpsManager immediately dereferences this config. Disable optional
+                                // sampling without changing the result of any permission check or op.
+                                return method.getReturnType().getConstructor(int.class, int.class, long.class)
+                                        .newInstance(-1, 0, Long.MAX_VALUE);
+                            }
+                        }
                     }
-                } else {
-                    throw cause != null ? cause : e;
                 }
+                if (alarm && selfPackage(mRt, args, pkg)) {
+                    if (name.equals("canScheduleExactAlarms") && method.getReturnType() == boolean.class) return false;
+                    String message = denied.getMessage();
+                    if (window >= 0 && Long.valueOf(0L).equals(translated[window])
+                            && denied instanceof SecurityException && message != null
+                            && (message.contains("SCHEDULE_EXACT_ALARM") || message.contains("USE_EXACT_ALARM"))) {
+                        Object[] retry = translated.clone();
+                        retry[window] = -1L; // AlarmManager.WINDOW_HEURISTIC
+                        Object result = ProxySupport.invoke(mBase, method, retry);
+                        Log.i(TAG, "PROXY_ALARM exact downgraded to inexact");
+                        return result;
+                    }
+                }
+                throw denied;
             }
-            return result;
         }
 
     }
