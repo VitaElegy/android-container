@@ -2394,8 +2394,17 @@ static ssize_t readlink_common(int dirfd, const char *path, char *buf, size_t si
         if (label != NULL) {
             size_t len = strlen(label);
             if (len > size) len = size;
-            memcpy(buf, label, len);
-            return (ssize_t) len;
+            if (buf == NULL) {
+                errno = EFAULT;
+                return -1;
+            }
+            int pfd[2];
+            if (pipe2(pfd, O_CLOEXEC) != 0) return -1;
+            ssize_t wr = write(pfd[1], label, len);
+            close(pfd[1]);
+            ssize_t rd = wr >= 0 ? read(pfd[0], buf, len) : -1;
+            close(pfd[0]);
+            return rd;
         }
     }
     char tmp[CONTAINER_PATH_MAX];

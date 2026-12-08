@@ -244,6 +244,7 @@ static long rewrite_line(int kind, const char *line, size_t len, char *out, size
         for (; i < len && spaces < 5; i++) {
             if (line[i] == ' ') spaces++;
         }
+        while (i < len && line[i] == ' ') i++;
         if (spaces < 5 || i >= len || line[i] != '/') {
             if (len + 1 > cap) return -1;
             memcpy(out, line, len);
@@ -446,6 +447,10 @@ int proc_view_open(int kind, const char *path, int flags) {
         return -1;
     }
     if ((flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND | O_PATH)) != 0) {
+        errno = EACCES;
+        return -1;
+    }
+    if ((flags & O_DIRECTORY) != 0) {
         errno = EACCES;
         return -1;
     }

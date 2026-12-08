@@ -1,26 +1,21 @@
-/* API 36 seccomp 边界探针：在 fork 子进程里安装 USER_NOTIF 过滤器，验证
- * openat 通知、ADDFD 可用性与 CONTINUE 放行；不影响主进程。 */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
-#include <stddef.h>
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
-#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
-#include <pthread.h>
-#include <signal.h>
 
 static int install_notify(int *listen_fd) {
     struct sock_filter filter[] = {
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 0),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
@@ -36,7 +31,6 @@ static int install_notify(int *listen_fd) {
 
 typedef struct {
     int lfd;
-    pid_t self;
     int ok_notif, ok_addfd, ok_continue;
 } child_ctx;
 
@@ -45,7 +39,7 @@ static void *supervisor(void *arg) {
     struct seccomp_notif req;
     memset(&req, 0, sizeof(req));
     if (ioctl(c->lfd, SECCOMP_IOCTL_NOTIF_RECV, &req) != 0) return NULL;
-    if (req.pid != (unsigned) c->self || req.data.nr != __NR_openat) return NULL;
+    if (req.data.nr != __NR_openat) return NULL;
     c->ok_notif = 1;
     int src = open("/system/etc/hosts", O_RDONLY | O_CLOEXEC);
     if (src >= 0) {
@@ -67,54 +61,59 @@ static void *supervisor(void *arg) {
     return NULL;
 }
 
-static void child_run(int *ok_notif, int *ok_addfd, int *ok_continue) {
+typedef struct {
+    int done;
+    child_ctx child;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+} probe_state;
+
+static void *filter_thread(void *arg) {
+    probe_state *st = (probe_state *) arg;
     int lfd = -1;
-    *ok_notif = *ok_addfd = *ok_continue = 0;
-    if (install_notify(&lfd) != 0) return;
-    child_ctx c = {lfd, getpid(), 0, 0, 0};
-    pthread_t th;
-    if (pthread_create(&th, NULL, supervisor, &c) != 0) return;
-    alarm(5);
-    int fd = open("/system/etc/hosts", O_RDONLY | O_CLOEXEC);
-    if (fd >= 0) close(fd);
-    pthread_join(th, NULL);
-    *ok_notif = c.ok_notif;
-    *ok_addfd = c.ok_addfd;
-    *ok_continue = c.ok_continue;
+    if (install_notify(&lfd) == 0) {
+        st->child.lfd = lfd;
+        pthread_t th;
+        if (pthread_create(&th, NULL, supervisor, &st->child) == 0) {
+            int fd = open("/system/etc/hosts", O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) close(fd);
+            pthread_join(th, NULL);
+        }
+    }
+    pthread_mutex_lock(&st->mu);
+    st->done = 1;
+    pthread_cond_broadcast(&st->cv);
+    pthread_mutex_unlock(&st->mu);
+    return NULL;
 }
 
 const char *container_seccomp_probe(char *out, size_t cap) {
-    int a = -1;
     if (syscall(__NR_seccomp, SECCOMP_GET_ACTION_AVAIL, 0,
                 (void *) &(uint32_t){SECCOMP_RET_USER_NOTIF}) != 0) {
         snprintf(out, cap, "user_notif=unavailable errno=%d", errno);
         return out;
     }
-    int p[2];
-    if (pipe(p) != 0) {
-        snprintf(out, cap, "pipe_fail errno=%d", errno);
+    probe_state st;
+    memset(&st, 0, sizeof(st));
+    pthread_mutex_init(&st.mu, NULL);
+    pthread_cond_init(&st.cv, NULL);
+    pthread_t t;
+    if (pthread_create(&t, NULL, filter_thread, &st) != 0) {
+        snprintf(out, cap, "user_notif=ok thread_create_failed");
         return out;
     }
-    pid_t pid = fork();
-    if (pid == 0) {
-        int n = 0, f = 0, c = 0;
-        child_run(&n, &f, &c);
-        int msg[3] = {n, f, c};
-        ssize_t w = write(p[1], msg, sizeof(msg));
-        (void) w;
-        _exit(0);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 6;
+    pthread_mutex_lock(&st.mu);
+    while (!st.done) {
+        if (pthread_cond_timedwait(&st.cv, &st.mu, &ts) == ETIMEDOUT) break;
     }
-    close(p[1]);
-    int msg[3] = {0, 0, 0};
-    ssize_t r = read(p[0], msg, sizeof(msg));
-    close(p[0]);
-    int st = 0;
-    waitpid(pid, &st, 0);
-    if (r != sizeof(msg)) {
-        snprintf(out, cap, "user_notif=ok child_no_result");
-        return out;
-    }
-    snprintf(out, cap, "user_notif=ok openat_notify=%d addfd=%d continue=%d",
-             msg[0], msg[1], msg[2]);
+    int done = st.done;
+    int n = st.child.ok_notif, f = st.child.ok_addfd, c = st.child.ok_continue;
+    pthread_mutex_unlock(&st.mu);
+    if (done) pthread_join(t, NULL);
+    snprintf(out, cap, "user_notif=ok thread=%s openat_notify=%d addfd=%d continue=%d",
+             done ? "done" : "timeout", n, f, c);
     return out;
 }
