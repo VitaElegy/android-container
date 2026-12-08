@@ -118,6 +118,9 @@ public class RegistryProvider extends ContentProvider {
     public static final String M_SET_LOCATION_PROFILE = "setLocationProfile";
     public static final String M_GET_LOCATION_PROFILE = "getLocationProfile";
     public static final String M_CLEAR_LOCATION_PROFILE = "clearLocationProfile";
+    /** 单写权威端的虚拟化配置快照（宿主主进程写，槽位只读）。 */
+    public static final String M_GET_VIRTUAL_CONFIG = "getVirtualConfig";
+    public static final String M_SET_VIRTUAL_CONFIG = "setVirtualConfig";
     /** 宿主主进程专用的令牌登记入口；其它进程调用一律拒绝。 */
     public static final String M_AUTH_HOST_CONTROL = "authHostControl";
     /** 槽位进程冷启动时向 :hs 登记一次性能力令牌（只回哈希 + registryPid）。 */
@@ -527,6 +530,25 @@ public class RegistryProvider extends ContentProvider {
                     out.putAll(getLocationProfile(extras));
                     out.putBoolean("ok", true);
                     break;
+                case M_GET_VIRTUAL_CONFIG: {
+                    VirtualConfigStore store = new VirtualConfigStore(
+                            new java.io.File(getContext().getDataDir(), "config-host"));
+                    VirtualConfigStore.Snapshot snap = store.read();
+                    out.putBoolean("ok", true);
+                    out.putLong("version", snap.version);
+                    out.putString("payload", snap.payload);
+                    break;
+                }
+                case M_SET_VIRTUAL_CONFIG: {
+                    if (!isTrustedHostMainCaller()) throw new SecurityException("ERR_DENIED:host");
+                    VirtualConfigStore store = new VirtualConfigStore(
+                            new java.io.File(getContext().getDataDir(), "config-host"));
+                    String payload = extras != null ? extras.getString("payload") : "";
+                    VirtualConfigStore.Snapshot snap = store.apply(payload);
+                    out.putBoolean("ok", true);
+                    out.putLong("version", snap.version);
+                    break;
+                }
                 case M_CLEAR_LOCATION_PROFILE:
                     out.putAll(clearLocationProfile(extras));
                     break;
@@ -3881,6 +3903,8 @@ public class RegistryProvider extends ContentProvider {
         }
         switch (method) {
             case M_PING:
+            case M_GET_VIRTUAL_CONFIG:
+            case M_SET_VIRTUAL_CONFIG:
             case M_BROADCAST_REVOKE:
             case M_BROADCAST_TICKET:
             case M_BROADCAST_ROUTE:
