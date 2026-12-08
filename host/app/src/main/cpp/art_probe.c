@@ -157,9 +157,9 @@ static int in_exec(uintptr_t v) {
     return 0;
 }
 
-int container_art_java_hook(void *method, void *replacement, int install) {
+int container_art_java_hook_at(void *method, void *replacement, int install, int offset) {
     if (method == NULL) return -1;
-    unsigned char *slot = (unsigned char *) method + ART_QUICK_ENTRY_OFF;
+    unsigned char *slot = (unsigned char *) method + offset;
     uintptr_t old;
     if (!read_word(slot, &old)) return -2;
     if (install) {

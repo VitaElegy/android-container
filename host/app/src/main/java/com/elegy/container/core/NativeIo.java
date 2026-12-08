@@ -80,5 +80,6 @@ public final class NativeIo {
                                                  java.lang.reflect.Method nativeMethod);
 
     /** L3：对自有 Java 方法替换 quick entry（install=true）或恢复。 */
-    public static native int nativeHookJavaMethod(java.lang.reflect.Method m, boolean install);
+    public static native int nativeHookJavaMethodAt(java.lang.reflect.Method m,
+                                                    boolean install, int offset);
 }

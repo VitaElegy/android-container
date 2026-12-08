@@ -383,18 +383,22 @@ public final class GuestLoader {
                     for (int i = 0; i < 50000; i++) hot.invoke(null);
                     log("ART_PAIR " + com.elegy.container.core.NativeIo.nativeArtPairProbe(
                             cold, hot));
-                    try {
-                        Object before = cold.invoke(null);
-                        int ins = com.elegy.container.core.NativeIo.nativeHookJavaMethod(
-                                cold, true);
-                        Object during = cold.invoke(null);
-                        int rem = com.elegy.container.core.NativeIo.nativeHookJavaMethod(
-                                cold, false);
-                        Object after = cold.invoke(null);
-                        log("ART_JAVA_HOOK before=" + before + " install=" + ins
-                                + " during=" + during + " remove=" + rem + " after=" + after);
-                    } catch (Throwable t) {
-                        log("ART_JAVA_HOOK_FAIL " + t);
+                    for (int off : new int[]{48, 56}) {
+                        try {
+                            cold.setAccessible(true);
+                            Object before = cold.invoke(null);
+                            int ins = com.elegy.container.core.NativeIo.nativeHookJavaMethodAt(
+                                    cold, true, off);
+                            Object during = cold.invoke(null);
+                            int rem = com.elegy.container.core.NativeIo.nativeHookJavaMethodAt(
+                                    cold, false, off);
+                            Object after = cold.invoke(null);
+                            log("ART_JAVA_HOOK off=" + off + " before=" + before
+                                    + " install=" + ins + " during=" + during
+                                    + " remove=" + rem + " after=" + after);
+                        } catch (Throwable t) {
+                            log("ART_JAVA_HOOK_FAIL off=" + off + " " + t);
+                        }
                     }
                     java.lang.reflect.Method nativeValue =
                             targets.getDeclaredMethod("nativeValue");

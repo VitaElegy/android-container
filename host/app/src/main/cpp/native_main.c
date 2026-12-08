@@ -411,7 +411,7 @@ Java_com_elegy_container_core_NativeIo_nativeArtCompare(JNIEnv *env, jclass c,
     return (*env)->NewStringUTF(env, out);
 }
 
-extern int container_art_java_hook(void *, void *, int);
+extern int container_art_java_hook_at(void *, void *, int, int);
 
 static int32_t java_hook_stub(void *method) {
     (void) method;
@@ -420,14 +420,15 @@ static int32_t java_hook_stub(void *method) {
 }
 
 JNIEXPORT jint JNICALL
-Java_com_elegy_container_core_NativeIo_nativeHookJavaMethod(JNIEnv *env, jclass c,
-                                                            jobject m, jboolean install) {
+Java_com_elegy_container_core_NativeIo_nativeHookJavaMethodAt(JNIEnv *env, jclass c,
+                                                              jobject m, jboolean install,
+                                                              jint offset) {
     (void) c;
     if (m == NULL) return -1;
     jfieldID f = (*env)->GetFieldID(env, (*env)->GetObjectClass(env, m), "artMethod", "J");
     if (f == NULL) return -2;
     void *art = (void *) (uintptr_t) (*env)->GetLongField(env, m, f);
-    return container_art_java_hook(art, (void *) java_hook_stub, install ? 1 : 0);
+    return container_art_java_hook_at(art, (void *) java_hook_stub, install ? 1 : 0, offset);
 }
 
 extern void container_sensor_start(int64_t);
