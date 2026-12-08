@@ -394,6 +394,13 @@ public final class GuestLoader {
             } catch (ClassNotFoundException ignored) {
                 // 只有测试客体提供 HookTarget。
             }
+            try {
+                Class<?> sdk = cl.loadClass("com.elegy.guestapp.SdkLocation");
+                log("SDK_ADAPTER register="
+                        + com.elegy.container.core.NativeIo.nativeRegisterSdkAdapter(sdk));
+            } catch (ClassNotFoundException ignored) {
+                // 无 SDK 样本的客体不注册。
+            }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);
             DiagRecorder.checkpoint(hostCtx);

@@ -206,6 +206,18 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 Log.e("GuestApp", "GUEST_HOOK_FAIL", t);
             }
+            try {
+                SdkLocation sdk = new SdkLocation();
+                double before = sdk.latitude();
+                boolean inst = SdkLocation.installAdapter();
+                double during = sdk.latitude();
+                boolean rem = SdkLocation.removeAdapter();
+                double after = sdk.latitude();
+                Log.i("GuestApp", "GUEST_SDK before=" + before + " install=" + inst
+                        + " during=" + during + " remove=" + rem + " after=" + after);
+            } catch (Throwable t) {
+                Log.e("GuestApp", "GUEST_SDK_FAIL", t);
+            }
             MediaProbe.run(this, "GUEST_MEDIA");
             WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
             WebViewProbe.concurrent(this, "GUEST_WEBVIEW_MAIN", 8);

@@ -56,6 +56,9 @@ public final class NativeIo {
     /** 在宿主侧把 value/installHooks/removeHooks 注册到客体 HookTarget 类。 */
     public static native boolean nativeRegisterHookTarget(Class<?> target);
 
+    /** L3 SDK 适配点：注册客体 SdkLocation 的取值入口。 */
+    public static native boolean nativeRegisterSdkAdapter(Class<?> target);
+
     /** 只读 ArtMethod 布局探测：返回可执行区间内的疑似 entry 偏移。 */
     public static native String nativeArtProbe(java.lang.reflect.Method m);
 
