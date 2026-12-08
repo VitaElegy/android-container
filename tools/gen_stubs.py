@@ -17,7 +17,7 @@ PROBE_MANIFEST = ROOT / "host/app/src/probe/AndroidManifest.xml"
 DEBUG_MANIFEST = ROOT / "host/app/src/debug/AndroidManifest.xml"
 
 SLOTS = 8
-SINGLE_TASK_EXTRAS = range(1, 5)
+SINGLE_TASK_EXTRAS = range(1, 16)
 
 # (类名后缀, launchMode, theme, 备注)
 MODES = [

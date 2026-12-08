@@ -7,7 +7,7 @@ import java.util.Map;
 
 /** Each pool belongs to one Android user, guest package and live slot reservation. */
 public final class ActivityStubPool {
-    private static final int SINGLE_TASK_COUNT = 5;
+    private static final int SINGLE_TASK_COUNT = 16;
     private final String guestPkg;
     private final Map<String, Integer> affinities = new HashMap<>();
 

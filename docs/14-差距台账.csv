@@ -5,7 +5,7 @@ W1,v0.8 主线,A1/A2,"后缀按 (pkg,process)；数据根仍宿主目录",双进
 R1,v0.8 主线,A1/B,外部显式 Intent 指向未安装组件不可达；进程内 resolveGuestActivity :498-513,容器入口已实现（StagingValidator 单 FD 契约 + BROWSABLE + ACTION_VIEW）,LinkEntryActivity + RouteTable + caller 透传,P0,容器侧 163521（guest1/guest2）；对照 151155；显式客体失败 151155,G2.3-a~c
 P1,v0.8 主线,A1/B,requestCode 原样透传；身份 identifier :491-496；AOSP Key 含 requestCode,真实 FILL_IN_* 标志字段覆盖未验证；跨槽多目标矩阵未验证,语义验证优先，必要时按 fillIn 重建壳层,P0,a/b/c/d 已验证（164242）；真实 FILL_IN_* 标志未验证,G2.4-a~d
 M1,v0.8 主线,A1,权限已声明 :28-31；checkPermission 按真实授予 :427-434,运行时权限请求路由未实现；Picker URI 实读未验证,最小补齐请求路由+回注+三态；不引入虚拟 MediaProvider,P1,b/d 已验证（164451）；a/c(Picker 选中 Uri) 未验证,G2.5-a~d
-T1,v0.9 主线,A1,5 桶/4 显式 affinity；溢出 floorMod 复用 :23-26,6 affinity → 5 task（第 6 个合并）；扩容/冷恢复未实现,桶耗尽显式诊断；三态映射；TaskRegistry 复用壳 task,P1,溢出复现+诊断（171958）；修复未验证,G3.1-a~c
+T1,v0.9 主线,A1,5 桶/4 显式 affinity；溢出 floorMod 复用 :23-26,16 桶已生效（6/6）；17+ 溢出诊断、documentLaunchMode 三态、冷恢复未实现,桶耗尽显式诊断；三态映射；TaskRegistry 复用壳 task,P1,扩容已验证（172701）；其余未验证,G3.1-a~c
 C1,v0.9 主线,A1,定位已有 registryVersion+ApplyReceipt+ack,媒体/策略开关无通道,抽 VirtualConfigStore（原子替换+版本单调+逐槽回执）,P1,未验证,G3.2-a~c
 E1,隔离实验,B/D,ADDFD 仅交付 fd；CONTINUE 有 TOCTOU；filter 不可撤销,对 5 类 syscall 不可行,仅保留 openat 类可行性验证,P3,未验证,E1-a
 E2,隔离实验,D,静态 shim 未证明 x8/GC/BTI-PAC,设计需重做,独立 per-ROM 方案后再评估,P3,未验证,E2-a

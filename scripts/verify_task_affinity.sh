@@ -32,15 +32,11 @@ sleep 15
 $ADB logcat -d -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E > "$OUT/log.txt" 2>&1 || die logcat
 N=$(grep -c "GUEST_AFFINITY index=" "$OUT/log.txt" | head -1)
 fail=0
-if [ "$N" -eq 5 ]; then
-  echo "PASS  five distinct buckets created; 6th affinity merged (expected overflow evidence)"
-else
-  echo "FAIL  affinity count=$N (expected 5)"; fail=1
-fi
+if [ "$N" -eq 6 ]; then echo "PASS  six distinct task buckets created"; else echo "FAIL  affinity count=$N (expected 6)"; fail=1; fi
 if grep -q "TASK_BUCKET_FULL guest=com.elegy.guestapp" "$OUT/log.txt"; then
-  echo "PASS  bucket exhaustion diagnosed"
+  echo "FAIL  unexpected bucket exhaustion at 6 affinities"; fail=1
 else
-  echo "FAIL  no TASK_BUCKET_FULL"; fail=1
+  echo "PASS  no bucket exhaustion at 6 affinities"
 fi
 if grep -q "FATAL EXCEPTION" "$OUT/log.txt"; then echo "FAIL  fatal"; fail=1; fi
 echo "exit=$fail" >> "$OUT/meta.txt"
