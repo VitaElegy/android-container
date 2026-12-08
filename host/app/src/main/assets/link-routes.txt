@@ -1,3 +1,3 @@
 # host|guestPkg|apkFileName|targetClass
 guest|com.elegy.guestapp|guest.apk|com.elegy.guestapp.LinkTargetActivity
-guest2|com.elegy.guestapp2|guest2.apk|com.elegy.guestapp2.LinkTargetActivity
+guest2|com.elegy.guestapp2|guest2.apk|com.elegy.guestapp.LinkTargetActivity

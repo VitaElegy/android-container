@@ -31,7 +31,7 @@ public final class TestHooks {
             if (!on) return false;
             Object t = get.invoke(null, TARGET);
             String want = t instanceof String ? (String) t : "";
-            boolean match = want.isEmpty() || want.equals(targetClass);
+            boolean match = !want.isEmpty() && want.equals(targetClass);
             if (match) Log.i(TAG, "TESTHOOK force_dispatch_fail=1 target=" + targetClass);
             return match;
         } catch (Throwable t) {

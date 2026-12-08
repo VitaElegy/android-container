@@ -112,7 +112,8 @@ launch "$OUT/a5.log" "$TS-a5" /data/data/$PKG/files/guest.apk "$(shasum -a 256 "
 step "assert"
 python3 "$ROOT/scripts/verify_webview_hs_reuse.py" \
   --a1 "$OUT/a1.log" --a2 "$OUT/a2.log" --a3 "$OUT/a3.log" \
-  --a4 "$OUT/a4.log" --b "$OUT/b.log" --a5 "$OUT/a5.log" --dirs "$OUT/dirsB.txt" | tee "$OUT/assert.txt"
+  --a4 "$OUT/a4.log" --b "$OUT/b.log" --a5 "$OUT/a5.log" --dirs "$OUT/dirsB.txt" \
+  --prefix "$TS" | tee "$OUT/assert.txt"
 RC=${PIPESTATUS[0]}
 $ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || RC=1
 grep -q "FATAL EXCEPTION" "$OUT/crash.txt" && RC=1

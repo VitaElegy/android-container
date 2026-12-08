@@ -25,14 +25,18 @@ NONCE="$($ADB shell content call --uri content://com.elegy.container.diag --meth
 [[ -n "$NONCE" ]] || die nonce
 $ADB shell setprop debug.container.force_dispatch_fail 1 || die setprop
 $ADB shell setprop debug.container.force_dispatch_target com.elegy.guestapp.GuestDispatchService || die setprop_target
+cleanup() {
+  $ADB shell setprop debug.container.force_dispatch_fail 0 >/dev/null 2>&1 || true
+  $ADB shell setprop debug.container.force_dispatch_target "" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 $ADB logcat -c
 $ADB shell am start -W -n "$ACT" --es guest_apk /data/data/$PKG/files/guest.apk --es guest_apk_sha256 "$SHA" \
   --es guest_pkg com.elegy.guestapp --ez load_guest true --ez launch_guest true --es run_id "$TS" \
   --es _c_diag_nonce "$NONCE" > "$OUT/am.txt" 2>&1 || die am
 grep -q "Status: ok" "$OUT/am.txt" || die reject
 sleep 15
-$ADB shell setprop debug.container.force_dispatch_fail 0 || true
-$ADB shell setprop debug.container.force_dispatch_target "" || true
+cleanup
 $ADB logcat -d -s Container:I ContainerNative:I GuestApp:I AndroidRuntime:E > "$OUT/log.txt" 2>&1 || die logcat
 python3 "$ROOT/scripts/verify_optimistic_dispatch.py" --log "$OUT/log.txt" --run-id "$TS" | tee "$OUT/assert.txt"
 RC=${PIPESTATUS[0]}
@@ -45,4 +49,6 @@ if [[ -n "$PID" ]]; then
 else
   echo "FAIL  no client pid for signature check" | tee -a "$OUT/assert.txt"; RC=1
 fi
+LEFT="$($ADB shell getprop debug.container.force_dispatch_fail | tr -d '\r')"
+if [[ "$LEFT" != "0" && -n "$LEFT" ]]; then echo "FAIL  force_dispatch_fail not reset: $LEFT"; RC=1; fi
 echo "exit=$RC" >> "$OUT/meta.txt"; echo "artifacts=$OUT"; exit "$RC"

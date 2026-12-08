@@ -12,6 +12,7 @@ HS = re.compile(r"registry_ping=ok=true proc=com\.elegy\.container:hs pid=(\d+)"
 LOAD = re.compile(r"GUEST_LOAD start pkg=(\S+)")
 SLOT = re.compile(r"SMOKE load_guest=ok=true slot=(\d+) pkg=(\S+)")
 SUF = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s.*webview suffix=(slot\w+)")
+BIND = re.compile(r"SLOT_BIND pkg=(\S+) slot=(\d+) gen=(\d+) pid=(\d+)")
 INIT = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+GuestApp: "
                   r"(GUEST_WEBVIEW_(?:MAIN|REMOTE))_INIT pid=(\d+)")
 PROBE = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+GuestApp: "
@@ -20,7 +21,7 @@ PROBE = re.compile(r"^\s*(\S+\s+\S+)\s+(\d+)\s+\d+\s+[A-Z]\s+GuestApp: "
 
 def parse(text):
     r = {"run": None, "host": None, "hs": None, "load": None, "slot": None,
-         "suffix": {}, "init": {}, "probe": []}
+         "suffix": {}, "init": {}, "probe": [], "bind": []}
     for line in (text or "").splitlines():
         m = RUN.search(line)
         if m:
@@ -42,9 +43,13 @@ def parse(text):
         if m:
             r["slot"] = int(m.group(1))
             continue
+        m = BIND.search(line)
+        if m:
+            r["bind"].append((int(m.group(2)), int(m.group(3)), int(m.group(4))))
+            continue
         m = SUF.search(line)
         if m:
-            r["suffix"].setdefault(int(m.group(2)), []).append(m.group(3))
+            r["suffix"].setdefault(int(m.group(2)), []).append((m.group(1), m.group(3)))
             continue
         m = INIT.search(line)
         if m:
@@ -57,10 +62,12 @@ def parse(text):
     return r
 
 
-def check(runs, dirs, pkgA, pkgB):
+def check(runs, dirs, pkgA, pkgB, prefix=""):
     errors = []
     hs = set()
     for name, r in runs.items():
+        if prefix and not (r["run"] or "").startswith(prefix):
+            errors.append(f"{name}: run prefix {r['run']} != {prefix}")
         if r["run"] != name and not (r["run"] or "").endswith("-" + name):
             errors.append(f"{name}: run_id {r['run']}")
         if r["hs"] is None:
@@ -85,8 +92,22 @@ def check(runs, dirs, pkgA, pkgB):
                 continue
             if not (i[0] < e["ts"]):
                 errors.append(f"{name}: {tag} init after cookie")
-            if f"app_webview_{s[0]}" not in dirs:
-                errors.append(f"{name}: dir missing {s[0]}")
+            if not (s[0][0] < i[0]):
+                errors.append(f"{name}: {tag} suffix not before init")
+            if f"app_webview_{s[0][1]}" not in dirs:
+                errors.append(f"{name}: dir missing {s[0][1]}")
+            if not any(b[2] == e["pid"] and b[1] >= 1 for b in r["bind"]):
+                errors.append(f"{name}: {tag} no SLOT_BIND/gen for pid {e['pid']}")
+    b = runs.get("b")
+    if b:
+        web = [x for x in b["probe"] if x["tag"] == "GUEST_WEBVIEW_REMOTE"]
+        if len(web) != 1:
+            errors.append(f"b: :web probe count={len(web)}")
+        elif web[0]["before"] not in ("null", ""):
+            errors.append(f"b: :web saw foreign cookie {web[0]['before']}")
+    for name, r in runs.items():
+        if r and "FATAL EXCEPTION" in str(r):
+            errors.append(f"{name}: FATAL in log")
     if len(hs) != 1:
         errors.append(f":hs changed during reuse: {sorted(hs)}")
     a_pids = [runs[n]["host"] for n in ("a1", "a2", "a3", "a4") if runs[n]["host"]]
@@ -126,6 +147,8 @@ def selftest():
             f"12-08 10:00:00.020   {host}  {host} I Container: registry_ping=ok=true proc=com.elegy.container:hs pid={hs}",
             f"12-08 10:00:00.030   {host}  {host} I Container: SMOKE load_guest=ok=true slot={slot} pkg={pkg}",
             f"12-08 10:00:00.040   {host}  {host} I Container: GUEST_LOAD start pkg={pkg}",
+            f"12-08 10:00:00.060   {host}  {host} I Container: SLOT_BIND pkg={pkg} slot={slot} gen=1 pid={main_pid}",
+            f"12-08 10:00:00.070   {host}  {host} I Container: SLOT_BIND pkg={pkg} slot={slot + 1} gen=1 pid={web_pid}",
             f"12-08 10:00:00.100   {main_pid}  {main_pid} I Container: GUEST_LOAD webview suffix={sfx1}",
             f"12-08 10:00:00.110   {web_pid}  {web_pid} I Container: GUEST_LOAD webview suffix={sfx2}",
             f"12-08 10:00:00.120   {main_pid}  {main_pid} I GuestApp: GUEST_WEBVIEW_MAIN_INIT pid={main_pid}",
@@ -144,9 +167,18 @@ def selftest():
     }
     dirs = "\n".join(f"app_webview_{s}" for s in ("slotA", "slotA2", "slotB", "slotB2"))
     good = check(runs, dirs, A, B)
+    if good:
+        print("DEBUG:", good, file=sys.stderr)
     cases = {"good": good == []}
     import copy
     for name, mut in {
+        "no bind gen": lambda r: r["a3"].update({"bind": []}),
+        "b web foreign cookie": lambda r: r["b"]["probe"][1].update({"before": "who=A"}),
+        "fatal": lambda r: r["a2"].update({"run": r["a2"]["run"] + " FATAL EXCEPTION"}),
+        "cross run prefix": lambda r: r["a2"].update({"run": "x"}),
+        "wrong receipt pkg": lambda r: r["b"].update({"load": "com.elegy.guestapp"}),
+        "suffix after init": lambda r: r["a3"]["suffix"].update(
+            {220: [("12-08 10:00:09.000", "slotA")]}),
         "hs restart": lambda r: r["b"].update({"hs": 10}),
         "slot change": lambda r: r["b"].update({"slot": 1}),
         "lost cookie": lambda r: r["a4"]["probe"][0].update({"before": "null"}),
@@ -155,7 +187,8 @@ def selftest():
     }.items():
         rr = copy.deepcopy(runs)
         mut(rr)
-        cases[name] = check(rr, dirs, A, B) != []
+        errs2 = check(rr, dirs, A, B)
+        cases[name] = errs2 != []
     failed = 0
     for name, ok in cases.items():
         if not ok:
@@ -172,12 +205,13 @@ def main():
     ap.add_argument("--selftest", action="store_true")
     for n in ("a1", "a2", "a3", "a4", "b", "a5", "dirs"):
         ap.add_argument(f"--{n}")
+    ap.add_argument("--prefix", default="")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     read = lambda p: Path(p).read_text(encoding="utf-8", errors="replace")
     runs = {n: parse(read(getattr(a, n))) for n in ("a1", "a2", "a3", "a4", "b", "a5")}
-    errs = check(runs, read(a.dirs), "com.elegy.guestapp", "com.elegy.guestapp2")
+    errs = check(runs, read(a.dirs), "com.elegy.guestapp", "com.elegy.guestapp2", a.prefix)
     for e in errs:
         print(f"FAIL {e}", file=sys.stderr)
     if errs:

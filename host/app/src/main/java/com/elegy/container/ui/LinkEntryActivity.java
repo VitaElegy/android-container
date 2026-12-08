@@ -27,7 +27,10 @@ public class LinkEntryActivity extends Activity {
         Intent intent = getIntent();
         Uri data = intent != null ? intent.getData() : null;
         String host = data != null ? data.getHost() : null;
-        String caller = getLaunchedFromPackage();
+        String caller = null;
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            caller = getLaunchedFromPackage();
+        }
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())
                 || data == null || !"elegy".equals(data.getScheme())) {
             Log.w(TAG, "LINK_ENTRY_REJECT action=" + (intent != null ? intent.getAction() : null)
@@ -40,11 +43,11 @@ public class LinkEntryActivity extends Activity {
             if (route == null) throw new IllegalStateException("no route for host " + host);
             File apk = new File(getFilesDir(), route.apkName);
             if (!apk.canRead()) throw new IllegalStateException("apk missing: " + apk);
-            String digest = sha256(apk);
-            // 复用 StagingValidator 的单一只读 FD 契约：摘要、dev/ino/size、pfd 同源。
+            // 复用 StagingValidator 的单一只读 FD 契约：摘要、dev/ino/size、pfd 同源，
+            // 入口不做任何独立的路径预读。
             com.elegy.container.debug.StagingValidator.Snapshot snap =
                     com.elegy.container.debug.StagingValidator.validateSnapshot(
-                            this, apk.getAbsolutePath(), digest);
+                            this, apk.getAbsolutePath(), null);
             if (snap == null) throw new IllegalStateException("staging rejected: " + apk);
             Bundle load = new Bundle();
             load.putString("apk", snap.path);
@@ -110,15 +113,4 @@ public class LinkEntryActivity extends Activity {
         return null;
     }
 
-    private static String sha256(File f) throws Exception {
-        MessageDigest md = MessageDigest.getInstance("SHA-256");
-        try (FileInputStream in = new FileInputStream(f)) {
-            byte[] buf = new byte[128 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-        }
-        StringBuilder sb = new StringBuilder();
-        for (byte b : md.digest()) sb.append(String.format("%02x", b));
-        return sb.toString();
-    }
 }
