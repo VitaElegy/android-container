@@ -219,11 +219,6 @@ public class MainActivity extends Activity {
                 Log.e("GuestApp", "GUEST_SDK_FAIL", t);
             }
             try {
-                VirtualCamera.run();
-            } catch (Throwable t) {
-                Log.e("GuestApp", "GUEST_CAMERA_FAIL", t);
-            }
-            try {
                 VirtualSensor.run();
             } catch (Throwable t) {
                 Log.e("GuestApp", "GUEST_SENSOR_FAIL", t);
@@ -554,6 +549,7 @@ public class MainActivity extends Activity {
         // Start the timed sensor probe after this Activity's synchronous smoke work.
         new android.os.Handler(getMainLooper()).post(() -> SensorCallSite.run(this));
         AudioCallSite.maybeRun(this, getIntent());
+        CameraCallSite.maybeRun(this);
     }
 
     /**

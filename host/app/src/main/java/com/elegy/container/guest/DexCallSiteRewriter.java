@@ -6,6 +6,7 @@ import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.Method;
 import com.android.tools.smali.dexlib2.iface.MethodImplementation;
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction;
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction;
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction35c;
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction3rc;
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference;
@@ -28,16 +29,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Virtual-to-static invoke adaptation. One logical APK DEX in, one logical DEX out. */
+/** Same-width invoke adaptation. One logical APK DEX in, one logical DEX out. */
 final class DexCallSiteRewriter {
-    private final Map<MethodReference, MethodReference> redirects;
+    private final Map<MethodReference, Rule> redirects;
     private final Set<String> owners;
 
     DexCallSiteRewriter(List<Rule> rules) {
-        Map<MethodReference, MethodReference> methods = new HashMap<>();
+        Map<MethodReference, Rule> methods = new HashMap<>();
         Set<String> types = new HashSet<>();
         for (Rule rule : rules) {
-            if (methods.put(rule.source, rule.target) != null) {
+            if (methods.put(rule.source, rule) != null) {
                 throw new IllegalArgumentException("duplicate DEX invoke rule " + rule.source);
             }
             types.add(rule.source.getDefiningClass());
@@ -49,16 +50,23 @@ final class DexCallSiteRewriter {
     static final class Rule {
         private final MethodReference source;
         private final MethodReference target;
+        private final Opcode opcode;
 
         Rule(String owner, String name, List<String> parameters, String result,
                 String bridge, String bridgeName) {
-            // Keep the virtual receiver in the first operand, including for wide parameters.
+            this(owner, name, parameters, result, bridge, bridgeName, Opcode.INVOKE_VIRTUAL);
+        }
+
+        Rule(String owner, String name, List<String> parameters, String result,
+                String bridge, String bridgeName, Opcode opcode) {
+            this.opcode = opcode;
+            // Keep the receiver in the first operand for instance calls.
             if (!owner.matches("L[!-~]{1,125};")) {
                 throw new IllegalArgumentException("source owner must be a short ASCII descriptor");
             }
             source = new ImmutableMethodReference(owner, name, parameters, result);
             List<String> staticParams = new ArrayList<>(parameters.size() + 1);
-            staticParams.add(owner);
+            if (opcode != Opcode.INVOKE_STATIC) staticParams.add(owner);
             staticParams.addAll(parameters);
             target = new ImmutableMethodReference(bridge, bridgeName, staticParams, result);
         }
@@ -141,20 +149,22 @@ final class DexCallSiteRewriter {
     }
 
     private MethodReference target(Instruction insn) {
-        if (insn.getOpcode() == Opcode.INVOKE_VIRTUAL) {
-            return redirects.get(((Instruction35c) insn).getReference());
-        }
-        if (insn.getOpcode() == Opcode.INVOKE_VIRTUAL_RANGE) {
-            return redirects.get(((Instruction3rc) insn).getReference());
-        }
-        return null;
+        Opcode opcode = switch (insn.getOpcode()) {
+            case INVOKE_VIRTUAL, INVOKE_VIRTUAL_RANGE -> Opcode.INVOKE_VIRTUAL;
+            case INVOKE_STATIC, INVOKE_STATIC_RANGE -> Opcode.INVOKE_STATIC;
+            case INVOKE_INTERFACE, INVOKE_INTERFACE_RANGE -> Opcode.INVOKE_INTERFACE;
+            default -> null;
+        };
+        if (opcode == null) return null;
+        var reference = ((ReferenceInstruction) insn).getReference();
+        Rule rule = redirects.get(reference);
+        return rule != null && rule.opcode == opcode ? rule.target : null;
     }
 
     private Instruction rewriteInstruction(Instruction insn) {
         MethodReference target = target(insn);
         if (target == null) return insn;
-        if (insn.getOpcode() == Opcode.INVOKE_VIRTUAL) {
-            Instruction35c call = (Instruction35c) insn;
+        if (insn instanceof Instruction35c call) {
             return new ImmutableInstruction35c(Opcode.INVOKE_STATIC, call.getRegisterCount(),
                     call.getRegisterC(), call.getRegisterD(), call.getRegisterE(),
                     call.getRegisterF(), call.getRegisterG(), target);

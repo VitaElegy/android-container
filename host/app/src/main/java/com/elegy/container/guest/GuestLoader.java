@@ -444,13 +444,6 @@ public final class GuestLoader {
             } catch (ClassNotFoundException ignored) {
                 // 无音频样本的客体不注册。
             }
-            try {
-                Class<?> camera = cl.loadClass("com.elegy.guestapp.VirtualCamera");
-                log("CAMERA register="
-                        + com.elegy.container.core.NativeIo.nativeRegisterCamera(camera));
-            } catch (ClassNotFoundException ignored) {
-                // 无相机样本的客体不注册。
-            }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
             log("CONFIG_RECEIPT slot=" + rt.slot + " gen=" + rt.generation
                     + " version=" + sConfigVersion + " model=" + android.os.Build.MODEL
@@ -1131,6 +1124,7 @@ public final class GuestLoader {
                     throws ClassNotFoundException {
                 if (SensorDexRules.BRIDGE_CLASS.equals(name)) return GuestSensorBridge.class;
                 if (AudioDexRules.BRIDGE_CLASS.equals(name)) return GuestAudioBridge.class;
+                if (CameraDexRules.BRIDGE_CLASS.equals(name)) return GuestCameraBridge.class;
                 return super.loadClass(name, resolve);
             }
         };
