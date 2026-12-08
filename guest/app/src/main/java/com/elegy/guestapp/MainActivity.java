@@ -189,6 +189,7 @@ public class MainActivity extends Activity {
                     ai.setClassName(getPackageName(), "com.elegy.guestapp.AffinityActivity" + i);
                     ai.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(ai);
+                    Thread.sleep(400);
                 } catch (Throwable t) {
                     android.util.Log.e("GuestApp", "GUEST_AFFINITY_FAIL " + i, t);
                 }
