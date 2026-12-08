@@ -8,5 +8,6 @@
                 <data android:scheme="extsender" android:host="open" />
             </intent-filter>
         </activity>
+        <activity android:name=".SendViewActivity" android:exported="true" />
     </application>
 </manifest>

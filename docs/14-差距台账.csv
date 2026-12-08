@@ -2,8 +2,8 @@
 BASE,基线,A1,main@27c284f…; API36 设备 <serial>; 4KiB; WebView 152.0.7977.64,各门禁 env.txt 记录 APK SHA,-,-,已记录,-
 B1,v0.8 主线,A1/A2/B,"connected 三参 :592-603；API36 实机为四参（IBinderSession）；组件未解析返回 0 :515-518,631-633",已收口 a~f；四参/三参并存，故障注入仅 probe 绑定,回调语义已拆 5 场景；签名表 3 参；自测与 framework 日志分离,P0,a/b/c/d/e/f 已验证（142130/144749/150533）,G2.1-a~f
 W1,v0.8 主线,A1/A2,"后缀按 (pkg,process)；数据根仍宿主目录","双进程目录锁未验证（suffix 按 (pkg,process) 隔离，无可共用 profile 的公开路径）",不同槽基线 + 同槽复用已验证,P0,a~f 已验证（142717/141306/145151）；g 未验证,G2.2-a~g
-R1,v0.8 主线,A1/B,外部显式 Intent 指向未安装组件不可达；进程内 resolveGuestActivity :498-513,容器入口已实现（StagingValidator 单 FD 契约 + BROWSABLE + ACTION_VIEW）,LinkEntryActivity + RouteTable + caller 透传,P0,容器侧已验证（150446）；显式客体失败/白名单外 scheme 部分未验证,G2.3-a~c
-P1,v0.8 主线,A1/B,requestCode 原样透传；身份 identifier :491-496；AOSP Key 含 requestCode,fill-in/mutable/immutable/跨槽/NO_CREATE 未验证,语义验证优先，必要时按 fillIn 重建壳层,P0,未验证,G2.4-a~d
+R1,v0.8 主线,A1/B,外部显式 Intent 指向未安装组件不可达；进程内 resolveGuestActivity :498-513,容器入口已实现（StagingValidator 单 FD 契约 + BROWSABLE + ACTION_VIEW）,LinkEntryActivity + RouteTable + caller 透传,P0,容器侧 150446；对照 151155（含显式失败/未知 host/caller null）,G2.3-a~c
+P1,v0.8 主线,A1/B,requestCode 原样透传；身份 identifier :491-496；AOSP Key 含 requestCode,NO_CREATE/cancel/跨槽未验证；fill-in mutable/immutable 已收口,语义验证优先，必要时按 fillIn 重建壳层,P0,a/b 已验证（151620）；c/d 未验证,G2.4-a~d
 M1,v0.8 主线,A1,权限已声明 :28-31；checkPermission 按真实授予 :427-434,requestPermissions 路由/回注；三态；Picker 授权链；撤权重启,最小补齐请求路由+回注+三态；不引入虚拟 MediaProvider,P1,未验证,G2.5-a~d
 T1,v0.9 主线,A1,5 桶/4 显式 affinity；溢出 floorMod 复用 :23-26,桶碰撞串栈；intoExisting 不能等价 moveTaskToFront；冷恢复双实例,桶耗尽显式诊断；三态映射；TaskRegistry 复用壳 task,P1,未验证,G3.1-a~c
 C1,v0.9 主线,A1,定位已有 registryVersion+ApplyReceipt+ack,媒体/策略开关无通道,抽 VirtualConfigStore（原子替换+版本单调+逐槽回执）,P1,未验证,G3.2-a~c

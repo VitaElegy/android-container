@@ -422,6 +422,8 @@ public class MainActivity extends Activity {
             Log.i("GuestApp", "GUEST_PENDING created " + pend);
             pend.send();
             Log.i("GuestApp", "GUEST_PENDING sent");
+            sendPiProbe("immutable", android.app.PendingIntent.FLAG_IMMUTABLE, "imm");
+            sendPiProbe("mutable", android.app.PendingIntent.FLAG_MUTABLE, "mut");
             new android.os.Handler(getMainLooper()).postDelayed(() -> {
                 android.content.Intent again = new android.content.Intent();
                 again.setClassName(getPackageName(), "com.elegy.guestapp.SecondActivity");
@@ -509,6 +511,25 @@ public class MainActivity extends Activity {
             return "guest=" + guest + " pathLeak=" + leak + " " + sb;
         } catch (Throwable t) {
             return "guest=-1 pathLeak=-1 err=" + t;
+        }
+    }
+
+    private void sendPiProbe(String mode, int mutability, String base) {
+        try {
+            android.content.Intent target = new android.content.Intent();
+            target.setClassName(getPackageName(), "com.elegy.guestapp.PiTargetActivity");
+            target.putExtra("mode", mode);
+            target.putExtra("v", base);
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                    this, mode.hashCode() & 0xffff, target,
+                    mutability | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            android.content.Intent fill = new android.content.Intent();
+            fill.putExtra("v", "send");
+            fill.putExtra("x", "fill");
+            pi.send(this, 0, fill);
+            Log.i("GuestApp", "GUEST_PI_SENT mode=" + mode);
+        } catch (Throwable t) {
+            Log.e("GuestApp", "GUEST_PI_FAIL mode=" + mode, t);
         }
     }
 }
