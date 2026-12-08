@@ -331,6 +331,12 @@ static void test_external_aliases(void) {
                           mapped, sizeof(mapped), NULL) == 1 && strcmp(mapped, expected) == 0);
     assert(map_guest_path("/sdcard/Android/obb/example.guest/files/data",
                           mapped, sizeof(mapped), NULL) == 1 && strcmp(mapped, expected) == 0);
+    strcpy(mapped, "/sdcard/Android/obb/example.guest/files/data");
+    assert(seccomp_path_rewrite(mapped, mapped, sizeof(mapped)) == 1
+           && strcmp(mapped, expected) == 0);
+    strcpy(mapped, "/proc/self/maps");
+    assert(seccomp_path_rewrite(mapped, mapped, sizeof(mapped)) == 0
+           && strcmp(mapped, "/proc/self/maps") == 0);
     join(expected, "ext_media");
     assert(map_guest_path("/mnt/user/12/primary/Android/media/example.guest",
                           mapped, sizeof(mapped), NULL) == 1 && strcmp(mapped, expected) == 0);

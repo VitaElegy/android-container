@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the path hook unit tests on Linux/macOS without an Android device."""
+"""Run the path hook and seccomp cBPF unit tests without an Android device."""
 
 import os
 from pathlib import Path
@@ -48,6 +48,14 @@ def main():
         host = base / "mapped-host-directory"
         host.mkdir()
         subprocess.run([str(binary), str(host)], check=True, timeout=15)
+        seccomp = base / "seccomp_filter_test"
+        subprocess.run([
+            os.environ.get("CC", compiler), *platform_flags, "-std=c11", "-O1", "-g",
+            "-Wall", "-Wextra", "-Werror", f"-fsanitize={sanitizers}",
+            "-fno-sanitize-recover=all", str(test.with_name("seccomp_filter_test.c")),
+            "-o", str(seccomp),
+        ], check=True, timeout=60)
+        subprocess.run([str(seccomp)], check=True, timeout=15)
 
 
 if __name__ == "__main__":

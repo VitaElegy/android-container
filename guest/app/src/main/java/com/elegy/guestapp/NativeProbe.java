@@ -23,4 +23,6 @@ public final class NativeProbe {
     public static native String dlopenFdProbe(String path);
 
     public static native String dlopenNsProbe(String path);
+
+    public static native String l2Native(String packageName);
 }

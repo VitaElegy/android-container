@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""在 macOS/Linux 上编译并运行 /proc 虚拟视图的可移植部分单测。
-
-不依赖 Android 设备：proc_view.c 的 fd 合成分支由 __ANDROID__ 包住，
-宿主侧只验证规则匹配、逐行重写与错误路径。
-"""
+"""Run portable /proc projection tests, plus real memfd lifecycle on Linux."""
 
 import os
 from pathlib import Path

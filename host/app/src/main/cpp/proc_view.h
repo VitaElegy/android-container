@@ -2,7 +2,7 @@
  *
  * 本文件的可移植部分（规则、匹配、逐行重写、sink 流式输出）不依赖 Android，
  * 由 scripts/selftest_proc_view.py 在 macOS/Linux 上直接编译测试；
- * fd 合成（memfd）与 fd 反查只在 Android 上编译。
+ * fd 合成（memfd）只在 Android/Linux 上编译。
  *
  * 约束：hook 上下文里不做大块堆分配，逐行 8 KiB 栈缓冲 + sink 输出。
  */
@@ -25,6 +25,7 @@ typedef struct {
     char host_root[PROC_VIEW_PATH_MAX];       /* /data/user/0/<host>/guests/<pkg> */
     char host_root_alias[PROC_VIEW_PATH_MAX]; /* /data/data/<host>/guests/<pkg> */
     char host_data[PROC_VIEW_PATH_MAX];       /* /data/user/0/<host> */
+    char host_data_alias[300];               /* /data/data/<host> */
     char host_pkg[256];
     char guest_canonical[PROC_VIEW_PATH_MAX]; /* /data/user/<u>/<guest> */
     char guest_pkg[256];
@@ -55,11 +56,12 @@ int proc_view_pump(int kind, proc_view_source source, void *source_ctx,
 int proc_view_stream(int kind, const char *in, size_t in_len,
                      const proc_view_rules *rules, proc_view_sink sink, void *ctx);
 
-#ifdef __ANDROID__
+/* Project a kernel readlink result only for this process's /proc fd links. */
+const char *proc_view_fd_target_for(const char *path, const char *target, long pid);
+
+#if defined(__linux__)
 /* 合成 fd；失败返回 -1 并置 errno。只接受只读打开。 */
 int proc_view_open(int kind, const char *path, int flags);
-/* readlink(/proc/self/fd/N) 反查：命中返回虚拟路径，否则 NULL。 */
-const char *proc_view_fd_label(int fd);
 #endif
 
 #endif /* CONTAINER_PROC_VIEW_H */

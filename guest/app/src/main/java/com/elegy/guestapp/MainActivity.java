@@ -41,6 +41,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (runL2NativeProbe()) return;
         finishingProbe = L1L5Probe.create(this);
         if (finishingProbe != null) {
             TextView view = new TextView(this);
@@ -584,6 +585,28 @@ public class MainActivity extends Activity {
         new android.os.Handler(getMainLooper()).post(() -> SensorCallSite.run(this));
         AudioCallSite.maybeRun(this, getIntent());
         CameraCallSite.maybeRun(this);
+    }
+
+    private boolean runL2NativeProbe() {
+        String run;
+        try {
+            run = (String) Class.forName("android.os.SystemProperties")
+                    .getMethod("get", String.class).invoke(null, "debug.container.l2_run");
+        } catch (ReflectiveOperationException unavailable) {
+            return false;
+        }
+        if (run == null || !run.matches("l2[0-9a-f]{12}-(off|on)")) return false;
+        TextView view = new TextView(this);
+        view.setText("L2 native probe");
+        setContentView(view);
+        try {
+            getCacheDir();
+            Log.i("GuestApp", "L2_NATIVE " + run + " pid=" + android.os.Process.myPid()
+                    + " " + NativeProbe.l2Native(getPackageName()));
+        } catch (Throwable error) {
+            Log.e("GuestApp", "L2_NATIVE " + run + " FAIL", error);
+        }
+        return true;
     }
 
     /**

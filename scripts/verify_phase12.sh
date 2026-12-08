@@ -1013,7 +1013,7 @@ else
 fi
 check_guest G_GUEST_WEBVIEW com.elegy.guestapp "GUEST_LOAD webview suffix=slot[0-9]+"
 check_guest G_GUEST_IO com.elegy.guestapp "GUEST_IO installed=true probe=open=[0-9]+ stat=0 .*statx=0 chmod=0 rename=0 opendir=0 fdlink=1 cwd=1 getcwd_ret=1 getcwd_exact=1 getcwd_small=1 realpath=1 getcwd_chk=1 readlink_chk=1 readlinkat_chk=1 realpath_chk=1 got_ro=1 cwd_null0=1 cwd_null_exact=1 cwd_null_small=1 readlinkat_exact=1 longcwd=1 readlinkat_efault=1 readlink_efault=1 readlink_trunc=1 readlink_long=1 .*hostFile=true"
-check_guest G_GUEST_EXTRACTED_NATIVE com.elegy.guestapp "GUEST_LOAD extracted native libs=1"
+check_guest G_GUEST_EXTRACTED_NATIVE com.elegy.guestapp "GUEST_LOAD extracted native libs=2"
 check_guest G_GUEST_NATIVE_OPEN com.elegy.guestapp "GUEST_NATIVE open=[0-9]+"
 check_guest G_GUEST_NATIVE_AFTER_REMOTE com.elegy.guestapp "GUEST_NATIVE_AFTER_REMOTE pkg=com.elegy.guestapp open=[0-9]+"
 check_guest G_GUEST_NATIVE_DLOPEN com.elegy.guestapp "GUEST_NATIVE_DLOPEN value=12345"

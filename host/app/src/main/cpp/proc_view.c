@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* /proc 虚拟视图（见 docs/14 §2.3）。
  *
  * 只做"把宿主路径换成客体路径"的逐行重写，不伪造 perms、不增删段。
@@ -41,6 +42,34 @@ static int match_digits_then(const char *p, const char *suffix) {
     return strcmp(p, suffix) == 0;
 }
 
+static const char *own_proc_suffix(const char *path, long pid) {
+    if (path == NULL) return NULL;
+    static const char *const aliases[] = {"/proc/self", "/proc/thread-self"};
+    for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++) {
+        if (has_dir_prefix(path, aliases[i])) return path + strlen(aliases[i]);
+    }
+    char self[64];
+    snprintf(self, sizeof(self), "/proc/%ld", pid);
+    return has_dir_prefix(path, self) ? path + strlen(self) : NULL;
+}
+
+/* The names live on the memfd inode, not on an FD number. dup*, fcntl dup
+ * and descriptor reuse require no bookkeeping and no close hooks. */
+#define PROC_MEMFD_PREFIX "elegy-container-proc:"
+#define PROC_MEMFD_MAPS PROC_MEMFD_PREFIX "maps"
+#define PROC_MEMFD_MOUNTS PROC_MEMFD_PREFIX "mounts"
+#define PROC_MEMFD_MOUNTINFO PROC_MEMFD_PREFIX "mountinfo"
+
+const char *proc_view_fd_target_for(const char *path, const char *target, long pid) {
+    const char *rest = own_proc_suffix(path, pid);
+    if (rest == NULL || !has_prefix(rest, "/fd/")
+            || !match_digits_then(rest + sizeof("/fd/") - 1, "")) return NULL;
+    if (strcmp(target, "/memfd:" PROC_MEMFD_MAPS " (deleted)") == 0) return "/proc/self/maps";
+    if (strcmp(target, "/memfd:" PROC_MEMFD_MOUNTS " (deleted)") == 0) return "/proc/self/mounts";
+    if (strcmp(target, "/memfd:" PROC_MEMFD_MOUNTINFO " (deleted)") == 0) return "/proc/self/mountinfo";
+    return NULL;
+}
+
 static int kind_of_suffix(const char *suffix) {
     if (strcmp(suffix, "/maps") == 0) return PROC_VIEW_MAPS;
     if (strcmp(suffix, "/mounts") == 0) return PROC_VIEW_MOUNTS;
@@ -49,15 +78,8 @@ static int kind_of_suffix(const char *suffix) {
 }
 
 int proc_view_kind_for(const char *path, long pid) {
-    if (path == NULL || path[0] != '/') return PROC_VIEW_NONE;
-    char self[64];
-    snprintf(self, sizeof(self), "/proc/%ld", pid);
-
-    const char *rest = NULL;
-    if (has_prefix(path, self)) rest = path + strlen(self);
-    else if (has_prefix(path, "/proc/self")) rest = path + strlen("/proc/self");
-    else if (has_prefix(path, "/proc/thread-self")) rest = path + strlen("/proc/thread-self");
-    else return PROC_VIEW_NONE;
+    const char *rest = own_proc_suffix(path, pid);
+    if (rest == NULL) return PROC_VIEW_NONE;
 
     int kind = kind_of_suffix(rest);
     if (kind != PROC_VIEW_NONE) return kind;
@@ -108,6 +130,8 @@ int proc_view_configure(const char *host_root, const char *host_root_alias,
     const char *slash = strrchr(g_rules.host_data, '/');
     if (slash != NULL && slash[1] != '\0') {
         cpy(g_rules.host_pkg, sizeof(g_rules.host_pkg), slash + 1);
+        snprintf(g_rules.host_data_alias, sizeof(g_rules.host_data_alias),
+                 "/data/data/%s", g_rules.host_pkg);
     }
 
     char h1[23];
@@ -166,6 +190,9 @@ static long rewrite_path(const char *path, size_t len, char *out, size_t cap,
         base = strlen(r->guest_canonical);
     } else if (has_dir_prefix(tmp, r->host_data)) {
         rest = tmp + strlen(r->host_data);
+        base = strlen(r->guest_canonical);
+    } else if (has_dir_prefix(tmp, r->host_data_alias)) {
+        rest = tmp + strlen(r->host_data_alias);
         base = strlen(r->guest_canonical);
     }
 
@@ -341,69 +368,12 @@ int proc_view_stream(int kind, const char *in, size_t in_len,
     return proc_view_pump(kind, string_read, &s, rules, sink, ctx);
 }
 
-#ifdef __ANDROID__
+#if defined(__linux__)
 
 #include <errno.h>
 #include <fcntl.h>
-#include <pthread.h>
-#include <android/log.h>
-#include <sys/stat.h>
+#include <linux/memfd.h>
 #include <sys/syscall.h>
-#include <unistd.h>
-
-#ifndef MFD_CLOEXEC
-#define MFD_CLOEXEC 0x0001U
-#endif
-
-#define PROC_VIEW_FD_SLOTS 8
-
-typedef struct {
-    int fd;
-    int kind;
-    dev_t dev;
-    ino_t ino;
-} proc_fd_slot;
-
-static proc_fd_slot g_slots[PROC_VIEW_FD_SLOTS];
-static unsigned g_rotate;
-static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static const char *kind_label(int kind) {
-    switch (kind) {
-        case PROC_VIEW_MAPS: return "/proc/self/maps";
-        case PROC_VIEW_MOUNTS: return "/proc/self/mounts";
-        case PROC_VIEW_MOUNTINFO: return "/proc/self/mountinfo";
-        default: return NULL;
-    }
-}
-
-static void track_fd(int fd, int kind) {
-    struct stat st;
-    if (fstat(fd, &st) != 0) return;
-    pthread_mutex_lock(&g_slot_mu);
-    proc_fd_slot *slot = &g_slots[g_rotate % PROC_VIEW_FD_SLOTS];
-    g_rotate++;
-    slot->fd = fd;
-    slot->kind = kind;
-    slot->dev = st.st_dev;
-    slot->ino = st.st_ino;
-    pthread_mutex_unlock(&g_slot_mu);
-}
-
-const char *proc_view_fd_label(int fd) {
-    struct stat st;
-    if (fstat(fd, &st) != 0) return NULL;
-    const char *label = NULL;
-    pthread_mutex_lock(&g_slot_mu);
-    for (size_t i = 0; i < PROC_VIEW_FD_SLOTS; i++) {
-        if (g_slots[i].fd == fd && g_slots[i].dev == st.st_dev && g_slots[i].ino == st.st_ino) {
-            label = kind_label(g_slots[i].kind);
-            break;
-        }
-    }
-    pthread_mutex_unlock(&g_slot_mu);
-    return label;
-}
 
 typedef struct {
     int fd;
@@ -437,28 +407,28 @@ static long fd_read(void *ctx, char *buf, size_t cap) {
 }
 
 int proc_view_open(int kind, const char *path, int flags) {
-    static int logged;
-    if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED)) {
-        __android_log_print(ANDROID_LOG_INFO, "ContainerNative",
-                            "PROC_VIEW active kind=%d path=%s", kind, path ? path : "");
-    }
-    if (kind == PROC_VIEW_NONE || path == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-    if ((flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND | O_PATH)) != 0) {
-        errno = EACCES;
-        return -1;
+    const char *name;
+    switch (kind) {
+        case PROC_VIEW_MAPS: name = PROC_MEMFD_MAPS; break;
+        case PROC_VIEW_MOUNTS: name = PROC_MEMFD_MOUNTS; break;
+        case PROC_VIEW_MOUNTINFO: name = PROC_MEMFD_MOUNTINFO; break;
+        default: errno = EINVAL; return -1;
     }
     if ((flags & O_DIRECTORY) != 0) {
+        errno = ENOTDIR;
+        return -1;
+    }
+    if ((flags & (O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND | O_PATH)) != O_RDONLY) {
         errno = EACCES;
         return -1;
     }
     int in = (int) syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
     if (in < 0) return -1;
-    int out = (int) syscall(SYS_memfd_create, "container-proc", MFD_CLOEXEC);
+    int out = (int) syscall(SYS_memfd_create, name, MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (out < 0) {
+        int saved = errno;
         close(in);
+        errno = saved;
         return -1;
     }
 
@@ -466,18 +436,20 @@ int proc_view_open(int kind, const char *path, int flags) {
     fd_sink dst = {out};
     int rc = proc_view_pump(kind, fd_read, &src, &g_rules, write_sink, &dst);
     close(in);
+    int result = -1;
     if (rc != 0) {
-        close(out);
         errno = EIO;
-        return -1;
+    } else if (fcntl(out, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL) == 0) {
+        char fdlink[64];
+        snprintf(fdlink, sizeof(fdlink), "/proc/thread-self/fd/%d", out);
+        /* New file description starts at offset zero and has real O_RDONLY.
+         * Seals also protect the inode from a later O_RDWR reopen. */
+        result = (int) syscall(SYS_openat, AT_FDCWD, fdlink, O_RDONLY | (flags & O_CLOEXEC), 0);
     }
-    if (lseek(out, 0, SEEK_SET) != 0) {
-        close(out);
-        errno = EIO;
-        return -1;
-    }
-    track_fd(out, kind);
-    return out;
+    int saved = errno;
+    close(out);
+    if (result < 0) errno = saved;
+    return result;
 }
 
-#endif /* __ANDROID__ */
+#endif /* __linux__ */

@@ -153,6 +153,27 @@ API 31/32/33/34/35/36 与 16K 模拟器全部通过（主脚本 `verify_native.p
 
 终验 dynsym：`libcontainer_native.so=63`、`libhooktest.so=64`（`verify_native.py` 正例）。
 
+### 5.6 L2 Native 专项验收
+
+- `/proc/self/{maps,mounts,mountinfo}` 走密封、以 `O_RDONLY` 重开的 memfd。FD 反查从内核
+  返回的 memfd 名称识别视图类型，原 FD 关闭后仍可查询副本，不需要维护 FD 表。
+  宿主的 GOT 页权限检查仍走原始 `SYS_openat`，读取真实 maps。
+- 二次加载向 linker64 传递 PLT 调用点的原始返回地址。路径加载用客体真实路径，
+  FD/offset 和显式 namespace 请求保留原参。`dl_iterate_phdr` 只投影对客体回调可见的名称。
+- `debug.container.seccomp=1` 仅在槽位初始化时启用额外的 ARM64 TRAP 过滤器。
+  `SIGSYS` 处理器在原线程重放五个路径调用，保留 dirfd 和输出缓冲语义。
+  过滤器不代替 Android 的 app 策略，也不处理 raw `/proc` 视图合成。关闭开关须重启进程。
+  该调试模式不支持 `execve` 切换到新进程映像，因为过滤器会继承而信号处理器不会。
+
+在已解锁的 API 36 arm64 设备上运行下列命令。脚本先构建 APK 并检查三份 ELF，
+再用不同槽位进程分别验证开关关闭和开启，并保存 logcat。默认用 debug APK 和
+`run-as`，不要求设备 root。`--probe` 可换成非 debuggable 宿主 APK，仅 staging 需要
+已经是 root 的 adbd，客体仍在非 root 应用域执行。
+
+```bash
+python3 scripts/verify_l2_native.py [serial]
+```
+
 ## 6. 剩余工作
 
 1. pthread 并发 patch 的暂停方案；

@@ -31,6 +31,7 @@
 #include <utime.h>
 
 #include "proc_view.h"
+#include "seccomp_path.h"
 
 #define TAG "ContainerNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -101,8 +102,8 @@ static volatile int g_enabled = 0;
 static size_t g_page_size = 0;
 
 /* 真实函数（dlsym 取得，避免调用被 patch 的 GOT） */
-static void *(*real_dlopen)(const char *, int);
-static void *(*real_android_dlopen_ext)(const char *, int, const android_dlextinfo *);
+static void *(*loader_dlopen)(const char *, int, const void *);
+static void *(*loader_android_dlopen_ext)(const char *, int, const android_dlextinfo *, const void *);
 static int (*real_execve)(const char *, char *const[], char *const[]);
 static char *(*real_realpath)(const char *, char *);
 static int (*real_faccessat)(int, const char *, int, int);
@@ -137,7 +138,8 @@ static void configure_external_paths(const char *pkg, unsigned user) {
 
 /* Resolves guest prefixes only, not the synthetic /proc cmdline file.
  * Returns 1 on success, 0 if unmatched, -1 if the host path will not fit.
- * preserved_tail is the number of trailing bytes copied from the input path. */
+ * preserved_tail is the number of trailing bytes copied from the input path.
+ * out may alias path, so move the tail before replacing the prefix. */
 static int map_guest_path(const char *path, char *out, size_t out_size,
                           size_t *preserved_tail) {
     if (path == NULL || path[0] != '/'
@@ -175,11 +177,17 @@ static int map_guest_path(const char *path, char *out, size_t out_size,
     size_t tail_len = strlen(suffix);
     if (parent_len + subdir_len >= out_size || tail_len >= out_size - parent_len - subdir_len)
         return -1;
+    memmove(out + parent_len + subdir_len, suffix, tail_len + 1);
     memcpy(out, root, parent_len);
     memcpy(out + parent_len, subdir, subdir_len);
-    memcpy(out + parent_len + subdir_len, suffix, tail_len + 1);
     if (preserved_tail != NULL) *preserved_tail = tail_len;
     return 1;
+}
+
+/* Used in SIGSYS with a kernel-copied, terminated pathname. No logging or
+ * locks here. A miss deliberately does not synthesize proc or cmdline. */
+int seccomp_path_rewrite(const char *path, char *out, size_t cap) {
+    return map_guest_path(path, out, cap, NULL);
 }
 
 /*
@@ -478,15 +486,18 @@ typedef struct {
 
 static int phdr_iter_trampoline(struct dl_phdr_info *info, size_t size, void *data) {
     phdr_iter_ctx *ctx = (phdr_iter_ctx *) data;
-    struct dl_phdr_info copy = *info;
     char mapped[PATH_MAX];
-    if (info->dlpi_name != NULL && info->dlpi_name[0] == '/') {
-        if (proc_view_rewrite_path(info->dlpi_name, mapped, sizeof(mapped))
-                || reverse_path(info->dlpi_name, mapped, sizeof(mapped))) {
-            copy.dlpi_name = mapped;
-        }
+    if (size >= offsetof(struct dl_phdr_info, dlpi_name) + sizeof(info->dlpi_name)
+            && info->dlpi_name != NULL && info->dlpi_name[0] == '/'
+            && (reverse_path(info->dlpi_name, mapped, sizeof(mapped))
+                || proc_view_rewrite_path(info->dlpi_name, mapped, sizeof(mapped)))) {
+        struct dl_phdr_info copy = {0};
+        size_t copied = size < sizeof(copy) ? size : sizeof(copy);
+        memcpy(&copy, info, copied);
+        copy.dlpi_name = mapped;
+        return ctx->cb(&copy, copied, ctx->data);
     }
-    return ctx->cb(&copy, size, ctx->data);
+    return ctx->cb(info, size, ctx->data);
 }
 
 static int hook_dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *), void *data) {
@@ -2478,20 +2489,6 @@ static int hook_mknod(const char *path, mode_t mode, dev_t dev) {
 }
 
 /* readlink 语义：返回写入字节数（不含 NUL），缓冲不足时截断且不加 NUL。 */
-static int proc_view_fd_from_path(const char *path) {
-    static const char prefix[] = "/proc/self/fd/";
-    if (path == NULL || strncmp(path, prefix, sizeof(prefix) - 1) != 0) return -1;
-    const char *p = path + sizeof(prefix) - 1;
-    if (*p < '0' || *p > '9') return -1;
-    int fd = 0;
-    while (*p >= '0' && *p <= '9') {
-        if (fd > (INT_MAX - (*p - '0')) / 10) return -1;
-        fd = fd * 10 + (*p - '0');
-        p++;
-    }
-    return *p == '\0' ? fd : -1;
-}
-
 static ssize_t readlink_common(int dirfd, const char *path, char *buf, size_t size) {
     if (size == 0) {
         errno = EINVAL;
@@ -2500,25 +2497,6 @@ static ssize_t readlink_common(int dirfd, const char *path, char *buf, size_t si
     if (size > (size_t) SSIZE_MAX) {
         errno = EINVAL;
         return -1;
-    }
-    int tracked = proc_view_fd_from_path(path);
-    if (tracked >= 0) {
-        const char *label = proc_view_fd_label(tracked);
-        if (label != NULL) {
-            size_t len = strlen(label);
-            if (len > size) len = size;
-            if (buf == NULL) {
-                errno = EFAULT;
-                return -1;
-            }
-            int pfd[2];
-            if (pipe2(pfd, O_CLOEXEC) != 0) return -1;
-            ssize_t wr = write(pfd[1], label, len);
-            close(pfd[1]);
-            ssize_t rd = wr >= 0 ? read(pfd[0], buf, len) : -1;
-            close(pfd[0]);
-            return rd;
-        }
     }
     char tmp[CONTAINER_PATH_MAX];
     const char *p = redirect_path(path, tmp, sizeof(tmp));
@@ -2534,10 +2512,8 @@ static ssize_t readlink_common(int dirfd, const char *path, char *buf, size_t si
     }
     raw[n] = '\0';
     char out[PATH_MAX];
-    const char *final = raw;
-    if (reverse_path(raw, out, sizeof(out))) {
-        final = out;
-    }
+    const char *final = proc_view_fd_target_for(path, raw, (long) getpid());
+    if (final == NULL) final = reverse_path(raw, out, sizeof(out)) ? out : raw;
     size_t len = strlen(final);
     if (len > size) {
         len = size;
@@ -2546,13 +2522,13 @@ static ssize_t readlink_common(int dirfd, const char *path, char *buf, size_t si
     if (pipe2(pfd, O_CLOEXEC) != 0) {
         return -1;
     }
-    ssize_t wr = write(pfd[1], final, len);
+    /* Let the kernel validate the caller's output pointer, including PROT_NONE. */
+    ssize_t wr = TEMP_FAILURE_RETRY(write(pfd[1], final, len));
+    ssize_t rd = wr > 0 ? TEMP_FAILURE_RETRY(read(pfd[0], buf, (size_t) wr)) : wr;
+    int saved = errno;
     close(pfd[1]);
-    ssize_t rd = wr >= 0 ? read(pfd[0], buf, len) : -1;
     close(pfd[0]);
-    if (rd < 0) {
-        return -1;
-    }
+    if (rd < 0) errno = saved;
     return rd;
 }
 
@@ -2692,9 +2668,10 @@ static char *hook_realpath(const char *path, char *resolved) {
 }
 
 static void *hook_dlopen(const char *filename, int flags) {
+    const void *caller = __builtin_extract_return_addr(__builtin_return_address(0));
     char tmp[CONTAINER_PATH_MAX];
     const char *p = redirect_path(filename, tmp, sizeof(tmp));
-    void *handle = real_dlopen(p != NULL ? p : filename, flags);
+    void *handle = loader_dlopen(p != NULL ? p : filename, flags, caller);
     if (handle != NULL && patch_rescan_or_disable("dlopen") != 0) {
         dlclose(handle);
         errno = ENOEXEC;
@@ -2734,6 +2711,7 @@ static int hook_log_allowed(void) {
 
 static void *hook_android_dlopen_ext(const char *filename, int flags,
                                      const android_dlextinfo *extinfo) {
+    const void *caller = __builtin_extract_return_addr(__builtin_return_address(0));
     char tmp[PATH_MAX];
     const char *p = redirect_path(filename, tmp, sizeof(tmp));
     int has_fd = extinfo != NULL
@@ -2760,7 +2738,7 @@ static void *hook_android_dlopen_ext(const char *filename, int flags,
     /* An FD supplies the bytes and keeps its original linker name/offset. A namespace
      * selects a lookup scope, not a filename; redirect guest paths even in that mode. */
     const char *load_path = has_fd || p == NULL ? filename : p;
-    void *handle = real_android_dlopen_ext(load_path, flags, extinfo);
+    void *handle = loader_android_dlopen_ext(load_path, flags, extinfo, caller);
     if (handle != NULL && patch_rescan_or_disable(has_fd ? "dlopen_ext fd" : "dlopen_ext") != 0) {
         dlclose(handle);
         errno = ENOEXEC;
@@ -2947,9 +2925,22 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
         /* 注：SystemProperties.get 走 find+read_callback，本钩子只覆盖 __system_property_get。 */
         real_dl_iterate_phdr = (int (*)(int (*)(struct dl_phdr_info *, size_t, void *), void *))
                 dlsym(RTLD_DEFAULT, "dl_iterate_phdr");
-        real_dlopen = (void *(*)(const char *, int)) dlsym(RTLD_DEFAULT, "dlopen");
-        real_android_dlopen_ext = (void *(*)(const char *, int, const android_dlextinfo *))
-                dlsym(RTLD_DEFAULT, "android_dlopen_ext");
+        /* The public libdl wrappers derive the namespace from their return PC.
+         * Pass the original caller to the same linker entry points explicitly. */
+        loader_dlopen = (void *(*)(const char *, int, const void *))
+                dlsym(RTLD_DEFAULT, "__loader_dlopen");
+        loader_android_dlopen_ext = (void *(*)(const char *, int, const android_dlextinfo *, const void *))
+                dlsym(RTLD_DEFAULT, "__loader_android_dlopen_ext");
+        if (loader_dlopen == NULL || loader_android_dlopen_ext == NULL) {
+            /* On isolated classloaders the linker may only be visible as a
+             * dependency of libdl, not in the RTLD_DEFAULT search group. */
+            void *libdl = dlopen("libdl.so", RTLD_NOW | RTLD_NOLOAD);
+            if (libdl != NULL) {
+                loader_dlopen = dlsym(libdl, "__loader_dlopen");
+                loader_android_dlopen_ext = dlsym(libdl, "__loader_android_dlopen_ext");
+                dlclose(libdl);
+            }
+        }
         real_execve = (int (*)(const char *, char *const[], char *const[]))
                 dlsym(RTLD_DEFAULT, "execve");
         real_realpath = (char *(*)(const char *, char *)) dlsym(RTLD_DEFAULT, "realpath");
@@ -2958,8 +2949,9 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
         real_fchmodat = (int (*)(int, const char *, mode_t, int))
                 dlsym(RTLD_DEFAULT, "fchmodat");
         real_opendir = (DIR *(*)(const char *)) dlsym(RTLD_DEFAULT, "opendir");
-        if (real_dlopen == NULL || real_android_dlopen_ext == NULL || real_execve == NULL || real_realpath == NULL
-                || real_opendir == NULL) {
+        if (loader_dlopen == NULL || loader_android_dlopen_ext == NULL
+                || real_dl_iterate_phdr == NULL || real_execve == NULL
+                || real_realpath == NULL || real_opendir == NULL) {
             LOGE("io_hook missing real function pointers");
             g_install_state = 0;
             pthread_cond_broadcast(&g_install_cv);
@@ -2990,6 +2982,11 @@ static jboolean install_paths(JNIEnv *env, jstring host_root, jstring guest_pkg,
     }
     LOGI("io_hook installed page=%zu root=%s guest=%s failed=0",
          g_page_size, g_host_root, pkg);
+    if (seccomp_path_requested()) {
+        int rc = seccomp_path_start();
+        int error = rc == 0 ? 0 : errno;
+        LOGI("L2_SECCOMP trap=%s errno=%d", rc == 0 ? "ok" : "unavailable", error);
+    }
     return JNI_TRUE;
 }
 
