@@ -306,3 +306,33 @@ Java_com_elegy_container_core_NativeIo_nativeClockProbe(JNIEnv *env, jclass claz
              virt, real, (virt - real) / 1000000LL);
     return (*env)->NewStringUTF(env, out);
 }
+
+extern int container_art_probe_pair(void *, void *, int *, unsigned long *, unsigned long *, int);
+
+JNIEXPORT jstring JNICALL
+Java_com_elegy_container_core_NativeIo_nativeArtPairProbe(JNIEnv *env, jclass c,
+                                                          jobject cold, jobject hot) {
+    (void) c;
+    static void *(*resolve)(JNIEnv *, jobject) = NULL;
+    (void) resolve;
+    void *a = NULL, *b = NULL;
+    jclass mc = cold != NULL ? (*env)->GetObjectClass(env, cold) : NULL;
+    if (mc != NULL) {
+        jfieldID fid = (*env)->GetFieldID(env, mc, "artMethod", "J");
+        if (fid != NULL) a = (void *) (uintptr_t) (*env)->GetLongField(env, cold, fid);
+    }
+    if (hot != NULL) {
+        jclass hc = (*env)->GetObjectClass(env, hot);
+        jfieldID fid = (*env)->GetFieldID(env, hc, "artMethod", "J");
+        if (fid != NULL) b = (void *) (uintptr_t) (*env)->GetLongField(env, hot, fid);
+    }
+    int off = -1;
+    unsigned long cv[8], hv[8];
+    int n = container_art_probe_pair(a, b, &off, cv, hv, 8);
+    char out[512];
+    int pos = snprintf(out, sizeof(out), "found=%d entry_off=%d", n, off);
+    for (int i = 0; i < n && pos < (int) sizeof(out); i++) {
+        pos += snprintf(out + pos, sizeof(out) - pos, " [%lu/%lu]", cv[i], hv[i]);
+    }
+    return (*env)->NewStringUTF(env, out);
+}

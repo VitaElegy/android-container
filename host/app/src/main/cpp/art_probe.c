@@ -71,3 +71,38 @@ int container_art_probe(void *method, int *offsets, unsigned long *vals, int cap
     }
     return found;
 }
+
+static int safe_words(void *method, uintptr_t *words) {
+    if (method == NULL) return 0;
+    struct iovec local = {words, 8 * sizeof(uintptr_t)};
+    struct iovec remote = {method, 8 * sizeof(uintptr_t)};
+    ssize_t got = process_vm_readv(getpid(), &local, 1, &remote, 1, 0);
+    return got == (ssize_t) (8 * sizeof(uintptr_t));
+}
+
+int container_art_probe_pair(void *cold, void *hot, int *entry_off,
+                             unsigned long *cold_v, unsigned long *hot_v, int cap) {
+    uintptr_t a[8], b[8];
+    if (!safe_words(cold, a) || !safe_words(hot, b)) return -1;
+    exec_range ranges[256];
+    int n = load_exec_ranges(ranges, 256);
+    if (n <= 0) return -2;
+    int in_exec_a[8] = {0}, in_exec_b[8] = {0};
+    for (int i = 0; i < 8; i++) {
+        for (int r = 0; r < n; r++) {
+            if (a[i] >= ranges[r].start && a[i] < ranges[r].end) in_exec_a[i] = 1;
+            if (b[i] >= ranges[r].start && b[i] < ranges[r].end) in_exec_b[i] = 1;
+        }
+    }
+    *entry_off = -1;
+    int found = 0;
+    for (int i = 0; i < 8 && found < cap; i++) {
+        if (in_exec_a[i] && in_exec_b[i]) {
+            cold_v[found] = (unsigned long) a[i];
+            hot_v[found] = (unsigned long) b[i];
+            if (*entry_off < 0 && a[i] != b[i]) *entry_off = i;
+            found++;
+        }
+    }
+    return found;
+}

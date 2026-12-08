@@ -373,6 +373,21 @@ public final class GuestLoader {
             Application app = instantiateApplication(at, lp, cl, ai, instr, appCtx);
             rt.app = app;
             try {
+                Class<?> sp = Class.forName("android.os.SystemProperties");
+                java.lang.reflect.Method get = sp.getDeclaredMethod("get", String.class);
+                get.setAccessible(true);
+                if ("1".equals(get.invoke(null, "debug.container.art_probe"))) {
+                    Class<?> targets = cl.loadClass("com.elegy.guestapp.ArtTargets");
+                    java.lang.reflect.Method cold = targets.getDeclaredMethod("cold");
+                    java.lang.reflect.Method hot = targets.getDeclaredMethod("hot");
+                    for (int i = 0; i < 50000; i++) hot.invoke(null);
+                    log("ART_PAIR " + com.elegy.container.core.NativeIo.nativeArtPairProbe(
+                            cold, hot));
+                }
+            } catch (Throwable t) {
+                log("ART_PAIR_FAIL " + t);
+            }
+            try {
                 Class<?> hookTarget = cl.loadClass("com.elegy.guestapp.HookTarget");
                 log("HOOK_REGISTER ok="
                         + com.elegy.container.core.NativeIo.nativeRegisterHookTarget(hookTarget));
