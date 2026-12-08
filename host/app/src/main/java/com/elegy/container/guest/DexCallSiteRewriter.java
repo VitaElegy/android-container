@@ -1,6 +1,7 @@
 package com.elegy.container.guest;
 
 import com.android.tools.smali.dexlib2.Opcode;
+import com.android.tools.smali.dexlib2.formatter.DexFormatter;
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile;
 import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.Method;
@@ -91,6 +92,12 @@ final class DexCallSiteRewriter {
             target = bridge == null ? null
                     : new ImmutableMethodReference(bridge, bridgeName, staticParams, result);
         }
+
+        String cacheIdentity() {
+            DexFormatter formatter = DexFormatter.INSTANCE;
+            return formatter.getMethodDescriptor(source) + "\n" + opcode.name() + "\n"
+                    + (target == null ? "caller-local-thunk" : formatter.getMethodDescriptor(target));
+        }
     }
 
     static final class Result {
@@ -122,7 +129,7 @@ final class DexCallSiteRewriter {
         if (redirects.isEmpty()) return new Result(input, 0, 0);
         ByteBuffer view = input.slice();
         int version = DexCallSiteScanner.version(view);
-        if (version != 35 && version != 37 && version != 38 && version != 39 && version != 40) {
+        if (!supportsVersion(version)) {
             // 041 is an experimental multi-DEX container, not a standalone APK DEX.
             return new Result(input, 0, version);
         }
@@ -227,6 +234,10 @@ final class DexCallSiteRewriter {
             rewritten.put(output, 0, data.getSize()).flip();
         }
         return new Result(rewritten, sites, 0, false, tagCounts);
+    }
+
+    static boolean supportsVersion(int version) {
+        return version == 35 || version == 37 || version == 38 || version == 39 || version == 40;
     }
 
     private ClassDef rewriteClass(ClassDef cls) {
