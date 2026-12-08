@@ -330,6 +330,7 @@ final class GuestCamera2 {
         final WeakReference<ImageReader> reader;
         boolean owned;
         boolean pending;
+        int drained;
         Output output;
         long firstTimestamp;
 
@@ -352,6 +353,10 @@ final class GuestCamera2 {
             reader.setOnImageAvailableListener(callback == null ? null : r -> {
                 synchronized (LOCK) {
                     if (state.owned && !state.pending) return;
+                    if (!state.owned && state.drained > 0) {
+                        state.drained--;
+                        return;
+                    }
                 }
                 callback.onImageAvailable(r);
             }, handler);
@@ -435,6 +440,7 @@ final class GuestCamera2 {
                 reader.output = this;
                 reader.owned = true;
                 reader.pending = false;
+                reader.drained = 0;
                 reader.firstTimestamp = SystemClock.elapsedRealtimeNanos();
             }
         }
@@ -491,6 +497,7 @@ final class GuestCamera2 {
                     if (target != null) {
                         try (Image unread = target.acquireNextImage()) {
                             // One outstanding writer buffer at most. Images already acquired belong to the guest.
+                            if (unread != null) reader.drained++;
                         } catch (IllegalStateException ignored) {
                             // The reader may already be closed or at its own acquired-image limit.
                         }
