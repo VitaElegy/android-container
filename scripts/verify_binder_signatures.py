@@ -182,6 +182,7 @@ def main():
     ap.add_argument("--logcat")
     ap.add_argument("--require", action="append", default=[])
     ap.add_argument("--run-id", default="")
+    ap.add_argument("--expect-pid", action="append", default=[])
     args = ap.parse_args()
 
     table, errors = parse(TABLE.read_text(encoding="utf-8"))
@@ -197,7 +198,7 @@ def main():
             print(f"FAIL logcat missing: {p}", file=sys.stderr)
             return 2
         errs = check_log(p.read_text(encoding="utf-8", errors="replace"), table,
-                         tuple(args.require), args.run_id)
+                         tuple(args.require), args.run_id, tuple(args.expect_pid))
         for e in errs:
             print(f"FAIL {e}", file=sys.stderr)
         return 1 if errs else 0

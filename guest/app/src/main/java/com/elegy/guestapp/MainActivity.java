@@ -287,6 +287,27 @@ public class MainActivity extends Activity {
                 }
             }, android.content.Context.BIND_AUTO_CREATE);
             Log.i("GuestApp", "GUEST_DISABLED_BIND ret=" + disabledRet);
+            // 探针 D：:dispatch 进程从未启动过，用于命中乐观异步派发路径。
+            final android.content.Intent dispatch = new android.content.Intent();
+            dispatch.setClassName(getPackageName(), "com.elegy.guestapp.GuestDispatchService");
+            boolean dispatchRet = bindService(dispatch, new android.content.ServiceConnection() {
+                @Override
+                public void onServiceConnected(android.content.ComponentName name,
+                                               android.os.IBinder service) {
+                    Log.i("GuestApp", "GUEST_DISPATCH_CONNECTED_UNEXPECTED name=" + name);
+                }
+
+                @Override
+                public void onServiceDisconnected(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_DISPATCH_DISCONNECTED name=" + name);
+                }
+
+                @Override
+                public void onBindingDied(android.content.ComponentName name) {
+                    Log.i("GuestApp", "GUEST_DISPATCH_BINDING_DIED name=" + name);
+                }
+            }, android.content.Context.BIND_AUTO_CREATE);
+            Log.i("GuestApp", "GUEST_DISPATCH_BIND ret=" + dispatchRet);
 
             // 探针 C：跨进程（:remote）服务，保持连接；宿主脚本杀该进程后
             // 应回调 onServiceDisconnected（而不是 onBindingDied）。

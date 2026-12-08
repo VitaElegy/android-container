@@ -574,6 +574,11 @@ final class ActivityManagerProxy implements InvocationHandler {
         trackPending(connection, 1);
         SERVICE_EXECUTOR.execute(() -> {
             try {
+                // 设备门禁专用：debug.container.force_dispatch_fail=1 时在派发前失败，
+                // 触发下面的 connected(name, null, true) 失败回调（onBindingDied）。
+                if (optimistic && com.elegy.container.debug.TestHooks.forceDispatchFailure()) {
+                    throw new IllegalStateException("injected dispatch failure");
+                }
                 if (target != null) {
                     Bundle receipt = mRt.ensureProcessInfo(process);
                     Intent stub = receipt == null ? null : serviceStub((Intent) args[intentIndex], target, receipt);
@@ -596,9 +601,8 @@ final class ActivityManagerProxy implements InvocationHandler {
                     // 乐观派发失败没有等价的框架回调。connected(null, dead=true) 在
                     // Android 16 LoadedApk 中落到 onBindingDied，不是 onServiceDisconnected
                     // （后者只用于已建立连接的断开）。null+false 才是 onNullBinding。
-                    boolean delivered = BinderSignatures.call(connection,
-                            "android.app.IServiceConnection", "connected",
-                            new ComponentName(mRt.pkg, target.name), null, Boolean.TRUE);
+                    boolean delivered = BinderSignatures.serviceConnected(connection,
+                            new ComponentName(mRt.pkg, target.name), true);
                     Log.w(TAG, "SERVICE_DISPATCH_FAIL " + method.getName()
                             + " callback=" + (delivered ? "bindingDied" : "dropped"));
                 }

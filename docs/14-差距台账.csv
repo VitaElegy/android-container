@@ -1,6 +1,6 @@
 ﻿ID,类别,证据级别,源码事实/语义,缺口或待验证,计划动作,优先级,状态,门禁
-BASE,基线,A1,main@c9ed867; API36 设备 <serial>; 4KiB; WebView 152.0.7977.64,各门禁 env.txt 记录 APK SHA,-,-,已记录,-
-B1,v0.8 主线,A1/A2/B,"connected 三参 :592-603；组件未解析返回 0 :515-518,631-633；AOSP 8/15/16 均三参",G2.1-f 真实 framework descriptor 对账未触发；G2.1-e 未验证；G2.1-c 仅覆盖不存在组件,回调语义已拆 5 场景；签名表 3 参；自测与 framework 日志分离,P0,a/b/c/d 已验证（142130）；e/f 未验证,G2.1-a~f
+BASE,基线,A1,main@27c284f…; API36 设备 <serial>; 4KiB; WebView 152.0.7977.64,各门禁 env.txt 记录 APK SHA,-,-,已记录,-
+B1,v0.8 主线,A1/A2/B,"connected 三参 :592-603；组件未解析返回 0 :515-518,631-633；AOSP 8/15/16 均三参",G2.1-f 真实 framework descriptor 对账未触发；G2.1-e 未验证；G2.1-c 仅覆盖不存在组件,回调语义已拆 5 场景；签名表 3 参；自测与 framework 日志分离,P0,a/b/c/d/e/f 已验证（142130/144749）,G2.1-a~f
 W1,v0.8 主线,A1/A2,"后缀按 (pkg,process)；数据根仍宿主目录",同槽复用仅 slot 0 一次；目录锁竞争未单独构造,不同槽基线 + 同槽复用已验证,P0,a~f 已验证（142717/141306/143910）；g 目录锁竞争对照未验证,G2.2-a~g
 R1,v0.8 主线,A1/B,外部显式 Intent 指向未安装组件不可达；进程内 resolveGuestActivity :498-513,缺宿主 exported 入口与白名单路由,LinkEntryActivity + RouteTable + caller 透传,P0,未验证,G2.3-a~c
 P1,v0.8 主线,A1/B,requestCode 原样透传；身份 identifier :491-496；AOSP Key 含 requestCode,fill-in/mutable/immutable/跨槽/NO_CREATE 未验证,语义验证优先，必要时按 fillIn 重建壳层,P0,未验证,G2.4-a~d

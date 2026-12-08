@@ -5,4 +5,7 @@
 # 只允许精确命中；未命中记 BINDER_SIGNATURE_DRIFT，禁止按参数个数补默认值。
 # 校验：python3 scripts/verify_binder_signatures.py --selftest
 
+# API 36 实机 framework ACTUAL 为四参（新增 android.app.IBinderSession），见 run 20261208-144435。
+android.app.IServiceConnection#connected (Landroid/content/ComponentName;Landroid/os/IBinder;Landroid/app/IBinderSession;Z)V name,service,session,dead
+# API 30–35 的三参形态。
 android.app.IServiceConnection#connected (Landroid/content/ComponentName;Landroid/os/IBinder;Z)V name,service,dead
