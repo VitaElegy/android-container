@@ -210,7 +210,7 @@ public final class GuestLoader {
                     && ("com.elegy.guestapp".equals(pkg) || "com.elegy.guestapp2".equals(pkg));
             GuestDexAdapters.rewrite(dexBuffers, PolicyDexRules.create(config.payload(), policyProbe),
                     hostCtx.getCacheDir(), new File(dataDir, "dex_cache"), verifiedDigest,
-                    allAdapters, hasCustomPolicy);
+                    config, allAdapters, hasCustomPolicy);
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
                     resourceParent);

@@ -5,6 +5,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import com.elegy.container.core.DebugFlags;
+import com.elegy.container.core.VirtualConfiguration;
 
 import java.io.File;
 import java.io.IOException;
@@ -55,7 +56,8 @@ final class GuestDexAdapters {
 
     static void rewrite(List<ByteBuffer> buffers, DexCallSiteRewriter policy,
                         File tempDir, File cacheRoot, String verifiedDigest,
-                        boolean allAdapters, boolean hasCustomPolicy) throws IOException {
+                        VirtualConfiguration config, boolean allAdapters,
+                        boolean hasCustomPolicy) throws IOException {
         long started = SystemClock.elapsedRealtime();
         List<Adapter> all = adapters(policy);
         long[] counts = new long[all.size()];
@@ -64,7 +66,7 @@ final class GuestDexAdapters {
         Map<DexCallSiteRewriter.Rule, String> ruleTags = new LinkedHashMap<>();
         Set<Object> seenSources = new HashSet<>();
         for (Adapter adapter : all) {
-            if (!isEnabled(adapter.name(), allAdapters, hasCustomPolicy)) continue;
+            if (!isEnabled(adapter.name(), config, allAdapters, hasCustomPolicy)) continue;
             for (DexCallSiteRewriter.Rule rule : adapter.rewriter().rules()) {
                 if (seenSources.add(rule.source)) {
                     mergedRules.add(rule);
@@ -376,14 +378,21 @@ final class GuestDexAdapters {
         }
     }
 
-    private static boolean isEnabled(String name, boolean allAdapters, boolean hasCustomPolicy) {
+    private static boolean isEnabled(String name, VirtualConfiguration config,
+                                     boolean allAdapters, boolean hasCustomPolicy) {
         if (allAdapters) return true;
         return switch (name) {
-            case "sensor" -> DebugFlags.on("debug.container.sensor");
-            case "audio" -> DebugFlags.on("debug.container.audio") || DebugFlags.on("debug.container.audio_probe");
-            case "camera" -> DebugFlags.on("debug.container.camera") || DebugFlags.on("debug.container.camera_probe");
+            case "sensor" -> DebugFlags.on("debug.container.sensor")
+                    || (config != null && config.sensorEnabled());
+            case "audio" -> DebugFlags.on("debug.container.audio")
+                    || DebugFlags.on("debug.container.audio_probe")
+                    || (config != null && config.audioEnabled());
+            case "camera" -> DebugFlags.on("debug.container.camera")
+                    || DebugFlags.on("debug.container.camera_probe")
+                    || (config != null && config.cameraEnabled());
             case "policy" -> hasCustomPolicy || DebugFlags.on("debug.container.policy")
-                    || DebugFlags.on("debug.container.l3l5_probe");
+                    || DebugFlags.on("debug.container.l3l5_probe")
+                    || (config != null && config.policyEnabled());
             case "identity" -> true;
             default -> false;
         };
