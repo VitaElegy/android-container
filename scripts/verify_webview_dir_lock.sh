@@ -29,15 +29,8 @@ run_mode() {
 }
 run_mode diff "$OUT/diff.log"
 run_mode same "$OUT/same.log"
-fail=0
-DIFF_N=0 SAME_N=0
-DIFF_N=$(grep -c "WV_INIT case=diff-.* ok=true" "$OUT/diff.log" 2>/dev/null | head -1)
-SAME_N=$(grep -c "WV_INIT case=same-.* ok=true" "$OUT/same.log" 2>/dev/null | head -1)
-if [ "$DIFF_N" -eq 2 ]; then echo "PASS  diff both initialized"; else echo "FAIL  diff ok=$DIFF_N"; fail=1; fi
-echo "same ok=$SAME_N"
-if [ "$SAME_N" -gt 1 ]; then echo "FAIL  same-dir both succeeded"; fail=1;
-elif [ "$SAME_N" -eq 1 ]; then echo "PASS  same-dir rejected one process";
-else echo "FAIL  same-dir no successful init"; fail=1; fi
-echo "exit=$fail" >> "$OUT/meta.txt"
+python3 "$ROOT/scripts/verify_webview_dirlock.py" --diff "$OUT/diff.log" --same "$OUT/same.log" | tee "$OUT/assert.txt"
+RC=${PIPESTATUS[0]}
+echo "exit=$RC" >> "$OUT/meta.txt"
 echo "artifacts=$OUT"
-exit "$fail"
+exit "$RC"

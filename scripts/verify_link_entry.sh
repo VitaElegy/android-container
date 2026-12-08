@@ -40,6 +40,12 @@ grep -q "LINK_ENTRY host=guest" "$OUT/log.txt" || die "no LINK_ENTRY"
 grep -q "GUEST_LINK uri=elegy://guest/open?x=1" "$OUT/log.txt" || die "no GUEST_LINK uri"
 grep -q "load=true launch=true" "$OUT/log.txt" || die "load/launch not both true"
 
+$ADB shell am start -W -a android.intent.action.VIEW -d "elegy://guest2/open?x=2" > "$OUT/am_guest2.txt" 2>&1 || die "guest2 am start"
+sleep 15
+$ADB logcat -d -s Container:I GuestApp:I AndroidRuntime:E > "$OUT/log2.txt" 2>&1 || die logcat2
+grep -q "LINK_ENTRY host=guest2 pkg=com.elegy.guestapp2" "$OUT/log2.txt" || die "no guest2 LINK_ENTRY"
+grep -q "GUEST_LINK uri=elegy://guest2/open?x=2" "$OUT/log2.txt" || die "no guest2 GUEST_LINK"
+
 NEG="$($ADB shell am start -a android.intent.action.VIEW -d "elegy://unknown/x" 2>&1)"
 echo "$NEG" > "$OUT/am_negative.txt"
 if ! echo "$NEG" | grep -qiE "Error|Exception|not found"; then die "unknown host accepted"; fi
