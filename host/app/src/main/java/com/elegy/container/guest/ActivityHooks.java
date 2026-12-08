@@ -6,7 +6,9 @@ import com.elegy.container.diag.DiagStage;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.os.Build;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Message;
 import android.util.Log;
 
@@ -19,7 +21,10 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 槽位进程内的 ActivityThread 接线：
@@ -33,6 +38,7 @@ public final class ActivityHooks {
     private static final String TAG = "Container";
     private static final int EXECUTE_TRANSACTION = 159;
     private static final String LAI = "android.app.servertransaction.LaunchActivityItem";
+    private static final String RELAUNCH = "android.app.servertransaction.ActivityRelaunchItem";
     private static final String NEW_INTENT =
             "android.app.servertransaction.NewIntentItem";
 
@@ -274,19 +280,22 @@ public final class ActivityHooks {
         stub.removeExtra("_c_gen");
     }
 
-    private static android.os.IBinder activityToken(Object transaction, Object item) throws Exception {
+    private static IBinder activityToken(Object transaction, Object item) throws Exception {
         try {
-            return (android.os.IBinder) HiddenApi.call(item, null, "getActivityToken", new Class<?>[0]);
+            return (IBinder) HiddenApi.call(item, null, "getActivityToken", new Class<?>[0]);
         } catch (NoSuchMethodException ignored) {
             // On older releases the token belongs to ClientTransaction, not each item.
-            return (android.os.IBinder) HiddenApi.call(transaction, null, "getActivityToken", new Class<?>[0]);
+            return (IBinder) HiddenApi.call(transaction, null, "getActivityToken", new Class<?>[0]);
         }
     }
 
-    private static boolean sameActivity(Object at, Object transaction, Object item, ComponentName target) {
+    private static boolean sameActivity(Object at, Object transaction, Object item, ComponentName target,
+                                        Map<IBinder, ComponentName> launches) {
         try {
-            android.os.IBinder token = activityToken(transaction, item);
+            IBinder token = activityToken(transaction, item);
             if (token == null) return false;
+            ComponentName launching = launches.get(token);
+            if (launching != null) return launching.equals(target);
             android.app.Activity activity = (android.app.Activity) HiddenApi.call(
                     at, null, "getActivity", new Class<?>[]{android.os.IBinder.class}, token);
             return activity != null && target.equals(activity.getComponentName());
@@ -337,153 +346,164 @@ public final class ActivityHooks {
             return;
         }
         // 复制一份迭代：若 items 就是事务内部列表，边遍历边移除必触发 CME。
-        List<?> snapshotItems = new ArrayList<>(items);
-        for (Object item : snapshotItems) {
-            if (item == null) {
-                continue;
-            }
-            if (NEW_INTENT.equals(item.getClass().getName())) {
-                int mutated = 0;
-                int passthrough = 0;
-                int removed = 0;
-                for (Class<?> c = item.getClass(); c != null && mutated + passthrough == 0; c = c.getSuperclass()) {
-                    for (Field lf : c.getDeclaredFields()) {
-                        if (!java.util.List.class.isAssignableFrom(lf.getType())) {
-                            continue;
-                        }
-                        lf.setAccessible(true);
-                        java.util.List<?> list = (java.util.List<?>) lf.get(item);
-                        if (list == null) {
-                            continue;
-                        }
-                        java.util.Iterator<?> it = list.iterator();
-                        while (it.hasNext()) {
-                            Object o = it.next();
-                            Intent stub = intentOf(o);
-                            ComponentName component = stub == null ? null : stub.getComponent();
-                            if (stub != null && (component == null || !rt.hostPkg.equals(component.getPackageName())
-                                    || !component.getClassName().startsWith(rt.hostPkg + ".stub.slot."))) {
-                                // Genuine platform deliveries (including URI grants) are
-                                // already addressed by the transaction's Activity token.
-                                passthrough++;
-                                continue;
-                            }
-                            Intent real = resolveStub(rt, stub);
-                            boolean needsSameActivity = component != null &&
-                                    (stub.getBooleanExtra("_c_cross_guest", false)
-                                     || ActivityStubPool.isSingleTask(rt.hostPkg, rt.slot, component.getClassName())
-                                     || (stub.getFlags() & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0);
-                            if (real != null && (!needsSameActivity
-                                    || sameActivity(at, ct, item, real.getComponent()))) {
-                                mutateStub(stub, real);
-                                mutated++;
-                            } else {
-                                it.remove();
-                                removed++;
-                            }
-                        }
+        Map<IBinder, ComponentName> launches = new HashMap<>();
+        for (Object item : new ArrayList<>(items)) {
+            if (item == null) continue;
+            try {
+                String type = item.getClass().getName();
+                if (LAI.equals(type)) {
+                    ComponentName target = decodeLaunch(at, ct, item, rt);
+                    if (target != null) {
+                        IBinder token = activityToken(ct, item);
+                        if (token != null) launches.put(token, target);
+                    }
+                    List<?> pending = (List<?>) HiddenApi.getField(item, "mPendingNewIntents");
+                    decodeIntentList(at, rt, ct, item, pending, launches, target == null);
+                } else if (RELAUNCH.equals(type)) {
+                    List<?> pending = (List<?>) HiddenApi.getField(item, "mPendingNewIntents");
+                    decodeIntentList(at, rt, ct, item, pending, launches, false);
+                    // preExecute may have merged another relaunch's queue into this record.
+                    Object record = HiddenApi.getField(item, "mActivityClientRecord");
+                    if (record != null) {
+                        List<?> merged = (List<?>) HiddenApi.getField(record, "pendingIntents");
+                        if (merged != pending) decodeIntentList(at, rt, ct, item, merged, launches, false);
+                    }
+                } else if (NEW_INTENT.equals(type)) {
+                    List<?> intents = (List<?>) HiddenApi.getField(item, "mIntents");
+                    if (!decodeIntentList(at, rt, ct, item, intents, launches, false)) {
+                        removeTransactionCallback(ct, items, item);
                     }
                 }
-                // 整项无效（没有任何可解析的意图）时，必须把 NewIntentItem 本身从
-                // ClientTransaction 回调列表移除，绝不只清空内部 Intent 后留在事务里。
-                boolean dropped = false;
-                if (mutated + passthrough == 0) {
-                    dropped = removeTransactionCallback(ct, items, item);
-                } else if (mutated != 0) {
-                    DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "NEW_INTENT_DECODE", "count=" + mutated, true);
-                    DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
-                }
-                GuestRuntime.log("NEW_INTENT_MUTATED count=" + mutated
-                        + " passthrough=" + passthrough + " removed=" + removed + " dropped=" + dropped);
-                continue;
+            } catch (Exception | LinkageError e) {
+                recordDecodeFailure(rt, e);
+                Log.e(TAG, "ACTIVITY_DECODE_FAIL " + item.getClass().getName(), e);
             }
-            if (!LAI.equals(item.getClass().getName())) {
-                continue;
-            }
-            ActivityInfo info = (ActivityInfo) HiddenApi.getField(item, "mInfo");
-            Intent stubIntent = (Intent) HiddenApi.getField(item, "mIntent");
-            if (info == null || !rt.hostPkg.equals(info.packageName)) {
-                continue;
-            }
-            DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", "解析占坑 Activity", true);
-            if (!verifyTarget(rt, stubIntent)) {
-                DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", "目标身份校验失败", false);
-                continue;
-            }
-            if (!info.name.equals(stubIntent.getComponent().getClassName())) continue;
-            if (stubIntent.getStringExtra("_c_cls") != null) {
-                // Tokenless remote launches use the same decoder as onNewIntent.
-                // Only replace the payload/info, leaving the Activity token and
-                // Android's result routing to the original caller untouched.
-                Intent real = resolveVerifiedStub(rt, stubIntent);
-                if (real == null) continue;
-                ActivityInfo remoteInfo = rt.findActivity(real.getComponent());
-                if (remoteInfo == null) continue;
-                HiddenApi.setField(item, "mIntent", real);
-                HiddenApi.setField(item, "mInfo", remoteInfo);
-                boolean rec = patchLaunchingRecord(at, ct, item, rt, real, remoteInfo);
-                DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", remoteInfo.name, true);
-                DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
-                GuestRuntime.log("REMOTE_DECODE stub=" + info.name
-                        + " -> " + remoteInfo.name + " proc=" + rt.ai.processName
-                        + " record=" + rec);
-                continue;
-            }
-            String token = stubIntent != null ? stubIntent.getStringExtra("_c_token") : null;
-            int reqGen2 = stubIntent != null ? stubIntent.getIntExtra("_c_gen", 0) : 0;
-            // 先完成全部校验（实际槽号/目标进程/目标代次，见 verifyTarget + 此处代次），
-            // _c_gen 缺失或非正数同样拒绝；拒绝分支绝不先 take/drop。
-            if (reqGen2 <= 0 || rt.generation != reqGen2) {
-                GuestRuntime.log("ACTIVITY_GEN_REJECT req=" + reqGen2
-                        + " current=" + rt.generation);
-                continue;
-            }
-            Intent real = rt.take(token);
-            if (real == null && stubIntent != null
-                    && stubIntent.getStringExtra("_c_fb_cls") != null) {
-                // 进程重启后 token 表丢失：用 fallback 组件还原
-                real = new Intent();
-                real.setClassName(stubIntent.getStringExtra("_c_fb_pkg"),
-                        stubIntent.getStringExtra("_c_fb_cls"));
-                String fa = stubIntent.getStringExtra("_c_action");
-                if (fa != null) {
-                    real.setAction(fa);
-                }
-                if (real.getAction() == null) {
-                    real.setAction(stubIntent.getAction());
-                }
-                real.setFlags(stubIntent.hasExtra("_c_flags")
-                        ? stubIntent.getIntExtra("_c_flags", 0) : stubIntent.getFlags());
-                copyPayload(rt, stubIntent, real);
-                GuestRuntime.log("ACTIVITY_FALLBACK token=" + token
-                        + " -> " + real.getComponent());
-            }
-            ActivityInfo guest = real != null
-                    ? rt.findActivity(real.getComponent()) : rt.launcherActivity();
-            if (guest == null) {
-                recordDecodeFailure(rt, new IllegalStateException("找不到目标 Activity"));
-                Log.w(TAG, "ACTIVITY_DECODE no guest activity for token=" + token);
-                continue;
-            }
-            if (real == null) {
-                real = new Intent();
-                real.setComponent(new ComponentName(rt.pkg, guest.name));
-            }
-            HiddenApi.setField(item, "mIntent", real);
-            HiddenApi.setField(item, "mInfo", guest);
-            rt.topActivityClass = guest.name;
-            // API<=33：preExecute 在 scheduleTransaction() 里已按壳信息建好 ActivityClientRecord，
-            // 光改 item 不够，必须同步改 mLaunchingActivities 里的记录。
-            boolean record = patchLaunchingRecord(at, ct, item, rt, real, guest);
-            DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", guest.name, true);
-            DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
-            GuestRuntime.log("ACTIVITY_DECODE stub=" + info.name + " token=" + token
-                    + " -> " + guest.name + " record=" + record + " intent=" + real);
         }
+    }
+
+    private static boolean decodeIntentList(Object at, GuestRuntime rt, Object ct, Object item, List<?> list,
+                                            Map<IBinder, ComponentName> launches, boolean rejectStubs) {
+        if (list == null || list.isEmpty()) return false;
+        int mutated = 0;
+        for (Iterator<?> it = list.iterator(); it.hasNext();) {
+            Object entry = it.next();
+            try {
+                Intent stub = intentOf(entry);
+                ComponentName component = stub == null ? null : stub.getComponent();
+                if (stub != null && (component == null || !rt.hostPkg.equals(component.getPackageName())
+                        || !component.getClassName().startsWith(rt.hostPkg + ".stub.slot."))) {
+                    continue; // Genuine platform delivery, already addressed by the Activity token.
+                }
+                Intent real = rejectStubs ? null : resolveStub(rt, stub);
+                if (real != null) {
+                    boolean fenced = stub.getBooleanExtra("_c_cross_guest", false)
+                            || ActivityStubPool.isSingleTask(rt.hostPkg, rt.slot, component.getClassName())
+                            || (stub.getFlags() & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0;
+                    if (!fenced || sameActivity(at, ct, item, real.getComponent(), launches)) {
+                        mutateStub(stub, real); // Keep the framework's ReferrerIntent and its referrer.
+                        mutated++;
+                        continue;
+                    }
+                }
+            } catch (RuntimeException e) {
+                recordDecodeFailure(rt, e);
+            }
+            it.remove();
+        }
+        if (mutated != 0) {
+            DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "NEW_INTENT_DECODE", "count=" + mutated, true);
+            DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
+            GuestRuntime.log("NEW_INTENT_MUTATED count=" + mutated);
+        }
+        return !list.isEmpty();
+    }
+
+    private static ComponentName decodeLaunch(Object at, Object ct, Object item, GuestRuntime rt) throws Exception {
+        ActivityInfo info = (ActivityInfo) HiddenApi.getField(item, "mInfo");
+        Intent stubIntent = (Intent) HiddenApi.getField(item, "mIntent");
+        if (info == null || !rt.hostPkg.equals(info.packageName)) {
+            return null;
+        }
+        DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", "解析占坑 Activity", true);
+        if (!verifyTarget(rt, stubIntent)) {
+            DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", "目标身份校验失败", false);
+            return null;
+        }
+        if (!info.name.equals(stubIntent.getComponent().getClassName())) return null;
+        if (stubIntent.getStringExtra("_c_cls") != null) {
+            // Tokenless remote launches use the same decoder as onNewIntent.
+            // Only replace the payload/info, leaving the Activity token and
+            // Android's result routing to the original caller untouched.
+            Intent real = resolveVerifiedStub(rt, stubIntent);
+            if (real == null) return null;
+            ActivityInfo remoteInfo = rt.findActivity(real.getComponent());
+            if (remoteInfo == null) return null;
+            HiddenApi.setField(item, "mIntent", real);
+            HiddenApi.setField(item, "mInfo", remoteInfo);
+            boolean rec = patchLaunchingRecord(at, ct, item, rt, real, remoteInfo);
+            DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", remoteInfo.name, true);
+            DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
+            GuestRuntime.log("REMOTE_DECODE stub=" + info.name
+                    + " -> " + remoteInfo.name + " proc=" + rt.ai.processName
+                    + " record=" + rec);
+            return real.getComponent();
+        }
+        String token = stubIntent != null ? stubIntent.getStringExtra("_c_token") : null;
+        int reqGen2 = stubIntent != null ? stubIntent.getIntExtra("_c_gen", 0) : 0;
+        // 先完成全部校验（实际槽号/目标进程/目标代次，见 verifyTarget + 此处代次），
+        // _c_gen 缺失或非正数同样拒绝；拒绝分支绝不先 take/drop。
+        if (reqGen2 <= 0 || rt.generation != reqGen2) {
+            GuestRuntime.log("ACTIVITY_GEN_REJECT req=" + reqGen2
+                    + " current=" + rt.generation);
+            return null;
+        }
+        Intent real = rt.take(token);
+        if (real == null && stubIntent != null
+                && stubIntent.getStringExtra("_c_fb_cls") != null) {
+            // 进程重启后 token 表丢失：用 fallback 组件还原
+            real = new Intent();
+            real.setClassName(stubIntent.getStringExtra("_c_fb_pkg"),
+                    stubIntent.getStringExtra("_c_fb_cls"));
+            String fa = stubIntent.getStringExtra("_c_action");
+            if (fa != null) {
+                real.setAction(fa);
+            }
+            if (real.getAction() == null) {
+                real.setAction(stubIntent.getAction());
+            }
+            real.setFlags(stubIntent.hasExtra("_c_flags")
+                    ? stubIntent.getIntExtra("_c_flags", 0) : stubIntent.getFlags());
+            copyPayload(rt, stubIntent, real);
+            GuestRuntime.log("ACTIVITY_FALLBACK token=" + token
+                    + " -> " + real.getComponent());
+        }
+        ActivityInfo guest = real != null
+                ? rt.findActivity(real.getComponent()) : rt.launcherActivity();
+        if (guest == null) {
+            recordDecodeFailure(rt, new IllegalStateException("找不到目标 Activity"));
+            Log.w(TAG, "ACTIVITY_DECODE no guest activity for token=" + token);
+            return null;
+        }
+        if (real == null) {
+            real = new Intent();
+            real.setComponent(new ComponentName(rt.pkg, guest.name));
+        }
+        HiddenApi.setField(item, "mIntent", real);
+        HiddenApi.setField(item, "mInfo", guest);
+        rt.topActivityClass = guest.name;
+        // API<=32：preExecute 在 scheduleTransaction() 里已按壳信息建好 ActivityClientRecord，
+        // 光改 item 不够，必须同步改 mLaunchingActivities 里的记录。
+        boolean record = patchLaunchingRecord(at, ct, item, rt, real, guest);
+        DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", guest.name, true);
+        DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
+        GuestRuntime.log("ACTIVITY_DECODE stub=" + info.name + " token=" + token
+                + " -> " + guest.name + " record=" + record + " intent=" + real);
+        return real.getComponent();
     }
 
     private static boolean patchLaunchingRecord(Object at, Object ct, Object item,
                                                 GuestRuntime rt, Intent real, ActivityInfo guest) {
+        if (Build.VERSION.SDK_INT > 32) return false;
         try {
             Object token = null;
             try {
@@ -546,7 +566,7 @@ public final class ActivityHooks {
     private static List<?> transactionItems(Object ct) {
         try {
             Object list = HiddenApi.call(ct, null, "getTransactionItems", new Class<?>[0]);
-            return (List<?>) list;
+            if (list != null) return (List<?>) list;
         } catch (NoSuchMethodException ignored) {
             // API 31-34：mActivityCallbacks + mLifecycleStateRequest
         } catch (Throwable t) {

@@ -7,6 +7,7 @@ import java.util.concurrent.Executors;
 import android.os.Looper;
 
 import android.app.Notification;
+import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.ContentValues;
 import android.content.Context;
@@ -31,6 +32,7 @@ import com.elegy.container.manifest.BinaryManifest;
 import com.elegy.container.stub.BaseStubService;
 import com.elegy.container.provider.GuestFileGrants;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -120,7 +122,9 @@ final class ActivityManagerProxy implements InvocationHandler {
                     revokeBroadcast(sender.asBinder());
                     return result;
                 });
-            } catch (java.lang.reflect.InvocationTargetException ex) {
+            } catch (IOException | IllegalAccessException ex) {
+                throw new IllegalStateException("Unable to cancel broadcast PendingIntent", ex);
+            } catch (InvocationTargetException ex) {
                 throw ex.getCause();
             }
         }
@@ -480,7 +484,9 @@ final class ActivityManagerProxy implements InvocationHandler {
                 }
                 return result;
             });
-        } catch (java.lang.reflect.InvocationTargetException ex) {
+        } catch (IOException | IllegalAccessException ex) {
+            throw new IllegalStateException("Unable to create broadcast PendingIntent", ex);
+        } catch (InvocationTargetException ex) {
             throw ex.getCause();
         }
     }
@@ -550,8 +556,14 @@ final class ActivityManagerProxy implements InvocationHandler {
                 }
             }
             if (queued != null) {
-                try { return queued.get(); }
-                catch (ExecutionException e) { throw e.getCause(); }
+                try {
+                    return queued.get();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Interrupted waiting for guest service dispatch", e);
+                } catch (ExecutionException e) {
+                    throw e.getCause();
+                }
             }
             if (receipt == null) receipt = mRt.ensureProcessInfo(process);
         }
@@ -838,16 +850,35 @@ final class ActivityManagerProxy implements InvocationHandler {
         String pkg = component == null ? target.getPackage() : component.getPackageName();
         if (!mRt.pkg.equals(pkg) && !mRt.hostPkg.equals(pkg) && !"android".equals(pkg)
                 && (pkg != null || resolveGuestActivity(target) == null)) {
-            Bundle cross = mRt.resolveCrossGuestActivity(real, resolvedType);
-            if (cross != null && cross.getBoolean("matched")) {
-                return crossGuestStub(real, cross);
-            }
+            Intent cross = crossGuestStub(real, resolvedType, pkg);
+            if (cross != null) return cross;
         }
         Intent mapped = GuestFileGrants.outbound(mRt, real, this::keepGuestUris);
         return mapped == real ? null : mapped;
     }
 
-    private Intent crossGuestStub(Intent real, Bundle route) {
+    private Intent crossGuestStub(Intent real, String resolvedType, String targetPkg) {
+        Bundle route = mRt.resolveCrossGuestActivity(real, resolvedType);
+        boolean matched = route != null && route.getBoolean("matched");
+        if (route == null || !route.getBoolean("ok")) {
+            if (!matched && !mRt.isKnownVirtualGuest(targetPkg)) return null;
+            String error = route == null ? "registry unavailable" : route.getString("error", "route unavailable");
+            if ("ERR_DENIED:permission".equals(error) || "ERR_DENIED:security".equals(error)
+                    || "SecurityException".equals(error) || "java.lang.SecurityException".equals(error)) {
+                throw new SecurityException(error);
+            }
+            // Older registries used one code for both an absent target and a permission denial.
+            if (matched && "ERR_DENIED:target".equals(error)) {
+                Bundle query = mRt.queryCrossGuestActivities(real, resolvedType,
+                        android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+                if (query != null && query.getBoolean("ok")) {
+                    java.util.List<?> activities = query.getParcelableArrayList("activities");
+                    if (activities != null && !activities.isEmpty()) throw new SecurityException(error);
+                }
+            }
+            throw new ActivityNotFoundException("Cross-guest Activity route unavailable (" + error + ")");
+        }
+        if (!matched) return null;
         String pkg = route.getString("pkg");
         String cls = route.getString("cls");
         String physical = route.getString("stub");
@@ -856,7 +887,7 @@ final class ActivityManagerProxy implements InvocationHandler {
         int slot = route.getInt("slot", -1);
         int gen = route.getInt("gen", -1);
         int pid = route.getInt("pid", -1);
-        if (!route.getBoolean("ok") || pkg == null || pkg.equals(mRt.pkg) || cls == null
+        if (pkg == null || pkg.equals(mRt.pkg) || cls == null
                 || gen <= 0 || pid <= 0 || process == null || digest == null || slot == mRt.slot
                 || !ActivityStubPool.isActivityStub(mRt.hostPkg, slot, physical)) {
             throw new android.content.ActivityNotFoundException("Cross-guest Activity route unavailable");

@@ -12,11 +12,14 @@ import android.app.Application;
 import android.content.AttributionSource;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
+import android.content.pm.ResolveInfo;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
@@ -24,6 +27,8 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.Log;
 
+import com.elegy.container.ContainerApp;
+import com.elegy.container.ui.SpaceAppStore;
 import com.elegy.container.core.HiddenApi;
 import com.elegy.container.core.RegistryProvider;
 import com.elegy.container.core.ActivityStubPool;
@@ -31,7 +36,9 @@ import com.elegy.container.core.VirtualConfiguration;
 import com.elegy.container.manifest.BinaryManifest;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -374,6 +381,7 @@ public final class GuestRuntime {
         return null;
     }
 
+    private final Set<String> knownCrossGuestPackages = ConcurrentHashMap.newKeySet();
     private final ThreadLocal<Boolean> crossGuestLookup = new ThreadLocal<>();
 
     public static Intent activityResolutionTarget(Intent intent) {
@@ -402,10 +410,34 @@ public final class GuestRuntime {
 
     private Bundle callCrossGuestRegistry(String method, String target, Bundle request) {
         if (get() != this || slot < 0 || slot >= RegistryProvider.SLOT_COUNT || generation <= 0
-                || contentDigest == null || Boolean.TRUE.equals(crossGuestLookup.get())) return null;
+                || activityRoutingDigest() == null || Boolean.TRUE.equals(crossGuestLookup.get())) return null;
         crossGuestLookup.set(true);
         try {
-            return RegistryProvider.callFromSlot(appContext, method, target, request);
+            Bundle reply = RegistryProvider.callFromSlot(appContext, method, target, request);
+            if (reply != null && reply.getBoolean("matched")) {
+                String matchedPkg = reply.getString("pkg", target);
+                Intent filter = request.getParcelable("intent");
+                if (matchedPkg == null && filter != null) {
+                    matchedPkg = filter.getComponent() == null ? filter.getPackage()
+                            : filter.getComponent().getPackageName();
+                }
+                if (matchedPkg != null) knownCrossGuestPackages.add(matchedPkg);
+                List<ResolveInfo> matches = reply.getParcelableArrayList("activities");
+                if (matches != null) {
+                    for (ResolveInfo match : matches) {
+                        knownCrossGuestPackages.add(match.activityInfo.packageName);
+                    }
+                }
+            } else if (target != null && reply != null && reply.getBoolean("ok")
+                    && (request.getLong("flags") & android.content.pm.PackageManager.MATCH_SYSTEM_ONLY) == 0) {
+                knownCrossGuestPackages.remove(target);
+            }
+            return reply;
+        } catch (SecurityException denied) {
+            Bundle failure = new Bundle();
+            failure.putBoolean("ok", false);
+            failure.putString("error", "SecurityException");
+            return failure;
         } catch (RemoteException | RuntimeException ignored) {
             return null;
         } finally {
@@ -421,6 +453,27 @@ public final class GuestRuntime {
     public Bundle queryCrossGuestPackage(String targetPkg, long flags) {
         return callCrossGuestRegistry(RegistryProvider.M_QUERY_CROSS_GUEST_PACKAGE, targetPkg,
                 crossGuestRequest(null, null, flags));
+    }
+
+    /** Used only when the activity lookup failed before identifying its target. */
+    @SuppressWarnings("deprecation")
+    public boolean isKnownVirtualGuest(String targetPkg) {
+        if (targetPkg == null) return false;
+        if (knownCrossGuestPackages.contains(targetPkg)) return true;
+        Bundle reply = queryCrossGuestPackage(targetPkg, 0);
+        if (reply != null && reply.getBoolean("ok")) return reply.getBoolean("matched");
+        Context host = ContainerApp.get();
+        if (host == null) return false;
+        // Registrations are written by the host UI in another process.
+        Context registrations = new ContextWrapper(host) {
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                return super.getSharedPreferences(name, mode | Context.MODE_MULTI_PROCESS);
+            }
+        };
+        for (SpaceAppStore.SpaceApp app : SpaceAppStore.loadAll(registrations)) {
+            if (targetPkg.equals(app.pkg)) return true;
+        }
+        return false;
     }
 
     public Bundle queryCrossGuestActivities(Intent intent, String resolvedType, long flags) {

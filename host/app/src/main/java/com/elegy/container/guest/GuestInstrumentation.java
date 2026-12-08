@@ -7,7 +7,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
+import com.elegy.container.ContainerApp;
 import com.elegy.container.core.HiddenApi;
+import com.elegy.container.diag.DiagRecorder;
 
 /**
  * 槽位进程专用 Instrumentation：
@@ -73,7 +75,7 @@ public class GuestInstrumentation extends Instrumentation {
     public void callActivityOnCreate(Activity activity, android.os.Bundle state) {
         prepareActivity(activity);
         super.callActivityOnCreate(activity, state);
-        if (mRt != null) com.elegy.container.diag.DiagRecorder.ensureUncaughtHandlerOnTop(mRt.appContext);
+        restoreCrashHandler();
     }
 
     @Override
@@ -81,7 +83,13 @@ public class GuestInstrumentation extends Instrumentation {
                                      android.os.PersistableBundle persistentState) {
         prepareActivity(activity);
         super.callActivityOnCreate(activity, state, persistentState);
-        if (mRt != null) com.elegy.container.diag.DiagRecorder.ensureUncaughtHandlerOnTop(mRt.appContext);
+        restoreCrashHandler();
+    }
+
+    private void restoreCrashHandler() {
+        if (mRt == null) return;
+        Context host = ContainerApp.get();
+        DiagRecorder.ensureUncaughtHandlerOnTop(host != null ? host : mRt.appContext);
     }
 
     @Override
