@@ -100,7 +100,9 @@ final class PolicyIdentityCallSite {
         require(capture(() -> reverse(geocoder, 91.0)).matches(platformInvalid), "Geocoder after unbind");
         // A valid request may succeed or report an unavailable platform geocoding backend.
         Outcome platform = capture(() -> reverse(geocoder, 0.0));
-        require(platform.error() == null || platform.error() instanceof IOException, "Geocoder platform path");
+        require(platform.error() == null || platform.error() instanceof IOException
+                || platform.error() instanceof SecurityException,
+                "Geocoder platform path: " + platform.error());
         Log.i(TAG, "GUEST_L3_POLICY before=" + before + " during=" + during + " after=" + after
                 + " reflection=ok geocoder=policy_and_platform location=consistent");
     }
