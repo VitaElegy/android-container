@@ -945,7 +945,11 @@ final class ActivityManagerProxy implements InvocationHandler {
         stub.setClipData(real.getClipData());
         stub.addFlags(real.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION));
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                // documentLaunchMode/多任务语义必须随壳传递，否则会被壳吞掉。
+                | Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+                | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                | Intent.FLAG_ACTIVITY_RETAIN_IN_RECENTS));
         if (real.getPackage() != null) stub.setPackage(mRt.hostPkg);
         // clean 已在暂存/换壳前剥离全部 _c_*；这里只做合并，目标三元组字段最后统一写入。
         android.os.Bundle guestExtras = clean.getExtras();

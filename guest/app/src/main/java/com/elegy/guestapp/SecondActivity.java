@@ -18,6 +18,10 @@ public class SecondActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        int docFlags = getIntent() != null ? getIntent().getFlags() : 0;
+        Log.i("GuestApp", "GUEST_DOC flags=" + docFlags
+                + " newDocument=" + ((docFlags & android.content.Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0)
+                + " multiTask=" + ((docFlags & android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK) != 0));
         Log.i("GuestApp", "GUEST_SECOND_ONCREATE pkg=" + getPackageName()
                 + " action=" + (getIntent() != null ? getIntent().getAction() : null)
                 + " clip=" + (getIntent() != null && getIntent().getClipData() != null

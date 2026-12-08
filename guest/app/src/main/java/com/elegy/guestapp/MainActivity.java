@@ -233,6 +233,16 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 Log.e("GuestApp", "GUEST_SENSOR_FAIL", t);
             }
+            try {
+                android.content.Intent doc = new android.content.Intent();
+                doc.setClassName(getPackageName(), "com.elegy.guestapp.SecondActivity");
+                doc.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+                        | android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+                startActivity(doc);
+                Log.i("GuestApp", "GUEST_DOC_LAUNCH flags=" + doc.getFlags());
+            } catch (Throwable t) {
+                Log.e("GuestApp", "GUEST_DOC_FAIL", t);
+            }
             MediaProbe.run(this, "GUEST_MEDIA");
             WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
             WebViewProbe.concurrent(this, "GUEST_WEBVIEW_MAIN", 8);
