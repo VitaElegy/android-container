@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(container_native C)
 
-add_library(container_native SHARED native_main.c io_hook.c proc_view.c)
+add_library(container_native SHARED native_main.c io_hook.c proc_view.c seccomp_probe.c)
 target_compile_options(container_native PRIVATE -fvisibility=hidden -O2)
 target_link_libraries(container_native log dl)
 

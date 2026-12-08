@@ -114,3 +114,13 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     LOGI("JNI_OnLoad");
     return JNI_VERSION_1_6;
 }
+
+extern const char *container_seccomp_probe(char *out, size_t cap);
+
+JNIEXPORT jstring JNICALL
+Java_com_elegy_container_core_NativeIo_nativeSeccompProbe(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    char buf[256];
+    container_seccomp_probe(buf, sizeof(buf));
+    return (*env)->NewStringUTF(env, buf);
+}

@@ -973,6 +973,7 @@ public final class GuestLoader {
             log("PROC_VIEW " + com.elegy.container.core.NativeIo.nativeProcView());
             log("LINKER host_prefix="
                     + com.elegy.container.core.NativeIo.nativeLinkerPrefixCount());
+            log("SECCOMP " + com.elegy.container.core.NativeIo.nativeSeccompProbe());
             log("BINDER_SIG_SELFTEST ok="
                     + com.elegy.container.proxy.BinderSignatures.selftest());
         } catch (Throwable t) {

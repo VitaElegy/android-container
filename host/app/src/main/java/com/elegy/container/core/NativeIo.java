@@ -33,4 +33,7 @@ public final class NativeIo {
 
     /** dl_iterate_phdr 投影后仍含宿主前缀的条目数；<0 表示探针不可用。 */
     public static native int nativeLinkerPrefixCount();
+
+    /** API 36 seccomp 边界探针（隔离子进程）：user_notif/openat/addfd/continue。 */
+    public static native String nativeSeccompProbe();
 }
