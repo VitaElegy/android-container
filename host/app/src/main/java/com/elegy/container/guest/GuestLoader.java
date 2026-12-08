@@ -429,6 +429,13 @@ public final class GuestLoader {
             } catch (ClassNotFoundException ignored) {
                 // 无传感器样本的客体不注册。
             }
+            try {
+                Class<?> audio = cl.loadClass("com.elegy.guestapp.VirtualAudio");
+                log("AUDIO register="
+                        + com.elegy.container.core.NativeIo.nativeRegisterAudio(audio));
+            } catch (ClassNotFoundException ignored) {
+                // 无音频样本的客体不注册。
+            }
             com.elegy.container.guest.PolicyRouter.install(app, rt.pkg, rt.generation);
             DiagRecorder.step(stage, "APP_MAKE_OK", app.getClass().getName(), true);
             DiagRecorder.checkpoint(hostCtx);

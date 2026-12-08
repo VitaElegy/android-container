@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <stdlib.h>
 #include <time.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -465,6 +466,46 @@ Java_com_elegy_container_core_NativeIo_nativeRegisterSensor(JNIEnv *env, jclass 
         {"start", "(I)Z", (void *) Java_com_elegy_guestapp_VirtualSensor_start},
         {"stop", "()V", (void *) Java_com_elegy_guestapp_VirtualSensor_stop},
         {"read", "([J)Z", (void *) Java_com_elegy_guestapp_VirtualSensor_read},
+    };
+    return (*env)->RegisterNatives(env, target, methods, 3) == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+extern void container_audio_start(void);
+extern void container_audio_stop(void);
+extern int container_audio_read(int16_t *, int);
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_guestapp_VirtualAudio_start(JNIEnv *env, jclass c) {
+    (void) env; (void) c;
+    container_audio_start();
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_elegy_guestapp_VirtualAudio_stop(JNIEnv *env, jclass c) {
+    (void) env; (void) c;
+    container_audio_stop();
+}
+
+JNIEXPORT jint JNICALL
+Java_com_elegy_guestapp_VirtualAudio_read(JNIEnv *env, jclass c, jshortArray out, jint frames) {
+    (void) c;
+    if (out == NULL || (*env)->GetArrayLength(env, out) < frames) return 0;
+    int16_t *buf = (int16_t *) malloc(sizeof(int16_t) * (size_t) frames);
+    if (buf == NULL) return 0;
+    int n = container_audio_read(buf, frames);
+    if (n > 0) (*env)->SetShortArrayRegion(env, out, 0, n, (jshort *) buf);
+    free(buf);
+    return n;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_elegy_container_core_NativeIo_nativeRegisterAudio(JNIEnv *env, jclass c, jclass target) {
+    (void) c;
+    JNINativeMethod methods[] = {
+        {"start", "()Z", (void *) Java_com_elegy_guestapp_VirtualAudio_start},
+        {"stop", "()V", (void *) Java_com_elegy_guestapp_VirtualAudio_stop},
+        {"read", "([SI)I", (void *) Java_com_elegy_guestapp_VirtualAudio_read},
     };
     return (*env)->RegisterNatives(env, target, methods, 3) == 0 ? JNI_TRUE : JNI_FALSE;
 }
