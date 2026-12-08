@@ -36,6 +36,10 @@ ck "immutable sent" "GUEST_PI_SENT mode=immutable"
 ck "immutable ignores fill-in" "GUEST_PI_TARGET mode=immutable v=imm x=null"
 ck "mutable sent" "GUEST_PI_SENT mode=mutable"
 ck "mutable keeps v, fills x" "GUEST_PI_TARGET mode=mutable v=mut x=fill"
+ck "NO_CREATE before/after/cancel" "GUEST_PI_MATRIX_NOCREATE before=false after=true afterCancel=false"
+ck "UPDATE_CURRENT replaces extras" "GUEST_PI_TARGET mode=update v=2"
+ck "cross-process PI sent" "GUEST_PI_MATRIX_REMOTE sent"
+ck "cross-process target got extra" "GUEST_REMOTE_EXTRA value=pi-cross"
 if grep -q "GUEST_PI_FAIL" "$OUT/log.txt"; then echo "FAIL  PI failure"; fail=1; fi
 $ADB logcat -d -b crash > "$OUT/crash.txt" 2>&1 || true
 if grep -q "FATAL EXCEPTION" "$OUT/crash.txt"; then echo "FAIL  fatal"; fail=1; fi

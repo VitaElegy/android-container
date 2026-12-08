@@ -423,6 +423,7 @@ public class MainActivity extends Activity {
             Log.i("GuestApp", "GUEST_PENDING created " + pend);
             pend.send();
             Log.i("GuestApp", "GUEST_PENDING sent");
+            PiMatrixProbe.run(this, "GUEST_PI_MATRIX");
             sendPiProbe("immutable", android.app.PendingIntent.FLAG_IMMUTABLE, "imm");
             sendPiProbe("mutable", android.app.PendingIntent.FLAG_MUTABLE, "mut");
             new android.os.Handler(getMainLooper()).postDelayed(() -> {
