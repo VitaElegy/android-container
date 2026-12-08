@@ -119,6 +119,7 @@ public class RegistryProvider extends ContentProvider {
     public static final String M_GET_LOCATION_PROFILE = "getLocationProfile";
     public static final String M_CLEAR_LOCATION_PROFILE = "clearLocationProfile";
     /** 单写权威端的虚拟化配置快照（宿主主进程写，槽位只读）。 */
+    private static final Object sConfigLock = new Object();
     public static final String M_GET_VIRTUAL_CONFIG = "getVirtualConfig";
     public static final String M_SET_VIRTUAL_CONFIG = "setVirtualConfig";
     /** 宿主主进程专用的令牌登记入口；其它进程调用一律拒绝。 */
@@ -533,7 +534,15 @@ public class RegistryProvider extends ContentProvider {
                 case M_GET_VIRTUAL_CONFIG: {
                     VirtualConfigStore store = new VirtualConfigStore(
                             new java.io.File(getContext().getDataDir(), "config-host"));
-                    VirtualConfigStore.Snapshot snap = store.read();
+                    VirtualConfigStore.Snapshot snap;
+                    synchronized (sConfigLock) {
+                        snap = store.read();
+                        if (snap.version == 0L) {
+                            // :hs 是唯一写者：首个读者触发一次初始化后再读。
+                            store.apply("boot=host");
+                            snap = store.read();
+                        }
+                    }
                     out.putBoolean("ok", true);
                     out.putLong("version", snap.version);
                     out.putString("payload", snap.payload);
