@@ -1051,7 +1051,11 @@ public final class GuestLoader {
                         com.elegy.container.ContainerApp.get(),
                         com.elegy.container.core.RegistryProvider.M_GET_VIRTUAL_CONFIG,
                         null, null);
-                log("CONFIG version=" + (cfg != null ? cfg.getLong("version") : -1)
+                com.elegy.container.guest.GuestRuntime cfgRt =
+                        com.elegy.container.guest.GuestRuntime.get();
+                log("CONFIG_APPLIED slot=" + (cfgRt != null ? cfgRt.slot : -1)
+                        + " gen=" + (cfgRt != null ? cfgRt.generation : -1)
+                        + " version=" + (cfg != null ? cfg.getLong("version") : -1)
                         + " payload=" + (cfg != null ? cfg.getString("payload") : null));
             } catch (Throwable t) {
                 log("CONFIG read failed " + t);

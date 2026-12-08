@@ -539,7 +539,9 @@ JNIEXPORT jint JNICALL
 Java_com_elegy_guestapp_VirtualCamera_read(JNIEnv *env, jclass c, jbyteArray out, jint cap,
                                            jlongArray ts) {
     (void) c;
-    if (out == NULL || (*env)->GetArrayLength(env, out) < cap) return 0;
+    if (out == NULL || cap <= 0 || ts == NULL
+            || (*env)->GetArrayLength(env, out) < cap
+            || (*env)->GetArrayLength(env, ts) < 1) return 0;
     uint8_t *buf = (uint8_t *) malloc((size_t) cap);
     if (buf == NULL) return 0;
     int64_t t = 0;

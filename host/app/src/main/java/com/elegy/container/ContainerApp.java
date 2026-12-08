@@ -20,12 +20,6 @@ public class ContainerApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-                try {
-                    new com.elegy.container.core.VirtualConfigStore(
-                            new java.io.File(getDataDir(), "config-host"))
-                            .apply("boot=host");
-                } catch (Throwable ignored) {
-                }
         sInstance = this;
         String proc = Application.getProcessName();
         DiagRecorder.installUncaughtExceptionHandler(this, proc);

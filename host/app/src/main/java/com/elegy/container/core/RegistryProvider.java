@@ -537,6 +537,9 @@ public class RegistryProvider extends ContentProvider {
                     VirtualConfigStore.Snapshot snap;
                     synchronized (sConfigLock) {
                         snap = store.read();
+                        android.util.Log.i("Container", "CONFIG_DBG pid=" + android.os.Process.myPid()
+                                + " dir=" + getContext().getDataDir()
+                                + " v0=" + snap.version + " payload0=" + snap.payload);
                         if (snap.version == 0L) {
                             // :hs 是唯一写者：首个读者触发一次初始化后再读。
                             store.apply("boot=host");

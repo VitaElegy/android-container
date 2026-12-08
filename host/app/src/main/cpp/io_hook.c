@@ -535,7 +535,7 @@ static long long clock_offset_ns(void) {
 
 static int hook_clock_gettime(clockid_t id, struct timespec *tp) {
     int rc = real_clock_gettime != NULL ? real_clock_gettime(id, tp) : -1;
-    if (rc == 0 && tp != NULL && g_enabled
+    if (rc == 0 && tp != NULL && __atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)
             && id == CLOCK_BOOTTIME) {
         long long off = clock_offset_ns();
         if (off > 0) {
@@ -913,8 +913,10 @@ static int consider_reloc(RelocCtx *c, uintptr_t r_offset, unsigned type,
     }
     for (size_t k = 0; k < sizeof(kHooks) / sizeof(kHooks[0]); k++) {
         if (strcmp(sym_name, kHooks[k].name) == 0) {
-            if (kHooks[k].fn == (void *) hook_system_property_get
-                    && real_system_property_get == NULL) {
+            if ((kHooks[k].fn == (void *) hook_system_property_get
+                        && real_system_property_get == NULL)
+                    || (kHooks[k].fn == (void *) hook_clock_gettime
+                        && real_clock_gettime == NULL)) {
                 /* 真实符号缺失时宁可不装，避免关闭态/未命中返回 0 破坏透传。 */
                 return 0;
             }
