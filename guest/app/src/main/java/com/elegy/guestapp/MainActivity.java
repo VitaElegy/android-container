@@ -243,6 +243,14 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 Log.e("GuestApp", "GUEST_DOC_FAIL", t);
             }
+            try {
+                android.content.Intent docA = new android.content.Intent();
+                docA.setClassName(getPackageName(), "com.elegy.guestapp.DocActivity");
+                startActivity(docA);
+                Log.i("GuestApp", "GUEST_DOC_ALWAYS_LAUNCH flags=" + docA.getFlags());
+            } catch (Throwable t) {
+                Log.e("GuestApp", "GUEST_DOC_ALWAYS_FAIL", t);
+            }
             MediaProbe.run(this, "GUEST_MEDIA");
             WebViewProbe.run(this, "GUEST_WEBVIEW_MAIN");
             WebViewProbe.concurrent(this, "GUEST_WEBVIEW_MAIN", 8);

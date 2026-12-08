@@ -118,6 +118,11 @@
             android:taskAffinity="com.elegy.guestapp.aff16" />
 
         <activity
+            android:name="com.elegy.guestapp.DocActivity"
+            android:exported="false"
+            android:documentLaunchMode="always" />
+
+        <activity
             android:name="com.elegy.guestapp.PiTargetActivity"
             android:exported="false" />
 
