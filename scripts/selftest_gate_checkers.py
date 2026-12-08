@@ -33,7 +33,8 @@ def main():
     ok = True
     # 1) 校验器自测
     for s in ("verify_binder_signatures.py", "verify_service_callbacks.py",
-              "verify_webview_isolation.py", "verify_webview_hs_reuse.py"):
+              "verify_webview_isolation.py", "verify_webview_hs_reuse.py",
+              "verify_webview_concurrency.py"):
         r = run([PY, str(ROOT / "scripts" / s), "--selftest"])
         ok &= expect(f"{s} --selftest", r.returncode, 0)
 

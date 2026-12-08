@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:label="ExtSender" android:hasCode="false" />
+    <application android:label="ExtSender" android:hasCode="true">
+        <activity android:name=".NativeLinkActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="extsender" android:host="open" />
+            </intent-filter>
+        </activity>
+    </application>
 </manifest>

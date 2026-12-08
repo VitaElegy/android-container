@@ -13,6 +13,42 @@ public final class WebViewProbe {
     private WebViewProbe() {
     }
 
+    /** 同进程并发初始化 + 二次设置后缀的负对照。 */
+    public static void concurrent(Context ctx, String tag, int threads) {
+        final java.util.concurrent.atomic.AtomicInteger ok = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger bad = new java.util.concurrent.atomic.AtomicInteger();
+        Thread[] workers = new Thread[threads];
+        for (int i = 0; i < threads; i++) {
+            workers[i] = new Thread(() -> {
+                try {
+                    CookieManager cm = CookieManager.getInstance();
+                    cm.getCookie(URL);
+                    ok.incrementAndGet();
+                } catch (Throwable t) {
+                    bad.incrementAndGet();
+                    Log.w("GuestApp", tag + "_CONCURRENCY_FAIL", t);
+                }
+            });
+            workers[i].start();
+        }
+        for (Thread t : workers) {
+            try {
+                t.join(5000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        Log.i("GuestApp", tag + "_CONCURRENCY done=" + ok.get() + " fail=" + bad.get());
+        try {
+            WebView.setDataDirectorySuffix("dup-probe");
+            Log.i("GuestApp", tag + "_SUFFIX_LOCK ok=false");
+        } catch (IllegalStateException e) {
+            Log.i("GuestApp", tag + "_SUFFIX_LOCK ok=true");
+        } catch (Throwable t) {
+            Log.i("GuestApp", tag + "_SUFFIX_LOCK ok=false err=" + t.getClass().getSimpleName());
+        }
+    }
+
     public static void run(Context ctx, String tag) {
         try {
             WebView wv = new WebView(ctx);
