@@ -28,6 +28,7 @@ import java.util.List;
 final class PackageManagerProxy implements InvocationHandler {
 
     private static final String TAG = "Container";
+    private static final int SIGNING_FLAGS = PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES;
     private static final Object UNHANDLED = new Object();
 
     private final GuestRuntime mRt;
@@ -56,10 +57,12 @@ final class PackageManagerProxy implements InvocationHandler {
                 new PackageManagerProxy(rt, base, mf));
         HiddenApi.setStaticField("android.app.ActivityThread", "sPackageManager", proxy);
         // Guest-only changes do not bump the system PM cache generation in peer slots.
-        try {
-            HiddenApi.callStatic("android.content.pm.PackageManager", "disablePackageInfoCache", new Class<?>[0]);
-        } catch (NoSuchMethodException ignored) {
-            // Older builds without this per-process cache.
+        for (String method : new String[]{"disablePackageInfoCache", "disableApplicationInfoCache"}) {
+            try {
+                HiddenApi.callStatic("android.content.pm.PackageManager", method, new Class<?>[0]);
+            } catch (NoSuchMethodException ignored) {
+                // Older builds without this per-process cache.
+            }
         }
         GuestRuntime.log("PROXY_PM installed");
     }
@@ -212,6 +215,13 @@ final class PackageManagerProxy implements InvocationHandler {
         return !mRt.pkg.equals(pkg) && !mRt.hostPkg.equals(pkg) && !"android".equals(pkg);
     }
 
+    /** A matched reply can lack packageInfo if the virtual archive cannot be read. */
+    private Bundle peerPackage(String pkg, long flags) {
+        if (pkg == null || !otherGuestCandidate(pkg) || (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0) return null;
+        Bundle reply = mRt.queryCrossGuestPackage(pkg, flags);
+        return reply != null && reply.getBoolean("ok") && reply.getBoolean("matched") ? reply : null;
+    }
+
     /** ApplicationPackageManager's launch-intent helper also comes through queryIntentActivities
      * (first CATEGORY_INFO, then CATEGORY_LAUNCHER), with the target package set. */
     private Bundle crossGuestActivityQuery(Intent intent, Object[] args) {
@@ -350,17 +360,15 @@ final class PackageManagerProxy implements InvocationHandler {
         return info.signatures;
     }
 
-    private boolean guestHasSigningCertificate(Object certificate, Object type) {
-        if (!(certificate instanceof byte[] expected) || !(type instanceof Integer format)
+    private static boolean hasSigningCertificate(PackageInfo info, Object certificate, Object type) {
+        if (info == null || !(certificate instanceof byte[] expected) || !(type instanceof Integer format)
                 || (format != PackageManager.CERT_INPUT_RAW_X509 && format != PackageManager.CERT_INPUT_SHA256)) {
             return false;
         }
-        Signature[] signers = currentSigners(mRt.pi);
-        if (mRt.pi.signingInfo != null && !mRt.pi.signingInfo.hasMultipleSigners()) {
-            Signature[] history = mRt.pi.signingInfo.getSigningCertificateHistory();
-            if (history != null && history.length > 0) signers = history;
-        }
-        if (signers == null) return false;
+        Signature[] signers = currentSigners(info);
+        if (signers == null || signers.length != 1) return false;
+        Signature[] history = signingHistory(info);
+        if (history != null) signers = history;
         try {
             java.security.MessageDigest digest = format == PackageManager.CERT_INPUT_SHA256
                     ? java.security.MessageDigest.getInstance("SHA-256") : null;
@@ -374,23 +382,45 @@ final class PackageManagerProxy implements InvocationHandler {
         return false;
     }
 
-    private int checkGuestSignatures(String other) {
-        Signature[] own = currentSigners(mRt.pi);
-        if (own == null || own.length == 0 || other == null) return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
-        if (mRt.pkg.equals(other)) return PackageManager.SIGNATURE_MATCH;
-        // Never compare against the host's credentials or use host UID signing identity.
-        if (mRt.hostPkg.equals(other)) return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+    private static Signature[] signingHistory(PackageInfo info) {
+        SigningInfo signing = info.signingInfo;
+        if (signing == null || !signing.hasPastSigningCertificates() || signing.hasMultipleSigners()) return null;
+        Signature[] history = signing.getSigningCertificateHistory();
+        return history != null && history.length > 0 ? history : null;
+    }
+
+    private PackageInfo signingPackage(String pkg, Bundle peer) {
+        if (mRt.pkg.equals(pkg)) return mRt.pi;
+        if (peer != null) return peer.getParcelable("packageInfo");
+        if (pkg == null || mRt.hostPkg.equals(pkg)) return null;
         try {
-            Signature[] theirs = currentSigners(mRt.appContext.getPackageManager()
-                    .getPackageInfo(other, PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES));
-            // Compare current signer sets. Android's privileged lineage capabilities are not
-            // inferred from certificate history when comparing separately installed packages.
-            return theirs != null && own.length == theirs.length
-                    && new java.util.HashSet<>(Arrays.asList(own)).equals(new java.util.HashSet<>(Arrays.asList(theirs)))
-                    ? PackageManager.SIGNATURE_MATCH : PackageManager.SIGNATURE_NO_MATCH;
+            return mRt.appContext.getPackageManager().getPackageInfo(pkg, SIGNING_FLAGS);
         } catch (PackageManager.NameNotFoundException | IllegalArgumentException e) {
-            return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+            return null;
         }
+    }
+
+    private static int compareSigners(Signature[] first, Signature[] second) {
+        if (first == null) return second == null ? PackageManager.SIGNATURE_NEITHER_SIGNED
+                : PackageManager.SIGNATURE_FIRST_NOT_SIGNED;
+        if (second == null) return PackageManager.SIGNATURE_SECOND_NOT_SIGNED;
+        if (first.length != second.length) return PackageManager.SIGNATURE_NO_MATCH;
+        return new java.util.HashSet<>(Arrays.asList(first)).equals(new java.util.HashSet<>(Arrays.asList(second)))
+                ? PackageManager.SIGNATURE_MATCH : PackageManager.SIGNATURE_NO_MATCH;
+    }
+
+    private static int checkSignatures(PackageInfo first, PackageInfo second) {
+        if (first == null || second == null) return PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
+        Signature[] a = currentSigners(first);
+        Signature[] b = currentSigners(second);
+        int result = compareSigners(a, b);
+        if (result == PackageManager.SIGNATURE_MATCH) return result;
+        // ComputerEngine retries with the oldest certificate on each rotated side.
+        Signature[] historyA = signingHistory(first);
+        Signature[] historyB = signingHistory(second);
+        if (historyA == null && historyB == null) return result;
+        return compareSigners(historyA == null ? a : new Signature[]{historyA[0]},
+                historyB == null ? b : new Signature[]{historyB[0]});
     }
 
     private String[] guestPackagesForUid(String[] packages) {
@@ -448,19 +478,30 @@ final class PackageManagerProxy implements InvocationHandler {
         if (guestState != UNHANDLED) return guestState;
         if ("checkSignatures".equals(name) && args != null && args.length >= 2
                 && (args.length == 2 || ownUser(args, 2))) {
-            if (mRt.pkg.equals(args[0])) return checkGuestSignatures((String) args[1]);
-            if (mRt.pkg.equals(args[1])) return checkGuestSignatures((String) args[0]);
+            String first = (String) args[0];
+            String second = (String) args[1];
+            boolean same = java.util.Objects.equals(first, second);
+            Bundle a = peerPackage(first, SIGNING_FLAGS);
+            Bundle b = same ? a : peerPackage(second, SIGNING_FLAGS);
+            if (a != null || b != null || mRt.pkg.equals(first) || mRt.pkg.equals(second)) {
+                PackageInfo info = signingPackage(first, a);
+                return checkSignatures(info, same ? info : signingPackage(second, b));
+            }
         }
         if (args != null && args.length == 3) {
-            if (("hasSigningCertificate".equals(name) && mRt.pkg.equals(args[0]))
-                    || ("hasUidSigningCertificate".equals(name) && Integer.valueOf(Process.myUid()).equals(args[0]))) {
-                return guestHasSigningCertificate(args[1], args[2]);
+            if ("hasSigningCertificate".equals(name) && args[0] instanceof String pkg) {
+                if (mRt.pkg.equals(pkg)) return hasSigningCertificate(mRt.pi, args[1], args[2]);
+                Bundle peer = peerPackage(pkg, SIGNING_FLAGS);
+                if (peer != null) return hasSigningCertificate(peer.getParcelable("packageInfo"), args[1], args[2]);
+            }
+            if ("hasUidSigningCertificate".equals(name) && Integer.valueOf(Process.myUid()).equals(args[0])) {
+                return hasSigningCertificate(mRt.pi, args[1], args[2]);
             }
         }
         if ("checkUidSignatures".equals(name) && args != null && args.length == 2) {
             Integer uid = Process.myUid();
             if (uid.equals(args[0]) || uid.equals(args[1])) {
-                return uid.equals(args[0]) && uid.equals(args[1]) ? checkGuestSignatures(mRt.pkg)
+                return uid.equals(args[0]) && uid.equals(args[1]) ? checkSignatures(mRt.pi, mRt.pi)
                         : PackageManager.SIGNATURE_UNKNOWN_PACKAGE;
             }
         }
@@ -566,16 +607,21 @@ final class PackageManagerProxy implements InvocationHandler {
             }
         }
 
-        if (name.equals("getPackageInfoVersioned") && args != null && args.length == 3
-                && args[0] instanceof android.content.pm.VersionedPackage && args[1] instanceof Number
-                && args[2] instanceof Integer && mRt.isCurrentUser((Integer) args[2])) {
-            android.content.pm.VersionedPackage requested = (android.content.pm.VersionedPackage) args[0];
-            if (mRt.pkg.equals(requested.getPackageName())) {
-                long version = requested.getLongVersionCode();
-                long flags = ((Number) args[1]).longValue();
+        if (name.equals("getPackageInfoVersioned") && args != null && ownUser(args, 2)
+                && args[0] instanceof android.content.pm.VersionedPackage requested && args[1] instanceof Number bits) {
+            String pkg = requested.getPackageName();
+            long version = requested.getLongVersionCode();
+            long flags = bits.longValue();
+            if (mRt.pkg.equals(pkg)) {
                 return (flags & PackageManager.MATCH_SYSTEM_ONLY) == 0
                         && (version == PackageManager.VERSION_CODE_HIGHEST || version == mRt.pi.getLongVersionCode())
                         ? packageInfo(flags) : null;
+            }
+            Bundle peer = peerPackage(pkg, flags);
+            if (peer != null) {
+                PackageInfo info = peer.getParcelable("packageInfo");
+                return info != null && (version == PackageManager.VERSION_CODE_HIGHEST
+                        || version == info.getLongVersionCode()) ? info : null;
             }
         }
         if (args != null && args.length > 0 && args[0] instanceof String
@@ -595,13 +641,12 @@ final class PackageManagerProxy implements InvocationHandler {
             }
         }
         if (args != null && ownUser(args, 2) && args[0] instanceof String pkg
-                && otherGuestCandidate(pkg) && args[1] instanceof Number flags
-                && (flags.longValue() & PackageManager.MATCH_SYSTEM_ONLY) == 0) {
+                && args[1] instanceof Number flags) {
             boolean packageInfo = "getPackageInfo".equals(name) && ret == PackageInfo.class;
             boolean appInfo = "getApplicationInfo".equals(name) && ret == android.content.pm.ApplicationInfo.class;
             if (packageInfo || appInfo) {
-                Bundle reply = mRt.queryCrossGuestPackage(pkg, flags.longValue());
-                if (reply != null && reply.getBoolean("ok") && reply.getBoolean("matched")) {
+                Bundle reply = peerPackage(pkg, flags.longValue());
+                if (reply != null) {
                     PackageInfo info = reply.getParcelable("packageInfo");
                     return packageInfo || info == null ? info : info.applicationInfo;
                 }

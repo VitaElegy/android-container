@@ -331,7 +331,7 @@ public class RegistryProvider extends ContentProvider {
         CallerReservation(SlotRecord rec, boolean allowInitializing) {
             this.pid = rec.pid;
             this.control = rec.controlBinder;
-            this.duringLoad = allowInitializing && rec.state == LOADING && rec.loadRedeemed;
+            this.duringLoad = allowInitializing && rec.state == LOADING;
             this.rec = rec;
             this.slot = rec.slot;
             this.generation = rec.generation;
@@ -1590,7 +1590,7 @@ public class RegistryProvider extends ContentProvider {
         try {
             DiagRecorder.step(DiagStage.REGISTRY_ALLOC, "ALLOC_OK", pkg + " slot=" + slot + " gen=" + gen, true);
             DiagRecorder.step(DiagStage.SLOT_BIND, "BIND_START", pkg, true);
-            android.os.IBinder binder = bindSlotProcess(rec, slotUri);
+            bindSlotProcess(rec, slotUri);
             DiagRecorder.step(DiagStage.SLOT_BIND, "BIND_OK", "pid=" + rec.pid, true);
             synchronized (sStateLock) {
                 // P5-REG-3：派发到槽位之前再次在锁内验证调用者预留。
@@ -1600,7 +1600,6 @@ public class RegistryProvider extends ContentProvider {
                     throw new IllegalStateException("ERR_STALE:slot");
                 }
                 rec.state = LOADING;
-                rec.controlBinder = binder;
             }
             Bundle in = new Bundle();
             in.putString("apk", request.apk);
@@ -1818,7 +1817,7 @@ public class RegistryProvider extends ContentProvider {
                 || r.generation != caller.generation
                 || !r.pkg.equals(caller.pkg)
                 || r.expired
-                || (r.state != READY && !(caller.duringLoad && r.state == LOADING && r.loadRedeemed))
+                || (r.state != READY && !(caller.duringLoad && r.state == LOADING))
                 || r.pid != caller.pid || r.controlBinder != caller.control
                 || !authenticatedSlotLocked(r)) {
             throw new SecurityException("ERR_DENIED:reservation");
@@ -2140,7 +2139,52 @@ public class RegistryProvider extends ContentProvider {
         }
     }
 
-    private android.os.IBinder bindSlotProcess(final SlotRecord rec, Uri slotUri) {
+    /** Bootstrap and handshake can arrive in either order. Publish only a death-linked owner. */
+    private void bindSlotControlLocked(SlotRecord rec, int pid, android.os.IBinder control)
+            throws android.os.RemoteException {
+        if (pid <= 0 || sSlots.get(rec.slot) != rec || sRecords.get(rec.key) != rec) {
+            throw new IllegalStateException("ERR_STALE:slot");
+        }
+        if (rec.controlBinder != null) {
+            if (rec.pid != pid || rec.controlBinder != control || !control.isBinderAlive()) {
+                throw new SecurityException("ERR_DENIED:slotControl");
+            }
+            return;
+        }
+        long boundAt = System.currentTimeMillis();
+        control.linkToDeath(() -> slotControlDied(rec, pid, control, boundAt), 0);
+        rec.pid = pid;
+        rec.controlBinder = control;
+    }
+
+    private void slotControlDied(SlotRecord rec, int pid, android.os.IBinder control, long boundAt) {
+        synchronized (sStateLock) {
+            synchronized (sSlotAuthLock) {
+                SlotAuth auth = sSlotAuth.get(pid);
+                if (auth != null && auth.slot == rec.slot && auth.generation == rec.generation
+                        && auth.controlBinder == control) sSlotAuth.remove(pid);
+            }
+            if (sSlots.get(rec.slot) != rec || rec.controlBinder != control) return;
+            if (rec.state == READY && !rec.expired && !rec.recoveryLaunch) {
+                sRestartDeaths[rec.slot] = new GuestRestart.Death(rec.slot, rec.generation, pid,
+                        rec.pkg, rec.process, rec.digest, rec.restartProof, boundAt,
+                        System.currentTimeMillis(), SystemClock.elapsedRealtime());
+            }
+            rec.state = RECYCLING;
+            sSlots.remove(rec.slot);
+            sRecords.remove(rec.key, rec);
+            sStateLock.notifyAll();
+        }
+        Object monitor = monitorFor(rec.id);
+        synchronized (monitor) {
+            monitor.notifyAll();
+        }
+        Log.w(TAG, "SLOT_DEATH pkg=" + rec.pkg + " key=" + rec.key + " slot="
+                + rec.slot + " gen=" + rec.generation + " pid=" + pid + " recycled");
+        DiagRecorder.slotDied(getContext(), rec.pkg, rec.slot, rec.generation, pid, boundAt);
+    }
+
+    private void bindSlotProcess(final SlotRecord rec, Uri slotUri) {
         try {
             Bundle hs = callSlot(slotUri,
                     com.elegy.container.stub.BaseStubProvider.M_HANDSHAKE, null, null);
@@ -2150,87 +2194,10 @@ public class RegistryProvider extends ContentProvider {
             }
             final int slot = rec.slot;
             final int gen = rec.generation;
-            final long boundAt = System.currentTimeMillis();
             final int hsPid = hs.getInt("pid", 0);
             synchronized (sStateLock) {
-                rec.controlBinder = token;
+                bindSlotControlLocked(rec, hsPid, token);
                 rec.liveness = hs.getBinder("liveness");
-                rec.pid = hsPid;
-            }
-            synchronized (sSlotAuthLock) {
-                SlotAuth auth = sSlotAuth.get(hsPid);
-                if (auth != null && auth.slot == slot && auth.generation == gen) {
-                    auth.controlBinder = token;
-                    linkSlotAuthDeathLocked(auth, hsPid);
-                }
-            }
-            try {
-            token.linkToDeath(() -> {
-                final int deadPid = hsPid;
-                boolean removed = false;
-                synchronized (sStateLock) {
-                    if (sSlots.get(slot) == rec && rec.generation == gen
-                            && rec.controlBinder == token) {
-                        if (rec.state == READY && !rec.expired && !rec.recoveryLaunch) {
-                            sRestartDeaths[slot] = new GuestRestart.Death(slot, gen, deadPid,
-                                    rec.pkg, rec.process, rec.digest, rec.restartProof, boundAt,
-                                    System.currentTimeMillis(), SystemClock.elapsedRealtime());
-                        }
-                        rec.state = RECYCLING;
-                        sSlots.remove(slot);
-                        sRecords.remove(rec.key);
-                        sStateLock.notifyAll();
-                        removed = true;
-                    }
-                }
-                if (!removed) {
-                    return;
-                }
-                // 槽位进程死亡后其能力令牌必须作废：允许新进程用同一 PID 重新 bootstrap。
-                synchronized (sSlotAuthLock) {
-                    SlotAuth auth = sSlotAuth.get(deadPid);
-                    if (auth != null && auth.slot == slot && auth.generation == gen
-                            && auth.controlBinder == token) sSlotAuth.remove(deadPid);
-                }
-                synchronized (monitorFor(rec.id)) {
-                    monitorFor(rec.id).notifyAll();
-                }
-                Log.w(TAG, "SLOT_DEATH pkg=" + rec.pkg + " key=" + rec.key + " slot="
-                        + slot + " gen=" + gen + " pid=" + rec.pid + " recycled");
-                DiagRecorder.slotDied(getContext(), rec.pkg, slot, gen, deadPid, boundAt);
-            }, 0);
-            } catch (Throwable t) {
-                synchronized (sStateLock) {
-                    rec.state = RECYCLING;
-                }
-                if (rec.pid > 0) {
-                    try {
-                        android.os.Process.killProcess(rec.pid);
-                    } catch (Throwable ignored) {
-                    }
-                    long until = System.currentTimeMillis() + 3000;
-                    while (binderAlive(token) && System.currentTimeMillis() < until) {
-                        try {
-                            Thread.sleep(50);
-                        } catch (InterruptedException ie) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
-                    }
-                }
-                boolean gone = !binderAlive(token);
-                synchronized (sStateLock) {
-                    if (gone) {
-                        sSlots.remove(rec.slot);
-                        sRecords.remove(rec.key);
-                    } else {
-                        // 绑定进程仍存活时保持 RECYCLING 且不释放槽位，等待死亡确认。
-                        Log.w(TAG, "SLOT_BIND_DEATH_PENDING slot=" + rec.slot
-                                + " pid=" + rec.pid);
-                    }
-                    sStateLock.notifyAll();
-                }
-                throw t;
             }
             // P5-REG-P1 热修：onCreate 的 bootstrap 可能早于槽位预留而遭拒；此处的
             // M_HANDSHAKE 已完成 (pid, slot, gen, controlBinder) 绑定并 linkToDeath，
@@ -2238,7 +2205,6 @@ public class RegistryProvider extends ContentProvider {
             ensureSlotAuthAfterHandshake(slotUri, hsPid, slot, gen);
             Log.i(TAG, "SLOT_BIND pkg=" + rec.pkg + " slot=" + rec.slot + " gen="
                     + gen + " pid=" + hsPid + " token=" + token);
-            return token;
         } catch (Throwable t) {
             Log.w(TAG, "SLOT_BIND_FAIL slot=" + rec.slot, t);
             throw new IllegalStateException("ERR_UNAVAILABLE:slot", t);
@@ -2437,12 +2403,12 @@ public class RegistryProvider extends ContentProvider {
     private static final android.util.LruCache<CrossGuestArchive, PackageInfo> crossGuestPackageInfos =
             new android.util.LruCache<>(32);
 
-    private CallerReservation requireCrossGuestCaller() {
+    private CallerReservation requireCrossGuestCaller(boolean readOnly) {
         if (Binder.getCallingUid() != Process.myUid()) throw new SecurityException("ERR_DENIED:uid");
         synchronized (sStateLock) {
-            SlotRecord rec = slotForCallerLocked();
+            SlotRecord rec = slotForCallerLocked(readOnly);
             if (rec == null) throw new SecurityException("ERR_DENIED:reservation");
-            CallerReservation caller = new CallerReservation(rec);
+            CallerReservation caller = new CallerReservation(rec, readOnly);
             requireCallerReservationLocked(caller);
             return caller;
         }
@@ -2525,9 +2491,13 @@ public class RegistryProvider extends ContentProvider {
     private PackageInfo readCrossGuestArchive(String pkg, ParcelFileDescriptor fd, long flags) {
         PackageManager pm = getContext().getPackageManager();
         String path = "/proc/self/fd/" + fd.getFd();
+        // API 33 gates archive certificate collection on the legacy flag.
+        long parseFlags = flags;
+        if ((flags & PackageManager.GET_SIGNING_CERTIFICATES) != 0) parseFlags |= PackageManager.GET_SIGNATURES;
         PackageInfo info = android.os.Build.VERSION.SDK_INT >= 33
-                ? pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(flags))
-                : pm.getPackageArchiveInfo(path, (int) flags);
+                ? pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(parseFlags))
+                : pm.getPackageArchiveInfo(path, (int) parseFlags);
+        if (info != null && (flags & PackageManager.GET_SIGNATURES) == 0) info.signatures = null;
         return info != null && pkg.equals(info.packageName) && info.applicationInfo != null ? info : null;
     }
 
@@ -2713,7 +2683,7 @@ public class RegistryProvider extends ContentProvider {
     }
 
     private Bundle queryCrossGuestPackage(String pkg, Bundle args) throws Exception {
-        CallerReservation caller = requireCrossGuestCaller();
+        CallerReservation caller = requireCrossGuestCaller(true);
         Bundle out = new Bundle();
         out.putBoolean("ok", true);
         long flags = args.getLong("flags");
@@ -2766,7 +2736,7 @@ public class RegistryProvider extends ContentProvider {
     }
 
     private void resolveCrossGuestActivity(Bundle args, Bundle out) throws Exception {
-        CallerReservation caller = requireCrossGuestCaller();
+        CallerReservation caller = requireCrossGuestCaller(false);
         Intent intent = args.getParcelable("intent");
         String pkg = intent == null ? null : activityTargetPackage(intent);
         out.putBoolean("matched", false);
@@ -2820,8 +2790,7 @@ public class RegistryProvider extends ContentProvider {
                 case ActivityInfo.LAUNCH_SINGLE_TASK ->
                         ActivityStubPool.singleTaskSuffix(rec.activityStubs.assign(activity.taskAffinity));
                 case ActivityInfo.LAUNCH_SINGLE_INSTANCE -> "SingleInstance";
-                // The registry cannot observe B's top Activity. A shared SingleTop
-                // shell could deliver to an unrelated Activity already at the top.
+                case ActivityInfo.LAUNCH_SINGLE_TOP -> "SingleTop";
                 default -> "Standard";
             };
             Bundle out = new Bundle();
@@ -3242,16 +3211,9 @@ public class RegistryProvider extends ContentProvider {
                 final SlotAuth auth = new SlotAuth(token, hash, System.currentTimeMillis(),
                         slot, rec.generation);
                 // P5-REG P1：必须先对控制 Binder 成功建立 linkToDeath，之后才允许
-                // 提交新凭据；link 失败或 link 后瞬时死亡一律不 put、不改 rec.pid。
+                // 提交新凭据；link 失败或 link 后瞬时死亡时不签发令牌。
                 try {
-                    control.linkToDeath(() -> {
-                        synchronized (sSlotAuthLock) {
-                            SlotAuth cur = sSlotAuth.get(pid);
-                            if (cur == auth && cur.controlBinder == auth.controlBinder) {
-                                sSlotAuth.remove(pid);
-                            }
-                        }
-                    }, 0);
+                    bindSlotControlLocked(rec, pid, control);
                 } catch (Throwable t) {
                     throw new SecurityException(
                             "slot bootstrap denied: death link failed", t);
@@ -3262,9 +3224,7 @@ public class RegistryProvider extends ContentProvider {
                 }
                 auth.controlBinder = control;
                 sSlotAuth.put(pid, auth);
-                // 只有凭据提交成功后才把记录与该活体进程绑定。
-                rec.controlBinder = control;
-                rec.pid = pid;
+                sSlotAuthLock.notifyAll();
                 Log.i(TAG, "REGISTRY_SLOT_AUTH pid=" + pid + " slot=" + slot
                         + " gen=" + rec.generation + " hashSet=true linkToDeath=true");
                 return slotAuthReceipt(auth, pid, slot, rec.generation);
@@ -3281,26 +3241,6 @@ public class RegistryProvider extends ContentProvider {
         out.putInt("slot", slot);
         out.putInt("generation", generation);
         return out;
-    }
-
-    /** 槽位控制 Binder 死亡时同步作废该 PID 的能力令牌。 */
-    private static void linkSlotAuthDeathLocked(final SlotAuth auth, final int pid) {
-        final android.os.IBinder binder = auth.controlBinder;
-        if (binder == null) {
-            return;
-        }
-        try {
-            binder.linkToDeath(() -> {
-                synchronized (sSlotAuthLock) {
-                    SlotAuth cur = sSlotAuth.get(pid);
-                    if (cur == auth && cur.controlBinder == binder) {
-                        sSlotAuth.remove(pid);
-                    }
-                }
-            }, 0);
-        } catch (Throwable t) {
-            Log.w(TAG, "REGISTRY_SLOT_AUTH_DEATH_LINK_FAIL pid=" + pid + " " + t);
-        }
     }
 
     /** 从 AMS 进程名 {@code pkg:p0} 解析槽位号；非槽位进程返回 -1。 */
@@ -3439,6 +3379,10 @@ public class RegistryProvider extends ContentProvider {
      * 任一不满足返回 null，调用方 fail-closed。
      */
     private SlotRecord slotForCallerLocked() {
+        return slotForCallerLocked(false);
+    }
+
+    private SlotRecord slotForCallerLocked(boolean allowLoading) {
         final int pid = Binder.getCallingPid();
         if (pid <= 0) {
             return null;
@@ -3450,7 +3394,7 @@ public class RegistryProvider extends ContentProvider {
             if (sSlots.get(r.slot) != r) {
                 continue;
             }
-            if (r.state != READY) {
+            if (r.state != READY && !(allowLoading && r.state == LOADING)) {
                 continue;
             }
             if (r.controlBinder == null || !r.controlBinder.isBinderAlive()) {
@@ -3640,7 +3584,7 @@ public class RegistryProvider extends ContentProvider {
                         || extras.getInt("callerGeneration", -1) != rec.generation)) {
                     throw new SecurityException("ERR_DENIED:reservation");
                 }
-                CallerReservation caller = new CallerReservation(rec, true);
+                CallerReservation caller = new CallerReservation(rec, rec.loadRedeemed);
                 requireCallerReservationLocked(caller);
                 return caller;
             }
