@@ -943,11 +943,6 @@ final class ActivityManagerProxy implements InvocationHandler {
         // UriGrantsManager only inspects the outer intent, including cross-slot starts.
         stub.setDataAndType(real.getData(), real.getType());
         stub.setClipData(real.getClipData());
-        // documentLaunchMode=always 的页面即使调用方不带标志，也要落到 document task。
-        if (guest.documentLaunchMode == android.content.pm.ActivityInfo.DOCUMENT_LAUNCH_ALWAYS) {
-            stub.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT
-                    | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
-        }
         stub.addFlags(real.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
