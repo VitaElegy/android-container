@@ -19,6 +19,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.util.Log;
 
+import com.elegy.container.core.ActivityStubPool;
 import com.elegy.container.core.HiddenApi;
 import com.elegy.container.core.DocumentLaunchRoute;
 import com.elegy.container.core.GuestRestart;
@@ -142,7 +143,9 @@ final class ActivityManagerProxy implements InvocationHandler {
                 if (a instanceof Intent) {
                     if (name.startsWith("startActivit")
                             && !name.contains("IntentSender")) {
-                        Intent replacement = assetStub((Intent) a);
+                        String resolvedType = i + 1 < args.length && args[i + 1] instanceof String
+                                ? (String) args[i + 1] : null;
+                        Intent replacement = assetStub((Intent) a, resolvedType);
                         if (replacement != null) {
                             args[i] = replacement;
                             rewritten = true;
@@ -178,8 +181,11 @@ final class ActivityManagerProxy implements InvocationHandler {
                 } else if (a instanceof Intent[]) {
                     if (name.startsWith("startActivit") && !name.contains("IntentSender")) {
                         Intent[] arr = ((Intent[]) a).clone();
+                        String[] types = i + 1 < args.length && args[i + 1] instanceof String[]
+                                ? (String[]) args[i + 1] : null;
                         for (int k = 0; k < arr.length; k++) {
-                            Intent replacement = assetStub(arr[k]);
+                            Intent replacement = assetStub(arr[k],
+                                    types != null && k < types.length ? types[k] : null);
                             if (replacement != null) {
                                 arr[k] = replacement;
                                 args[i] = arr;
@@ -818,7 +824,7 @@ final class ActivityManagerProxy implements InvocationHandler {
     }
 
     /** 出站换壳：客体 Activity -> 宿主 StubActivity，真实 Intent 暂存 token。 */
-    private Intent assetStub(Intent real) {
+    private Intent assetStub(Intent real, String resolvedType) {
         if (real == null) return null;
         if (android.provider.MediaStore.ACTION_PICK_IMAGES.equals(real.getAction())
                 && real.getComponent() == null && real.getPackage() == null
@@ -827,8 +833,53 @@ final class ActivityManagerProxy implements InvocationHandler {
         }
         Intent guest = assetStub(real, false);
         if (guest != null) return guest;
+        Intent target = GuestRuntime.activityResolutionTarget(real);
+        ComponentName component = target.getComponent();
+        String pkg = component == null ? target.getPackage() : component.getPackageName();
+        if (!mRt.pkg.equals(pkg) && !mRt.hostPkg.equals(pkg) && !"android".equals(pkg)
+                && (pkg != null || resolveGuestActivity(target) == null)) {
+            Bundle cross = mRt.resolveCrossGuestActivity(real, resolvedType);
+            if (cross != null && cross.getBoolean("matched")) {
+                return crossGuestStub(real, cross);
+            }
+        }
         Intent mapped = GuestFileGrants.outbound(mRt, real, this::keepGuestUris);
         return mapped == real ? null : mapped;
+    }
+
+    private Intent crossGuestStub(Intent real, Bundle route) {
+        String pkg = route.getString("pkg");
+        String cls = route.getString("cls");
+        String physical = route.getString("stub");
+        String process = route.getString("process");
+        String digest = route.getString("contentDigest");
+        int slot = route.getInt("slot", -1);
+        int gen = route.getInt("gen", -1);
+        int pid = route.getInt("pid", -1);
+        if (!route.getBoolean("ok") || pkg == null || pkg.equals(mRt.pkg) || cls == null
+                || gen <= 0 || pid <= 0 || process == null || digest == null || slot == mRt.slot
+                || !ActivityStubPool.isActivityStub(mRt.hostPkg, slot, physical)) {
+            throw new android.content.ActivityNotFoundException("Cross-guest Activity route unavailable");
+        }
+        Intent stub = ProxySupport.copyGuestIntent(real);
+        Bundle payload = stub.getExtras();
+        stub.replaceExtras((Bundle) null);
+        stub.setSelector(null);
+        stub.setPackage(null);
+        stub.setComponent(new ComponentName(mRt.hostPkg, physical));
+        stub.setFlags(DocumentLaunchRoute.flags(route.getInt("documentLaunchMode"), real.getFlags()));
+        if (payload != null) stub.putExtra("_c_payload", payload);
+        stub.putExtra("_c_cross_guest", true);
+        stub.putExtra("_c_pkg", pkg);
+        stub.putExtra("_c_cls", cls);
+        stub.putExtra("_c_gen", gen);
+        stub.putExtra("_c_target_slot", slot);
+        stub.putExtra("_c_target_proc", process);
+        stub.putExtra("_c_target_gen", gen);
+        stub.putExtra("_c_target_pid", pid);
+        stub.putExtra("_c_target_digest", digest);
+        DocumentLaunchRoute.encode(stub, new ComponentName(pkg, cls), gen, pid);
+        return stub;
     }
 
     private boolean keepGuestUris(Intent intent) {

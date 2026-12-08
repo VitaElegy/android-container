@@ -3,9 +3,12 @@ package com.elegy.container.proxy;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.InstallSourceInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
+import android.os.Bundle;
 import android.os.Process;
 import android.os.RemoteException;
 import android.util.Log;
@@ -17,6 +20,7 @@ import com.elegy.container.manifest.BinaryManifest;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -202,6 +206,55 @@ final class PackageManagerProxy implements InvocationHandler {
         if (intent == null) return false;
         return intent.getComponent() != null ? mRt.pkg.equals(intent.getComponent().getPackageName())
                 : mRt.pkg.equals(intent.getPackage());
+    }
+
+    private boolean otherGuestCandidate(String pkg) {
+        return !mRt.pkg.equals(pkg) && !mRt.hostPkg.equals(pkg) && !"android".equals(pkg);
+    }
+
+    /** ApplicationPackageManager's launch-intent helper also comes through queryIntentActivities
+     * (first CATEGORY_INFO, then CATEGORY_LAUNCHER), with the target package set. */
+    private Bundle crossGuestActivityQuery(Intent intent, Object[] args) {
+        if (intent == null || args == null || !ownUser(args, 3) || !(args[2] instanceof Number flags)
+                || (flags.longValue() & PackageManager.MATCH_SYSTEM_ONLY) != 0) return null;
+        Intent target = GuestRuntime.activityResolutionTarget(intent);
+        String pkg = target.getComponent() == null ? target.getPackage() : target.getComponent().getPackageName();
+        if (!otherGuestCandidate(pkg)) return null;
+        Bundle reply = mRt.queryCrossGuestActivities(intent, args[1] instanceof String type ? type : null,
+                flags.longValue());
+        return reply != null && reply.getBoolean("ok") && reply.getBoolean("matched") ? reply : null;
+    }
+
+    private Object crossGuestActivitySlice(Method method, Object[] args, Intent intent, Bundle reply)
+            throws Throwable {
+        List<ResolveInfo> matches = reply.getParcelableArrayList("activities");
+        List<Object> visible = new ArrayList<>();
+        if (matches != null) visible.addAll(matches);
+        Intent target = GuestRuntime.activityResolutionTarget(intent);
+        Object base = null;
+        if (target.getComponent() == null && target.getPackage() == null) {
+            // An unscoped query still sees Android handlers alongside container
+            // handlers. Prefer the container's copy of any matched guest package.
+            base = ProxySupport.invoke(mBase, method, CallerArguments.rewrite(mRt, method, args));
+            Object contents = base;
+            if (base != null && !(base instanceof List<?>)) {
+                try {
+                    contents = HiddenApi.call(base, null, "getList", new Class<?>[0]);
+                } catch (Exception | LinkageError ignored) {
+                    return base;
+                }
+            }
+            if (contents instanceof List<?> list) {
+                LinkedHashSet<String> virtual = new LinkedHashSet<>();
+                if (matches != null) for (ResolveInfo match : matches) virtual.add(match.activityInfo.packageName);
+                for (Object item : list) {
+                    if (!(item instanceof ResolveInfo info) || info.activityInfo == null
+                            || !virtual.contains(info.activityInfo.packageName)) visible.add(item);
+                }
+            }
+        }
+        Object slice = ProxySupport.parceledSlice(visible, method.getReturnType());
+        return slice != null ? slice : base;
     }
 
     private android.content.pm.ResolveInfo toResolveInfo(BinaryManifest.Component c,
@@ -482,6 +535,13 @@ final class PackageManagerProxy implements InvocationHandler {
                 return ri;
             }
             if (scoped(intent)) return null;
+            if ("resolveIntent".equals(name)) {
+                Bundle reply = crossGuestActivityQuery(intent, args);
+                if (reply != null) {
+                    List<ResolveInfo> activities = reply.getParcelableArrayList("activities");
+                    return activities == null || activities.isEmpty() ? null : activities.get(0);
+                }
+            }
         }
         if (name.startsWith("queryIntentActivities") || name.startsWith("queryIntentServices")
                 || name.startsWith("queryIntentReceivers")
@@ -499,6 +559,10 @@ final class PackageManagerProxy implements InvocationHandler {
                 if (slice != null) {
                     return slice;
                 }
+            }
+            if (name.startsWith("queryIntentActivities") && !scoped(intent)) {
+                Bundle reply = crossGuestActivityQuery(intent, args);
+                if (reply != null) return crossGuestActivitySlice(method, args, intent, reply);
             }
         }
 
@@ -528,6 +592,19 @@ final class PackageManagerProxy implements InvocationHandler {
                 var copy = ProxySupport.copyParcelable(mRt.ai, android.content.pm.ApplicationInfo.CREATOR);
                 if ((flags & PackageManager.GET_META_DATA) == 0) copy.metaData = null;
                 return copy;
+            }
+        }
+        if (args != null && ownUser(args, 2) && args[0] instanceof String pkg
+                && otherGuestCandidate(pkg) && args[1] instanceof Number flags
+                && (flags.longValue() & PackageManager.MATCH_SYSTEM_ONLY) == 0) {
+            boolean packageInfo = "getPackageInfo".equals(name) && ret == PackageInfo.class;
+            boolean appInfo = "getApplicationInfo".equals(name) && ret == android.content.pm.ApplicationInfo.class;
+            if (packageInfo || appInfo) {
+                Bundle reply = mRt.queryCrossGuestPackage(pkg, flags.longValue());
+                if (reply != null && reply.getBoolean("ok") && reply.getBoolean("matched")) {
+                    PackageInfo info = reply.getParcelable("packageInfo");
+                    return packageInfo || info == null ? info : info.applicationInfo;
+                }
             }
         }
         try {

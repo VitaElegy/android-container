@@ -189,7 +189,8 @@ public final class ActivityHooks {
                 && targetProc.equals(rt.ai.processName)
                 && targetGen > 0 && targetGen == rt.generation;
         boolean notification = si.getBooleanExtra("_c_notification", false);
-        if (ok && (notification || si.getBooleanExtra(GuestRestart.PREPARE, false)
+        if (ok && (notification || si.getBooleanExtra("_c_cross_guest", false)
+                || si.getBooleanExtra(GuestRestart.PREPARE, false)
                 || (si.getFlags() & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0
                 || ActivityStubPool.isSingleTask(rt.hostPkg, mySlot, cn.getClassName()))) {
             String digest = notification ? rt.contentDigest : rt.activityRoutingDigest();
@@ -214,6 +215,10 @@ public final class ActivityHooks {
         if (!verifyTarget(rt, stubIntent)) {
             return null;
         }
+        return resolveVerifiedStub(rt, stubIntent);
+    }
+
+    private static Intent resolveVerifiedStub(GuestRuntime rt, Intent stubIntent) {
         int reqGen = stubIntent.getIntExtra("_c_gen", 0);
         // 代次必须存在、为正且等于当前进程实际代次；全部校验通过后才允许 take 消费 token。
         if (reqGen <= 0 || rt.generation != reqGen) {
@@ -224,8 +229,11 @@ public final class ActivityHooks {
         String remoteCls = stubIntent.getStringExtra("_c_cls");
         Intent real = null;
         if (remoteCls != null) {
+            if (!rt.pkg.equals(stubIntent.getStringExtra("_c_pkg"))) return null;
             real = new Intent();
-            real.setClassName(stubIntent.getStringExtra("_c_pkg"), remoteCls);
+            real.setClassName(rt.pkg, remoteCls);
+            real.setIdentifier(stubIntent.getIdentifier());
+            real.setSourceBounds(stubIntent.getSourceBounds());
         } else {
             real = rt.take(stubIntent.getStringExtra("_c_token"));
             if (real == null && stubIntent.getStringExtra("_c_fb_cls") != null) {
@@ -362,7 +370,8 @@ public final class ActivityHooks {
                             }
                             Intent real = resolveStub(rt, stub);
                             boolean needsSameActivity = component != null &&
-                                    (ActivityStubPool.isSingleTask(rt.hostPkg, rt.slot, component.getClassName())
+                                    (stub.getBooleanExtra("_c_cross_guest", false)
+                                     || ActivityStubPool.isSingleTask(rt.hostPkg, rt.slot, component.getClassName())
                                      || (stub.getFlags() & Intent.FLAG_ACTIVITY_NEW_DOCUMENT) != 0);
                             if (real != null && (!needsSameActivity
                                     || sameActivity(at, ct, item, real.getComponent()))) {
@@ -402,36 +411,23 @@ public final class ActivityHooks {
                 continue;
             }
             if (!info.name.equals(stubIntent.getComponent().getClassName())) continue;
-            String remoteCls = stubIntent != null
-                    ? stubIntent.getStringExtra("_c_cls") : null;
-            if (remoteCls != null) {
-                Intent real = new Intent();
-                real.setClassName(stubIntent.getStringExtra("_c_pkg"), remoteCls);
-                String action = stubIntent.getStringExtra("_c_action");
-                if (action != null) {
-                    real.setAction(action);
-                }
-                real.setFlags(stubIntent.hasExtra("_c_flags")
-                        ? stubIntent.getIntExtra("_c_flags", 0) : stubIntent.getFlags());
-                int reqGen = stubIntent.getIntExtra("_c_gen", 0);
-                if (reqGen <= 0 || rt.generation != reqGen) {
-                    GuestRuntime.log("ACTIVITY_GEN_REJECT req=" + reqGen
-                            + " current=" + rt.generation);
-                    continue;
-                }
-                copyPayload(rt, stubIntent, real);
+            if (stubIntent.getStringExtra("_c_cls") != null) {
+                // Tokenless remote launches use the same decoder as onNewIntent.
+                // Only replace the payload/info, leaving the Activity token and
+                // Android's result routing to the original caller untouched.
+                Intent real = resolveVerifiedStub(rt, stubIntent);
+                if (real == null) continue;
                 ActivityInfo remoteInfo = rt.findActivity(real.getComponent());
-                if (remoteInfo != null) {
-                    HiddenApi.setField(item, "mIntent", real);
-                    HiddenApi.setField(item, "mInfo", remoteInfo);
-                    boolean rec = patchLaunchingRecord(at, ct, item, rt, real, remoteInfo);
-                    DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", remoteInfo.name, true);
-                    DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
-                    GuestRuntime.log("REMOTE_DECODE stub=" + info.name
-                            + " -> " + remoteInfo.name + " proc=" + rt.ai.processName
-                            + " record=" + rec);
-                    continue;
-                }
+                if (remoteInfo == null) continue;
+                HiddenApi.setField(item, "mIntent", real);
+                HiddenApi.setField(item, "mInfo", remoteInfo);
+                boolean rec = patchLaunchingRecord(at, ct, item, rt, real, remoteInfo);
+                DiagRecorder.step(DiagStage.ACTIVITY_LAUNCH, "DECODE", remoteInfo.name, true);
+                DiagRecorder.checkpoint(com.elegy.container.ContainerApp.get());
+                GuestRuntime.log("REMOTE_DECODE stub=" + info.name
+                        + " -> " + remoteInfo.name + " proc=" + rt.ai.processName
+                        + " record=" + rec);
+                continue;
             }
             String token = stubIntent != null ? stubIntent.getStringExtra("_c_token") : null;
             int reqGen2 = stubIntent != null ? stubIntent.getIntExtra("_c_gen", 0) : 0;

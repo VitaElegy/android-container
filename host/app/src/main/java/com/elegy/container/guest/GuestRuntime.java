@@ -374,6 +374,60 @@ public final class GuestRuntime {
         return null;
     }
 
+    private final ThreadLocal<Boolean> crossGuestLookup = new ThreadLocal<>();
+
+    public static Intent activityResolutionTarget(Intent intent) {
+        return intent != null && intent.getComponent() == null && intent.getSelector() != null
+                ? intent.getSelector() : intent;
+    }
+
+    private Bundle crossGuestRequest(Intent intent, String resolvedType, long flags) {
+        Bundle request = new Bundle();
+        if (intent != null) {
+            Intent target = activityResolutionTarget(intent);
+            // Only the filter goes to :hs. Guest extras and grants stay on the
+            // original Activity launch, never in a registry transaction.
+            Intent filter = new Intent(target.getAction());
+            filter.setComponent(target.getComponent());
+            filter.setPackage(target.getPackage());
+            filter.setDataAndType(target.getData(), target.getType() != null ? target.getType() : resolvedType);
+            if (target.getCategories() != null) {
+                for (String category : target.getCategories()) filter.addCategory(category);
+            }
+            request.putParcelable("intent", filter);
+        }
+        request.putLong("flags", flags);
+        return request;
+    }
+
+    private Bundle callCrossGuestRegistry(String method, String target, Bundle request) {
+        if (get() != this || slot < 0 || slot >= RegistryProvider.SLOT_COUNT || generation <= 0
+                || contentDigest == null || Boolean.TRUE.equals(crossGuestLookup.get())) return null;
+        crossGuestLookup.set(true);
+        try {
+            return RegistryProvider.callFromSlot(appContext, method, target, request);
+        } catch (RemoteException | RuntimeException ignored) {
+            return null;
+        } finally {
+            crossGuestLookup.remove();
+        }
+    }
+
+    public Bundle resolveCrossGuestActivity(Intent intent, String resolvedType) {
+        return callCrossGuestRegistry(RegistryProvider.M_RESOLVE_CROSS_GUEST_ACTIVITY, null,
+                crossGuestRequest(intent, resolvedType, 0));
+    }
+
+    public Bundle queryCrossGuestPackage(String targetPkg, long flags) {
+        return callCrossGuestRegistry(RegistryProvider.M_QUERY_CROSS_GUEST_PACKAGE, targetPkg,
+                crossGuestRequest(null, null, flags));
+    }
+
+    public Bundle queryCrossGuestActivities(Intent intent, String resolvedType, long flags) {
+        return callCrossGuestRegistry(RegistryProvider.M_QUERY_CROSS_GUEST_PACKAGE, null,
+                crossGuestRequest(intent, resolvedType, flags));
+    }
+
     /** 向 :hs 申请（必要时装载）目标进程的槽位，返回 slot；失败返回 -1。 */
     public int ensureProcess(String process) {
         android.os.Bundle out = ensureProcessInfo(process);

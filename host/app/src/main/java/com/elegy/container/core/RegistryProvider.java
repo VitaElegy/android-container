@@ -9,31 +9,51 @@ import com.elegy.container.diag.DiagRecorder;
 import com.elegy.container.diag.DiagStage;
 import com.elegy.container.diag.DiagReport;
 import com.elegy.container.diag.SlotExitInfo;
+import com.elegy.container.manifest.BinaryManifest;
+import com.elegy.container.ui.SpaceAppStore;
+import com.elegy.container.ui.SpaceStagingHelper;
 
 import android.app.Application;
+import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.ContentProviderClient;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.PermissionInfo;
 import android.content.pm.ProviderInfo;
+import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.os.PatternMatcher;
 import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * :hs 台账进程的入口 Provider。
@@ -114,6 +134,8 @@ public class RegistryProvider extends ContentProvider {
     public static final String M_RECOVER_GUEST = "recoverGuest";
     public static final String M_ENSURE_GUEST_PROCESS = "ensureGuestProcess";
     public static final String M_ACTIVITY_STUB = "activityStub";
+    public static final String M_RESOLVE_CROSS_GUEST_ACTIVITY = "resolveCrossGuestActivity";
+    public static final String M_QUERY_CROSS_GUEST_PACKAGE = "queryCrossGuestPackage";
     public static final String M_ACQUIRE_GUEST_PROVIDER = "acquireGuestProvider";
     public static final String M_SET_LOCATION_PROFILE = "setLocationProfile";
     public static final String M_GET_LOCATION_PROFILE = "getLocationProfile";
@@ -163,6 +185,7 @@ public class RegistryProvider extends ContentProvider {
         final String digest;
 
         final java.util.Map<String, ActivityInfo> activities;
+        volatile CrossGuestIndex crossIndex;
         final java.util.Map<String, ActivityInfo> receivers = new java.util.HashMap<>();
         BroadcastTickets broadcastTickets = new BroadcastTickets();
         final java.util.Map<String, String> tickets = new java.util.HashMap<>();
@@ -595,6 +618,8 @@ public class RegistryProvider extends ContentProvider {
                 case M_NOTIFICATION_ROUTE:
                 case M_RECOVER_GUEST:
                 case M_ACTIVITY_STUB:
+                case M_RESOLVE_CROSS_GUEST_ACTIVITY:
+                case M_QUERY_CROSS_GUEST_PACKAGE:
                 case M_ENSURE_GUEST_PROCESS:
                 case M_ACQUIRE_GUEST_PROVIDER: {
                     java.util.List<Object> owned = new java.util.ArrayList<>();
@@ -610,6 +635,10 @@ public class RegistryProvider extends ContentProvider {
                             out.putAll(recoverGuest(extras));
                         } else if (M_ACTIVITY_STUB.equals(method)) {
                             out.putAll(activityStub(extras));
+                        } else if (M_RESOLVE_CROSS_GUEST_ACTIVITY.equals(method)) {
+                            resolveCrossGuestActivity(extras, out);
+                        } else if (M_QUERY_CROSS_GUEST_PACKAGE.equals(method)) {
+                            out.putAll(queryCrossGuestPackage(arg, extras));
                         } else if (M_ENSURE_GUEST_PROCESS.equals(method)) {
                             out.putAll(ensureGuestProcess(extras));
                             out.putBoolean("dispatchOk", true);
@@ -709,9 +738,13 @@ public class RegistryProvider extends ContentProvider {
             out.putString("err", code);
         }
         out.putLong("costMs", System.currentTimeMillis() - begin);
-        Log.i(TAG, "REGISTRY_CALL method=" + whitelistMethod(method)
-                + " ok=" + out.getBoolean("ok")
-                + " costMs=" + out.getLong("costMs") + " bytes~" + out.toString().length());
+        boolean quietCrossGuest = M_QUERY_CROSS_GUEST_PACKAGE.equals(method)
+                || (M_RESOLVE_CROSS_GUEST_ACTIVITY.equals(method) && !out.getBoolean("matched"));
+        if (!quietCrossGuest || !out.getBoolean("ok")) {
+            Log.i(TAG, "REGISTRY_CALL method=" + whitelistMethod(method)
+                    + " ok=" + out.getBoolean("ok")
+                    + " costMs=" + out.getLong("costMs") + " bytes~" + out.toString().length());
+        }
         return out;
     }
 
@@ -928,7 +961,7 @@ public class RegistryProvider extends ContentProvider {
                 splitPfds.add(legacySplit);
             }
             return loadGuestInSlotInner(extras, explicitLoad, apkPfd,
-                    splitPfds.toArray(new android.os.ParcelFileDescriptor[0]), caller);
+                    splitPfds.toArray(new android.os.ParcelFileDescriptor[0]), caller, false);
         } finally {
             closeAllOwned(owned);
         }
@@ -1277,7 +1310,7 @@ public class RegistryProvider extends ContentProvider {
     private Bundle loadGuestInSlotInner(Bundle extras, boolean explicitLoad,
                                         android.os.ParcelFileDescriptor apkPfd,
                                         android.os.ParcelFileDescriptor[] splitPfds,
-                                        CallerReservation caller)
+                                        CallerReservation caller, boolean registeredLoad)
             throws Exception {
         String apk = extras.getString("apk");
         String pkg = extras.getString("pkg");
@@ -1327,9 +1360,10 @@ public class RegistryProvider extends ContentProvider {
         }
         final String id = slotId(pkg, process);
         final String key = id + "#" + digest;
-        // 只有显式装载的主进程版本才允许发布；ensure 路径只读不写。
-        final boolean publishVersion = explicitLoad && process.equals(pkg);
-        final boolean verifyPublished = !explicitLoad;
+        // Cold cross-guest starts may publish a host-registered package once, including
+        // when its first Activity lives in a secondary process. They cannot replace it.
+        final boolean publishVersion = explicitLoad && (process.equals(pkg) || registeredLoad);
+        final boolean verifyPublished = !explicitLoad || registeredLoad;
         java.util.Map<String, ActivityInfo> activities = new java.util.HashMap<>();
         java.util.Map<String, ActivityInfo> receivers = new java.util.HashMap<>();
         boolean packageVerified = false;
@@ -1339,6 +1373,9 @@ public class RegistryProvider extends ContentProvider {
                     "/proc/self/fd/" + apkPfd.getFd(), PackageManager.GET_ACTIVITIES | PackageManager.GET_RECEIVERS
                             | PackageManager.MATCH_DISABLED_COMPONENTS);
             packageVerified = info != null && pkg.equals(info.packageName);
+            if (registeredLoad && !packageVerified) {
+                throw new SecurityException("ERR_DENIED:pkg");
+            }
             if (packageVerified && info.receivers != null) {
                 for (ActivityInfo receiver : info.receivers) receivers.put(receiver.name, receiver);
             }
@@ -1353,16 +1390,16 @@ public class RegistryProvider extends ContentProvider {
             requireCallerReservationLocked(caller);
             // P0-01: 过期 ensure 绝不允许先回收/复用新版 READY 槽——任何槽位状态变更
             // 之前必须先在锁内复核所读版本仍是当前最新发布版本。
-            if (verifyPublished) {
+            ContentVersion prev = sPublished.get(pkg);
+            if (verifyPublished && (!registeredLoad || prev != null)) {
                 requirePublishedUnchangedLocked(pkg, digest);
             }
             // Only the trusted publication path records an install or update. Ensured
             // processes get the same wall-clock times, even after the registry restarts.
             GuestInstallTimes.forLoad(getContext().getSharedPreferences("guest_install_times", 0),
                     pkg, digest, packageVerified, System.currentTimeMillis()).write(snapshotExpectations);
-            ContentVersion prev = sPublished.get(pkg);
             boolean changed = publishVersion && (prev == null || !prev.digest.equals(digest));
-            if (publishVersion) {
+            if (publishVersion && (!registeredLoad || prev == null)) {
                 ContentVersion version = new ContentVersion(apk, splits, digest, activities);
                 version.receivers.putAll(receivers);
                 if (!changed) {
@@ -2387,8 +2424,484 @@ public class RegistryProvider extends ContentProvider {
         return rec;
     }
 
+    private record CrossGuestSource(String pkg, String apk, String[] splits, ContentVersion version) {}
+    private record CrossGuestFile(String path, long dev, long ino, long size, long modified, long changed) {}
+    private record CrossGuestArchive(String pkg, CrossGuestFile file, String digest, List<String> splits,
+                                     long flags) {}
+    private record CrossGuestIndex(PackageInfo info, BinaryManifest.Manifest manifest,
+                                   Map<String, List<IntentFilter>> filters) {}
+    private record CrossGuestMatch(CrossGuestSource source, ResolveInfo result) {}
+
+    private static final android.util.LruCache<CrossGuestFile, CrossGuestIndex> crossGuestIndexes =
+            new android.util.LruCache<>(32);
+    private static final android.util.LruCache<CrossGuestArchive, PackageInfo> crossGuestPackageInfos =
+            new android.util.LruCache<>(32);
+
+    private CallerReservation requireCrossGuestCaller() {
+        if (Binder.getCallingUid() != Process.myUid()) throw new SecurityException("ERR_DENIED:uid");
+        synchronized (sStateLock) {
+            SlotRecord rec = slotForCallerLocked();
+            if (rec == null) throw new SecurityException("ERR_DENIED:reservation");
+            CallerReservation caller = new CallerReservation(rec);
+            requireCallerReservationLocked(caller);
+            return caller;
+        }
+    }
+
+    private boolean isCrossGuestPackage(String pkg, CallerReservation caller) {
+        return pkg != null && !pkg.equals(caller.pkg) && !pkg.equals(getContext().getPackageName())
+                && !pkg.equals("android");
+    }
+
+    @SuppressWarnings("deprecation")
+    private Map<String, CrossGuestSource> crossGuestSources(String target, CallerReservation caller) {
+        Map<String, CrossGuestSource> sources = new TreeMap<>();
+        if (target != null && !isCrossGuestPackage(target, caller)) return sources;
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            for (Map.Entry<String, ContentVersion> e : sPublished.entrySet()) {
+                String pkg = e.getKey();
+                if ((target == null || target.equals(pkg)) && isCrossGuestPackage(pkg, caller)) {
+                    ContentVersion v = e.getValue();
+                    sources.put(pkg, new CrossGuestSource(pkg, v.apk, v.splits, v));
+                }
+            }
+        }
+        if (target != null && sources.containsKey(target)) return sources;
+        // The host UI writes in another process. Reload the registration instead of
+        // using :hs's cached SharedPreferences instance after an add/remove operation.
+        Context registrations = new ContextWrapper(getContext()) {
+            @Override
+            public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                return super.getSharedPreferences(name, mode | Context.MODE_MULTI_PROCESS);
+            }
+        };
+        for (SpaceAppStore.SpaceApp app : SpaceAppStore.loadAll(registrations)) {
+            if ((target != null && !target.equals(app.pkg)) || !isCrossGuestPackage(app.pkg, caller)
+                    || sources.containsKey(app.pkg)) continue;
+            try {
+                if (app.clonedFromInstalled) {
+                    ApplicationInfo installed = getContext().getPackageManager().getApplicationInfo(app.pkg, 0);
+                    if ((installed.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                    sources.put(app.pkg, new CrossGuestSource(app.pkg, installed.sourceDir,
+                            installed.splitSourceDirs, null));
+                } else {
+                    String apk = registeredApkPath(app.apkPath);
+                    String[] splits = new String[app.splitPaths.length];
+                    for (int i = 0; i < splits.length; i++) splits[i] = registeredApkPath(app.splitPaths[i]);
+                    sources.put(app.pkg, new CrossGuestSource(app.pkg, apk, splits, null));
+                }
+            } catch (java.io.IOException | PackageManager.NameNotFoundException ignored) {
+                // Removed or no longer installed.
+            }
+        }
+        return sources;
+    }
+
+    private String registeredApkPath(String path) throws java.io.IOException {
+        File apk = new File(path).getCanonicalFile();
+        File imports = new File(getContext().getFilesDir(), "imported_apks").getCanonicalFile();
+        File staged = new File(getContext().getFilesDir(), "staged").getCanonicalFile();
+        if (imports.equals(apk.getParentFile())
+                || (staged.equals(apk.getParentFile()) && snapshotDigest(apk.getPath()) != null)) {
+            return apk.getPath();
+        }
+        throw new java.io.IOException("ERR_INVALID_FIELD:path");
+    }
+
+    private static ParcelFileDescriptor openCrossGuestApk(String path) throws Exception {
+        java.io.FileDescriptor fd = Os.open(path, OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW
+                | OsConstants.O_CLOEXEC | OsConstants.O_NONBLOCK, 0);
+        try {
+            if (!OsConstants.S_ISREG(Os.fstat(fd).st_mode)) {
+                throw new IllegalArgumentException("ERR_INVALID_FIELD:path");
+            }
+            return ParcelFileDescriptor.dup(fd);
+        } finally {
+            Os.close(fd);
+        }
+    }
+
+    private PackageInfo readCrossGuestArchive(String pkg, ParcelFileDescriptor fd, long flags) {
+        PackageManager pm = getContext().getPackageManager();
+        String path = "/proc/self/fd/" + fd.getFd();
+        PackageInfo info = android.os.Build.VERSION.SDK_INT >= 33
+                ? pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(flags))
+                : pm.getPackageArchiveInfo(path, (int) flags);
+        return info != null && pkg.equals(info.packageName) && info.applicationInfo != null ? info : null;
+    }
+
+    private CrossGuestIndex readCrossGuestIndex(String pkg, ParcelFileDescriptor fd) throws Exception {
+        PackageInfo info = readCrossGuestArchive(pkg, fd, PackageManager.GET_ACTIVITIES
+                | PackageManager.GET_META_DATA | PackageManager.MATCH_DISABLED_COMPONENTS);
+        if (info == null) throw new SecurityException("ERR_DENIED:pkg");
+        BinaryManifest.Manifest manifest = BinaryManifest.parseApkFd(fd);
+        if (!pkg.equals(manifest.packageName)) throw new SecurityException("ERR_DENIED:pkg");
+        Map<String, List<IntentFilter>> filters = new java.util.HashMap<>();
+        for (BinaryManifest.Component c : manifest.ofType("activity")) {
+            List<IntentFilter> registered = new ArrayList<>();
+            for (BinaryManifest.Filter filter : c.filters) {
+                IntentFilter parsed = crossGuestFilter(filter);
+                if (parsed != null) registered.add(parsed);
+            }
+            filters.put(c.name, registered);
+        }
+        return new CrossGuestIndex(info, manifest, filters);
+    }
+
+    private static IntentFilter crossGuestFilter(BinaryManifest.Filter source) {
+        if (source.actions.isEmpty()) return null;
+        IntentFilter filter = new IntentFilter();
+        try {
+            for (String action : source.actions) filter.addAction(action);
+            for (String category : source.categories) filter.addCategory(category);
+            for (BinaryManifest.Data data : source.data) {
+                if (data.mimeType != null) filter.addDataType(data.mimeType);
+                if (data.scheme != null) filter.addDataScheme(data.scheme);
+                if (data.host != null) filter.addDataAuthority(data.host, data.port);
+                if (data.path != null) filter.addDataPath(data.path, PatternMatcher.PATTERN_LITERAL);
+                if (data.pathPrefix != null) filter.addDataPath(data.pathPrefix, PatternMatcher.PATTERN_PREFIX);
+                if (data.pathPattern != null) filter.addDataPath(data.pathPattern, PatternMatcher.PATTERN_SIMPLE_GLOB);
+            }
+            return filter;
+        } catch (IntentFilter.MalformedMimeTypeException | IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private void verifyPublishedBase(CrossGuestSource source, ParcelFileDescriptor fd, StructStat stat)
+            throws Exception {
+        if (source.version != null) {
+            String expected = source.version.digest.split(":", 2)[0];
+            verifyPinnedSnapshot(fd, source.apk, expected, stat.st_dev, stat.st_ino, stat.st_size);
+        }
+    }
+
+    private CrossGuestIndex crossGuestIndex(CrossGuestSource source) throws Exception {
+        ContentVersion version = source.version;
+        if (version != null && version.crossIndex != null) return version.crossIndex;
+        try (ParcelFileDescriptor fd = openCrossGuestApk(source.apk)) {
+            StructStat stat = Os.fstat(fd.getFileDescriptor());
+            if (version != null) {
+                verifyPublishedBase(source, fd, stat);
+                return version.crossIndex = readCrossGuestIndex(source.pkg, fd);
+            }
+            CrossGuestFile key = crossGuestFile(source.apk, stat);
+            CrossGuestIndex index = crossGuestIndexes.get(key);
+            if (index == null || !source.pkg.equals(index.info.packageName)) {
+                index = readCrossGuestIndex(source.pkg, fd);
+                crossGuestIndexes.put(key, index);
+            }
+            return index;
+        }
+    }
+
+    private static CrossGuestFile crossGuestFile(String path, StructStat stat) {
+        return new CrossGuestFile(path, stat.st_dev, stat.st_ino, stat.st_size,
+                stat.st_mtim.tv_sec * 1_000_000_000L + stat.st_mtim.tv_nsec,
+                stat.st_ctim.tv_sec * 1_000_000_000L + stat.st_ctim.tv_nsec);
+    }
+
+    private void setCrossGuestApplicationPaths(ApplicationInfo info, CrossGuestSource source) {
+        info.sourceDir = info.publicSourceDir = source.apk;
+        info.splitSourceDirs = info.splitPublicSourceDirs = source.splits;
+    }
+
+    private PackageInfo crossGuestPackageInfo(CrossGuestSource source, long flags) throws Exception {
+        try (ParcelFileDescriptor fd = openCrossGuestApk(source.apk)) {
+            StructStat stat = Os.fstat(fd.getFileDescriptor());
+            CrossGuestArchive key = new CrossGuestArchive(source.pkg, crossGuestFile(source.apk, stat),
+                    source.version == null ? null : source.version.digest,
+                    source.splits == null ? List.of() : java.util.Arrays.asList(source.splits), flags);
+            PackageInfo cached = crossGuestPackageInfos.get(key);
+            if (cached != null) return cached;
+            verifyPublishedBase(source, fd, stat);
+            PackageInfo info = readCrossGuestArchive(source.pkg, fd, flags);
+            if (info == null) return null;
+            setCrossGuestApplicationPaths(info.applicationInfo, source);
+            android.content.pm.ComponentInfo[][] groups = {
+                    info.activities, info.receivers, info.services, info.providers
+            };
+            for (android.content.pm.ComponentInfo[] group : groups) {
+                if (group != null) for (android.content.pm.ComponentInfo item : group) {
+                    item.applicationInfo = info.applicationInfo;
+                }
+            }
+            if (source.version != null) {
+                var times = getContext().getSharedPreferences("guest_install_times", Context.MODE_PRIVATE);
+                info.firstInstallTime = times.getLong(source.pkg + ":first", 0);
+                info.lastUpdateTime = times.getLong(source.pkg + ":last", 0);
+            }
+            crossGuestPackageInfos.put(key, info);
+            return info;
+        }
+    }
+
+    private static String activityTargetPackage(Intent intent) {
+        ComponentName cn = intent.getComponent();
+        return cn == null ? intent.getPackage() : cn.getPackageName();
+    }
+
+    private static boolean matchCrossGuestActivity(ActivityInfo activity, long flags) {
+        if (!activity.exported) return false;
+        if ((flags & PackageManager.MATCH_DISABLED_COMPONENTS) == 0
+                && (!activity.enabled || !activity.applicationInfo.enabled)) return false;
+        long directBoot = flags & (PackageManager.MATCH_DIRECT_BOOT_AWARE
+                | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
+        return directBoot == 0 || (directBoot & (activity.directBootAware
+                ? PackageManager.MATCH_DIRECT_BOOT_AWARE : PackageManager.MATCH_DIRECT_BOOT_UNAWARE)) != 0;
+    }
+
+    private static void findCrossGuestMatches(List<CrossGuestMatch> matches, CrossGuestSource source,
+                                             CrossGuestIndex index, Intent intent, long flags) {
+        if (index.info.activities == null) return;
+        ComponentName component = intent.getComponent();
+        for (ActivityInfo activity : index.info.activities) {
+            if (!matchCrossGuestActivity(activity, flags)) continue;
+            IntentFilter best = null;
+            int match = 0;
+            if (component != null) {
+                if (!activity.name.equals(component.getClassName())) continue;
+            } else {
+                if (intent.getAction() == null) continue;
+                for (IntentFilter filter : index.filters.getOrDefault(activity.name, List.of())) {
+                    if ((flags & PackageManager.MATCH_DEFAULT_ONLY) != 0
+                            && !filter.hasCategory(Intent.CATEGORY_DEFAULT)) continue;
+                    int score = filter.match(intent.getAction(), intent.getType(), intent.getScheme(),
+                            intent.getData(), intent.getCategories(), TAG);
+                    if (score >= 0 && (best == null || score > match)) {
+                        best = filter;
+                        match = score;
+                    }
+                }
+                if (best == null) continue;
+            }
+            ResolveInfo result = new ResolveInfo();
+            result.activityInfo = new ActivityInfo(activity);
+            result.activityInfo.applicationInfo = new ApplicationInfo(index.info.applicationInfo);
+            result.match = match;
+            result.isDefault = best != null && best.hasCategory(Intent.CATEGORY_DEFAULT);
+            if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0 && best != null) {
+                result.filter = new IntentFilter(best);
+            }
+            if ((flags & PackageManager.GET_META_DATA) == 0) {
+                result.activityInfo.metaData = null;
+                result.activityInfo.applicationInfo.metaData = null;
+            }
+            matches.add(new CrossGuestMatch(source, result));
+        }
+    }
+
+    private List<CrossGuestMatch> crossGuestMatches(Map<String, CrossGuestSource> sources,
+                                                    Intent intent, long flags) {
+        List<CrossGuestMatch> matches = new ArrayList<>();
+        if (intent.getComponent() == null && intent.getAction() == null) return matches;
+        for (CrossGuestSource source : sources.values()) {
+            try {
+                int first = matches.size();
+                findCrossGuestMatches(matches, source, crossGuestIndex(source), intent, flags);
+                for (int i = first; i < matches.size(); i++) {
+                    setCrossGuestApplicationPaths(matches.get(i).result.activityInfo.applicationInfo, source);
+                }
+            } catch (Exception ignored) {
+                // One missing or corrupt archive must not block other matches or Android fallback.
+            }
+        }
+        matches.sort(Comparator.comparing((CrossGuestMatch match) -> match.result.isDefault).reversed()
+                .thenComparing(Comparator.comparingInt((CrossGuestMatch match) -> match.result.match).reversed()));
+        return matches;
+    }
+
+    private Bundle queryCrossGuestPackage(String pkg, Bundle args) throws Exception {
+        CallerReservation caller = requireCrossGuestCaller();
+        Bundle out = new Bundle();
+        out.putBoolean("ok", true);
+        long flags = args.getLong("flags");
+        if ((flags & PackageManager.MATCH_SYSTEM_ONLY) != 0) return out;
+        if (pkg != null) {
+            CrossGuestSource source = crossGuestSources(pkg, caller).get(pkg);
+            if (source != null) {
+                PackageInfo info = crossGuestPackageInfo(source, flags);
+                out.putBoolean("matched", true);
+                if (info != null) out.putParcelable("packageInfo", info);
+            }
+        } else {
+            Intent intent = args.getParcelable("intent");
+            if (intent == null) return out;
+            String target = activityTargetPackage(intent);
+            Map<String, CrossGuestSource> sources = crossGuestSources(target, caller);
+            ArrayList<ResolveInfo> results = new ArrayList<>();
+            for (CrossGuestMatch match : crossGuestMatches(sources, intent, flags)) results.add(match.result);
+            out.putBoolean("matched", !results.isEmpty() || target != null && sources.containsKey(target));
+            out.putParcelableArrayList("activities", results);
+        }
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+        }
+        return out;
+    }
+
+    private boolean mayStartCrossGuestActivity(CallerReservation caller, ActivityInfo activity) throws Exception {
+        String permission = activity.permission;
+        if (permission == null) return true;
+        // AMS will see the host stub, not this manifest permission. A host grant
+        // alone must not turn into a grant to every guest, especially for signatures.
+        PackageManager pm = getContext().getPackageManager();
+        try {
+            int protection = pm.getPermissionInfo(permission, 0).getProtection();
+            if (protection != PermissionInfo.PROTECTION_NORMAL
+                    && protection != PermissionInfo.PROTECTION_DANGEROUS) return false;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return false;
+        }
+        CrossGuestSource own;
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            ContentVersion version = sPublished.get(caller.pkg);
+            own = new CrossGuestSource(caller.pkg, version.apk, version.splits, version);
+        }
+        return getContext().checkPermission(permission, caller.pid, Process.myUid())
+                == PackageManager.PERMISSION_GRANTED
+                && crossGuestIndex(own).manifest.usesPermissions.contains(permission);
+    }
+
+    private void resolveCrossGuestActivity(Bundle args, Bundle out) throws Exception {
+        CallerReservation caller = requireCrossGuestCaller();
+        Intent intent = args.getParcelable("intent");
+        String pkg = intent == null ? null : activityTargetPackage(intent);
+        out.putBoolean("matched", false);
+        if (intent == null || (intent.getComponent() == null && intent.getAction() == null)) {
+            out.putBoolean("ok", true);
+            return;
+        }
+        Map<String, CrossGuestSource> sources = crossGuestSources(pkg, caller);
+        // Explicitly scoped container requests must not launch a separate system
+        // installation of the same package when the virtual target is unavailable.
+        if (pkg != null && sources.containsKey(pkg)) out.putBoolean("matched", true);
+        for (CrossGuestMatch match : crossGuestMatches(sources, intent, PackageManager.MATCH_DEFAULT_ONLY)) {
+            out.putBoolean("matched", true);
+            if (!mayStartCrossGuestActivity(caller, match.result.activityInfo)) continue;
+            out.putAll(loadCrossGuestActivity(caller, match, intent));
+            return;
+        }
+        if (out.getBoolean("matched")) throw new SecurityException("ERR_DENIED:target");
+        out.putBoolean("ok", true);
+    }
+
+    private Bundle loadCrossGuestActivity(CallerReservation caller, CrossGuestMatch match, Intent intent)
+            throws Exception {
+        CrossGuestSource source = match.source;
+        ActivityInfo activity = match.result.activityInfo;
+        String process = normProcess(source.pkg, activity.processName);
+        String digest;
+        Bundle ready;
+        if (source.version == null) {
+            ready = loadRegisteredCrossGuest(caller, source, intent, activity.name);
+            process = ready.getString("process");
+            digest = ready.getString("contentDigest");
+        } else {
+            digest = source.version.digest;
+            Bundle request = new Bundle();
+            request.putString("pkg", source.pkg);
+            request.putString("process", process);
+            ready = readyActivityProcess(request, digest, caller);
+            if (ready == null) ready = ensureGuestProcess(request, digest, caller);
+        }
+        synchronized (sStateLock) {
+            requireCallerReservationLocked(caller);
+            requirePublishedUnchangedLocked(source.pkg, digest);
+            SlotRecord rec = requireActivitySlotLocked(source.pkg, process, digest, ready, null);
+            activity = sPublished.get(source.pkg).activities.get(activity.name);
+            if (activity == null || !matchCrossGuestActivity(activity, 0)
+                    || !process.equals(normProcess(source.pkg, activity.processName))) {
+                throw new SecurityException("ERR_STALE:reservation");
+            }
+            String suffix = switch (activity.launchMode) {
+                case ActivityInfo.LAUNCH_SINGLE_TASK ->
+                        ActivityStubPool.singleTaskSuffix(rec.activityStubs.assign(activity.taskAffinity));
+                case ActivityInfo.LAUNCH_SINGLE_INSTANCE -> "SingleInstance";
+                // The registry cannot observe B's top Activity. A shared SingleTop
+                // shell could deliver to an unrelated Activity already at the top.
+                default -> "Standard";
+            };
+            Bundle out = new Bundle();
+            out.putBoolean("ok", true);
+            out.putString("pkg", rec.pkg);
+            out.putString("cls", activity.name);
+            out.putString("stub", ActivityStubPool.slotPrefix(getContext().getPackageName(), rec.slot) + suffix);
+            out.putInt("slot", rec.slot);
+            out.putInt("gen", rec.generation);
+            out.putInt("pid", rec.pid);
+            out.putString("process", rec.process);
+            out.putString("contentDigest", rec.digest);
+            out.putInt("documentLaunchMode", activity.documentLaunchMode);
+            return out;
+        }
+    }
+
+    private Bundle loadRegisteredCrossGuest(CallerReservation caller, CrossGuestSource source,
+                                            Intent intent, String cls) throws Exception {
+        try (SpaceStagingHelper.PinnedSnapshot base = SpaceStagingHelper.pinApk(getContext(), source.apk)) {
+            List<CrossGuestMatch> pinnedMatches = new ArrayList<>();
+            findCrossGuestMatches(pinnedMatches, source, readCrossGuestIndex(source.pkg, base.pfd),
+                    intent, PackageManager.MATCH_DEFAULT_ONLY);
+            ActivityInfo activity = null;
+            for (CrossGuestMatch candidate : pinnedMatches) {
+                if (cls.equals(candidate.result.activityInfo.name)) {
+                    activity = candidate.result.activityInfo;
+                    break;
+                }
+            }
+            if (activity == null || !mayStartCrossGuestActivity(caller, activity)) {
+                throw new SecurityException("ERR_DENIED:target");
+            }
+            List<SpaceStagingHelper.PinnedSnapshot> splits = new ArrayList<>();
+            try {
+                if (source.splits != null) {
+                    for (String path : source.splits) splits.add(SpaceStagingHelper.pinApk(getContext(), path));
+                }
+                Bundle request = new Bundle();
+                request.putString("pkg", source.pkg);
+                request.putString("process", normProcess(source.pkg, activity.processName));
+                request.putString("apk", base.path);
+                putSnapshotMeta(request, "expect_apk", new SnapshotMeta(base.sha256, base.dev, base.ino, base.size));
+                int count = splits.size();
+                String[] paths = new String[count];
+                String[] digests = new String[count];
+                long[] devs = new long[count], inos = new long[count], sizes = new long[count];
+                ParcelFileDescriptor[] fds = new ParcelFileDescriptor[count];
+                for (int i = 0; i < count; i++) {
+                    SpaceStagingHelper.PinnedSnapshot split = splits.get(i);
+                    paths[i] = split.path;
+                    digests[i] = split.sha256;
+                    devs[i] = split.dev;
+                    inos[i] = split.ino;
+                    sizes[i] = split.size;
+                    fds[i] = split.pfd;
+                }
+                request.putStringArray("splits", paths);
+                if (count == 1) {
+                    putSnapshotMeta(request, "expect_split", new SnapshotMeta(digests[0], devs[0], inos[0], sizes[0]));
+                } else if (count > 1) {
+                    request.putStringArray("expect_split_digests", digests);
+                    request.putLongArray("expect_split_devs", devs);
+                    request.putLongArray("expect_split_inos", inos);
+                    request.putLongArray("expect_split_sizes", sizes);
+                }
+                return loadGuestInSlotInner(request, true, base.pfd, fds, caller, true);
+            } finally {
+                for (SpaceStagingHelper.PinnedSnapshot split : splits) split.close();
+            }
+        }
+    }
+
     /** Consumers that only need a route can reuse a live, authenticated target without reloading its APK. */
     private Bundle readyOrEnsure(Bundle request, String digest, CallerReservation caller) throws Exception {
+        Bundle ready = readyActivityProcess(request, digest, caller);
+        return ready != null ? ready : ensureGuestProcess(request, digest);
+    }
+
+    private Bundle readyActivityProcess(Bundle request, String digest, CallerReservation caller) {
         String pkg = request.getString("pkg");
         String process = request.getString("process");
         synchronized (sStateLock) {
@@ -2407,7 +2920,7 @@ public class RegistryProvider extends ContentProvider {
                 return out;
             }
         }
-        return ensureGuestProcess(request, digest);
+        return null;
     }
 
     private Bundle ensureGuestProcess(Bundle extras) throws Exception {
@@ -2420,7 +2933,13 @@ public class RegistryProvider extends ContentProvider {
         if (pkg == null || process == null) {
             throw new IllegalArgumentException("ERR_REQUIRED:pkg");
         }
-        CallerReservation caller = requireProcessCaller(pkg, process, extras, true);
+        return ensureGuestProcess(extras, expectedDigest, requireProcessCaller(pkg, process, extras, true));
+    }
+
+    /** Internal callers have already established the authority to load this exact target. */
+    private Bundle ensureGuestProcess(Bundle extras, String expectedDigest, CallerReservation caller) throws Exception {
+        String pkg = extras.getString("pkg");
+        String process = extras.getString("process");
         String logical = normProcess(pkg, process);
         final ContentVersion version;
         final String key;
@@ -3857,7 +4376,8 @@ public class RegistryProvider extends ContentProvider {
         final String pkg;
         final String scope;
         final ProfileSnapshot snap;
-        if (isTrustedHostMainCaller()) {
+        final boolean knownSlot = callerIsKnownSlotPid();
+        if (!knownSlot && isTrustedHostMainCaller()) {
             // P5-REG-3：主机按 pkg 查询同样必须过完整令牌校验，不得跳过。
             requireHostWrite("getLocationProfile", extras);
             if (requested == null || requested.isEmpty()) {
@@ -3872,7 +4392,7 @@ public class RegistryProvider extends ContentProvider {
                 if (rec == null) {
                     // 属于某个槽位记录但尚未 READY / 控制 Binder 已死 / 版本陈旧：
                     // 必须明确拒绝，绝不以“未绑定空配置”掩盖无效预留。
-                    if (callerIsKnownSlotPid()) {
+                    if (knownSlot || callerIsKnownSlotPid()) {
                         throw new SecurityException(
                                 "location profile denied: slot reservation is not live");
                     }
@@ -4025,6 +4545,8 @@ public class RegistryProvider extends ContentProvider {
             case M_NOTIFICATION_ROUTE:
             case M_RECOVER_GUEST:
             case M_ACTIVITY_STUB:
+            case M_RESOLVE_CROSS_GUEST_ACTIVITY:
+            case M_QUERY_CROSS_GUEST_PACKAGE:
             case M_PACKAGE_META:
             case M_LIST_PACKAGES:
             case M_LOAD_GUEST_IN_SLOT:
