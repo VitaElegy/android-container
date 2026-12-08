@@ -9,5 +9,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".SendViewActivity" android:exported="true" />
+        <activity android:name=".WvProbeActivity" android:exported="true" />
+        <service android:name=".WvServiceA" android:exported="false" android:process=":wvA" />
+        <service android:name=".WvServiceB" android:exported="false" android:process=":wvB" />
     </application>
 </manifest>
