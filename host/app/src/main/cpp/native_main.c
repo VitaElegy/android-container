@@ -173,6 +173,8 @@ Java_com_elegy_container_core_NativeIo_nativeArtProbe(JNIEnv *env, jclass clazz,
     return (*env)->NewStringUTF(env, out);
 }
 
+extern int io_hook_rescan_loaded(const char *tag);
+
 JNIEXPORT jstring JNICALL
 Java_com_elegy_container_core_NativeIo_nativePropProbe(JNIEnv *env, jclass clazz, jstring name) {
     (void) clazz;
@@ -180,8 +182,10 @@ Java_com_elegy_container_core_NativeIo_nativePropProbe(JNIEnv *env, jclass clazz
     char value[128] = {0};
     void *h = dlopen("libhooktest.so", RTLD_NOW);
     if (h != NULL) {
-        int (*f)(const char *, char *) = (int (*)(const char *, char *)) dlsym(h, "ht_getprop");
-        if (f != NULL) f(n, value);
+        if (io_hook_rescan_loaded("prop_probe") == 0) {
+            int (*f)(const char *, char *) = (int (*)(const char *, char *)) dlsym(h, "ht_getprop");
+            if (f != NULL) f(n, value);
+        }
         dlclose(h);
     }
     (*env)->ReleaseStringUTFChars(env, name, n);
@@ -296,8 +300,10 @@ Java_com_elegy_container_core_NativeIo_nativeClockProbe(JNIEnv *env, jclass claz
     void *h = dlopen("libhooktest.so", RTLD_NOW);
     long long virt = -1, real = -1;
     if (h != NULL) {
-        long long (*f)(int) = (long long (*)(int)) dlsym(h, "ht_clock_ns");
-        if (f != NULL) virt = f(CLOCK_MONOTONIC);
+        if (io_hook_rescan_loaded("clock_probe") == 0) {
+            long long (*f)(int) = (long long (*)(int)) dlsym(h, "ht_clock_ns");
+            if (f != NULL) virt = f(CLOCK_MONOTONIC);
+        }
         dlclose(h);
     }
     struct timespec ts;

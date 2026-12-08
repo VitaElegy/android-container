@@ -3413,6 +3413,13 @@ Java_com_elegy_container_core_NativeIo_nativeProbe(JNIEnv *env, jclass clazz, js
     return (*env)->NewStringUTF(env, result);
 }
 
+int io_hook_rescan_loaded(const char *tag) {
+    if (!__atomic_load_n(&g_enabled, __ATOMIC_ACQUIRE)) {
+        return 0;
+    }
+    return patch_rescan_or_disable(tag);
+}
+
 JNIEXPORT void JNICALL
 Java_com_elegy_container_core_NativeIo_nativeSetVirtualModel(JNIEnv *env, jclass clazz,
                                                              jstring model) {
