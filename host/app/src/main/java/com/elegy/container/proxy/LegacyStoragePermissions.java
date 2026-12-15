@@ -1,60 +1,35 @@
 package com.elegy.container.proxy;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
-import android.os.Bundle;
+import android.os.IBinder;
+import android.os.IInterface;
+import android.os.Process;
+import android.util.Log;
 
+import com.elegy.container.core.HiddenApi;
 import com.elegy.container.guest.GuestRuntime;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 
-/**
- * targetSdk<=32 客体的旧存储权限翻译。API 33+ 上系统不再授予
- * READ/WRITE_EXTERNAL_STORAGE，而客体仍会请求/检查它们：
- *  - 请求：换成宿主可授予的 READ_MEDIA_*；
- *  - 检查：宿主持有任一媒体权限即视为 READ 已授予；Scoped Storage 下
- *    MediaStore 写入不需要 WRITE，因此对旧客体视为已授予；
- *  - 结果：按客体原始权限名还原 GRANT/DENIED。
- */
+/** Legacy guest view of scoped storage. The kernel and MediaProvider still enforce host access. */
 public final class LegacyStoragePermissions {
+    private static final String READ = Manifest.permission.READ_EXTERNAL_STORAGE;
+    private static final String WRITE = Manifest.permission.WRITE_EXTERNAL_STORAGE;
+    private static final String IMAGES = Manifest.permission.READ_MEDIA_IMAGES;
+    private static final String SELECTED = Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED;
+    private static final String ACTION = "android.content.pm.action.REQUEST_PERMISSIONS";
+    private static final String NAMES = "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES";
+    private static final String RESULTS = "android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS";
+    private static final String WHO = "@android:requestPermissions:";
+    private static final String MARKER = "#container-storage#";
 
-    public static final String READ = Manifest.permission.READ_EXTERNAL_STORAGE;
-    public static final String WRITE = Manifest.permission.WRITE_EXTERNAL_STORAGE;
-    private static final String ACTION_REQUEST =
-            "android.content.pm.action.REQUEST_PERMISSIONS";
-    private static final String EXTRA_NAMES =
-            "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES";
-    private static final String EXTRA_OLD_NAMES = "android.intent.extra.PERMISSIONS";
-
-    private static final String[] MEDIA_READ = {
-            Manifest.permission.READ_MEDIA_IMAGES,
-            Manifest.permission.READ_MEDIA_VIDEO,
-            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
-    };
-
-    private static final class Pending {
-        final String pkg;
-        final String[] original;
-        final String[] sent;
-
-        Pending(String pkg, String[] original, String[] sent) {
-            this.pkg = pkg;
-            this.original = original;
-            this.sent = sent;
-        }
-    }
-
-    private static final java.util.ArrayDeque<Pending> sPending = new java.util.ArrayDeque<>();
-    private static final int MAX_PENDING = 8;
-
-    private LegacyStoragePermissions() {
-    }
+    private LegacyStoragePermissions() {}
 
     public static boolean isLegacy(String permission) {
         return READ.equals(permission) || WRITE.equals(permission);
@@ -65,109 +40,169 @@ public final class LegacyStoragePermissions {
                 && rt.pi.applicationInfo.targetSdkVersion <= 32;
     }
 
-    /** 宿主实际持有的媒体读权限。 */
-    public static boolean hasMediaRead(Context ctx) {
-        for (String p : MEDIA_READ) {
-            if (ctx.checkPermission(p, android.os.Process.myPid(),
-                    android.os.Process.myUid()) == PackageManager.PERMISSION_GRANTED) {
-                return true;
-            }
-        }
-        return false;
+    private static boolean declared(GuestRuntime rt, String permission) {
+        return rt.pi.requestedPermissions != null
+                && Arrays.asList(rt.pi.requestedPermissions).contains(permission);
     }
 
-    public static boolean granted(Context ctx, String permission) {
-        if (READ.equals(permission)) return hasMediaRead(ctx);
-        if (WRITE.equals(permission)) {
-            // API 29+ Scoped Storage：写 MediaStore 不再需要该权限。
-            return Build.VERSION.SDK_INT >= 29 || hasMediaRead(ctx);
-        }
-        return false;
+    private static boolean canRead(Context ctx) {
+        if (Build.VERSION.SDK_INT < 33) return ctx.checkSelfPermission(READ) == PackageManager.PERMISSION_GRANTED;
+        return ctx.checkSelfPermission(IMAGES) == PackageManager.PERMISSION_GRANTED
+                || (Build.VERSION.SDK_INT >= 34 && ctx.checkSelfPermission(SELECTED) == PackageManager.PERMISSION_GRANTED);
     }
 
-    /** 记录一次请求的原始/翻译对照（供结果回传时还原）。 */
-    public static void remember(String[] original, String[] sent) {
-        GuestRuntime rt = GuestRuntime.get();
-        synchronized (sPending) {
-            Pending p = new Pending(rt != null ? rt.pkg : "?", original.clone(), sent.clone());
-            sPending.addLast(p);
-            while (sPending.size() > MAX_PENDING) sPending.removeFirst();
+    static boolean granted(GuestRuntime rt, String permission) {
+        return declared(rt, permission) && (WRITE.equals(permission)
+                || (READ.equals(permission) && canRead(rt.appContext)));
+    }
+
+    static int check(GuestRuntime rt, String permission) {
+        return granted(rt, permission) ? PackageManager.PERMISSION_GRANTED
+                : PackageManager.PERMISSION_DENIED;
+    }
+
+    // ContextImpl -> PermissionManager -> IActivityManager. On S/Sv2 READ is a real
+    // host permission, so never map it recursively through canRead().
+    static boolean mapUidCheck(GuestRuntime rt, String permission, int uid) {
+        return uid == Process.myUid() && applies(rt)
+                && (WRITE.equals(permission) || (Build.VERSION.SDK_INT >= 33 && READ.equals(permission)));
+    }
+
+    static void install(GuestRuntime rt) throws Exception {
+        if (!applies(rt)) return;
+        String thread = "android.app.ActivityThread";
+        String descriptor = "android.permission.IPermissionManager";
+        Object base = HiddenApi.callStatic(thread, "getPermissionManager", new Class<?>[0]);
+        if (!(base instanceof IInterface service) || service.asBinder() == null) return;
+        Object proxy = permissionService(rt, base);
+        HiddenApi.setStaticField(thread, "sPermissionManager", proxy);
+        // Per-context PermissionManager instances also acquire this service directly.
+        ProxySupport.replaceCachedService("permissionmgr", service.asBinder(), proxy, descriptor);
+        // Discard pre-bind host answers once. Keep normal system invalidation on grant/revoke.
+        for (String field : new String[]{"sPermissionCache", "sPackageNamePermissionCache",
+                "sPermissionRequestStateCache"}) {
+            try {
+                Object cache = HiddenApi.getStaticField("android.permission.PermissionManager", field);
+                if (cache != null) HiddenApi.call(cache, null, "clear", new Class<?>[0]);
+            } catch (NoSuchFieldException ignored) {
+                // Request-state cache is new in Android 16.
+            }
         }
     }
 
-    /** 改写发给 PermissionController 的权限列表，返回是否发生变化。 */
-    public static boolean rewriteRequest(Intent intent) {
-        if (intent == null || !ACTION_REQUEST.equals(intent.getAction())) return false;
-        String[] names = intent.getStringArrayExtra(EXTRA_NAMES);
-        if (names == null) names = intent.getStringArrayExtra(EXTRA_OLD_NAMES);
-        if (names == null) return false;
-        boolean legacy = false;
-        for (String n : names) legacy |= isLegacy(n);
-        if (!legacy) return false;
-        GuestRuntime rt = GuestRuntime.get();
-        if (!applies(rt)) return false;
-
-        List<String> sent = new ArrayList<>();
-        boolean wantRead = false;
-        for (String n : names) {
-            if (READ.equals(n)) {
-                wantRead = true;
-            } else if (WRITE.equals(n)) {
-                wantRead = true; // 写相册同样依赖媒体读权限展示/选择
-            } else if (!sent.contains(n)) {
-                sent.add(n);
+    static Object permissionService(GuestRuntime rt, Object base) throws ClassNotFoundException {
+        return ProxySupport.newProxy("android.permission.IPermissionManager", (p, method, args) -> {
+            if (args == null || args.length < 3 || !(args[1] instanceof String permission)
+                    || !(args[args.length - 1] instanceof Integer last)) {
+                return ProxySupport.invoke(base, method, args);
             }
-        }
-        if (wantRead) {
-            if (!sent.contains(Manifest.permission.READ_MEDIA_IMAGES)) {
-                sent.add(Manifest.permission.READ_MEDIA_IMAGES);
-            }
-            if (!sent.contains(Manifest.permission.READ_MEDIA_VIDEO)) {
-                sent.add(Manifest.permission.READ_MEDIA_VIDEO);
-            }
-        }
-        String[] translated = sent.toArray(new String[0]);
-        synchronized (sPending) {
-            sPending.removeIf(old -> old.pkg.equals(rt.pkg) && java.util.Arrays.equals(old.sent, translated));
-            Pending p = new Pending(rt.pkg, names.clone(), translated);
-            sPending.addLast(p);
-            while (sPending.size() > MAX_PENDING) sPending.removeFirst();
-        }
-        intent.putExtra(EXTRA_NAMES, translated);
-        intent.removeExtra(EXTRA_OLD_NAMES);
-        return true;
-    }
-
-    /** 处理器入口：按发送的权限集合找回原始权限名并映射结果；无映射返回 null。 */
-    public static Bundle restore(String[] names, int[] results) {
-        if (names == null || results == null) return null;
-        GuestRuntime rt = GuestRuntime.get();
-        Pending match = null;
-        synchronized (sPending) {
-            for (Pending p : sPending) {
-                if (rt != null && !p.pkg.equals(rt.pkg)) continue;
-                if (p.sent.length != names.length) continue;
-                boolean same = true;
-                for (String n : names) {
-                    boolean found = false;
-                    for (String s : p.sent) found |= s.equals(n);
-                    same &= found;
+            boolean guest = rt.pkg.equals(args[0]);
+            switch (method.getName()) {
+                case "checkPermission" -> {
+                    // API 35+: package, permission, persistentDeviceId, userId.
+                    if (guest && args.length == 4 && rt.isCurrentUser(last)) {
+                        if (!declared(rt, permission)) return PackageManager.PERMISSION_DENIED;
+                        if (isLegacy(permission)) return check(rt, permission);
+                        args[0] = rt.hostPkg;
+                    }
                 }
-                if (same) match = p;
+                case "shouldShowRequestPermissionRationale" -> {
+                    if (guest && rt.isCurrentUser(last)) {
+                        if (isLegacy(permission)) {
+                            if (!declared(rt, permission) || granted(rt, permission)) return false;
+                            if (Build.VERSION.SDK_INT >= 33) args[1] = IMAGES;
+                        }
+                        args[0] = rt.hostPkg;
+                    }
+                }
+                case "getPermissionRequestState" -> {
+                    // Android 16 can complete Activity.requestPermissions before ATMS.
+                    // ContextImpl passes the op package and a device ID (not a user ID).
+                    if (args.length == 3 && (guest || rt.hostPkg.equals(args[0]))) {
+                        if (isLegacy(permission)) {
+                            if (!declared(rt, permission)) return 2; // denied, not requestable
+                            return granted(rt, permission) ? 0 : 1; // granted / requestable
+                        }
+                        args[0] = rt.hostPkg;
+                    }
+                }
             }
-            if (match != null) sPending.remove(match);
+            return ProxySupport.invoke(base, method, args);
+        });
+    }
+
+    /** Returns true only when a local ActivityResult has already been scheduled. */
+    static boolean request(GuestRuntime rt, Object[] args, int index) {
+        Intent request = (Intent) args[index];
+        if (!ACTION.equals(request.getAction()) || !applies(rt) || index + 4 >= args.length
+                || !(args[index + 2] instanceof IBinder token)
+                || !(args[index + 3] instanceof String who) || !who.startsWith(WHO)
+                || !(args[index + 4] instanceof Integer code) || code < 0) return false;
+        String[] original = request.getStringArrayExtra(NAMES);
+        if (original == null || Arrays.stream(original).noneMatch(LegacyStoragePermissions::isLegacy)) {
+            return false;
         }
-        if (match == null) return null;
-        boolean anyGranted = false;
-        for (int r : results) anyGranted |= r == PackageManager.PERMISSION_GRANTED;
-        int[] out = new int[match.original.length];
-        for (int i = 0; i < match.original.length; i++) {
-            out[i] = anyGranted ? PackageManager.PERMISSION_GRANTED
-                    : PackageManager.PERMISSION_DENIED;
+        LinkedHashSet<String> sent = new LinkedHashSet<>();
+        for (String name : original) {
+            if (name == null || name.contains(",") || name.contains(MARKER)) return false;
+            if (!isLegacy(name)) {
+                sent.add(name);
+            } else if (READ.equals(name) && declared(rt, READ) && !canRead(rt.appContext)) {
+                sent.add(Build.VERSION.SDK_INT >= 33 ? IMAGES : READ);
+                if (Build.VERSION.SDK_INT >= 33) sent.add(Manifest.permission.READ_MEDIA_VIDEO);
+                if (Build.VERSION.SDK_INT >= 34) sent.add(SELECTED);
+            }
         }
-        Bundle b = new Bundle();
-        b.putStringArray("permissions", match.original);
-        b.putIntArray("results", out);
-        return b;
+        if (sent.isEmpty()) {
+            Intent data = new Intent(request);
+            fill(rt, data, original, new String[0], new int[0]);
+            try {
+                Object thread = HiddenApi.callStatic("android.app.ActivityThread",
+                        "currentActivityThread", new Class<?>[0]);
+                if (thread == null) return false;
+                HiddenApi.call(thread, null, "sendActivityResult", new Class<?>[]{
+                        IBinder.class, String.class, int.class, int.class, Intent.class},
+                        token, who, code, Activity.RESULT_OK, data);
+                return true;
+            } catch (Exception | LinkageError e) {
+                Log.w("Container", "Local permission result unavailable", e);
+                sent.addAll(Arrays.asList(original));
+            }
+        }
+        // ATMS returns resultWho verbatim to this token/requestCode, even after relaunch.
+        // Carry the original order with the result itself, avoiding a process-local FIFO.
+        args[index + 3] = who + MARKER + String.join(",", original);
+        args[index] = new Intent(request).putExtra(NAMES, sent.toArray(new String[0]));
+        return false;
+    }
+
+    public static void restore(GuestRuntime rt, Object result) throws Exception {
+        if (result == null || !applies(rt)
+                || !(HiddenApi.getField(result, "mResultWho") instanceof String who)
+                || !who.startsWith(WHO)) return;
+        int marker = who.indexOf(MARKER, WHO.length());
+        if (marker < 0) return;
+        HiddenApi.setField(result, "mResultWho", who.substring(0, marker));
+        if (!(HiddenApi.getField(result, "mData") instanceof Intent data)) return;
+        String[] names = data.getStringArrayExtra(NAMES);
+        int[] results = data.getIntArrayExtra(RESULTS);
+        if (names == null || results == null || names.length == 0 || names.length != results.length) {
+            data.putExtra(NAMES, new String[0]).putExtra(RESULTS, new int[0]);
+            return;
+        }
+        fill(rt, data, who.substring(marker + MARKER.length()).split(",", -1), names, results);
+    }
+
+    private static void fill(GuestRuntime rt, Intent data, String[] original, String[] names,
+                             int[] results) {
+        int[] out = new int[original.length];
+        java.util.List<String> returned = Arrays.asList(names);
+        for (int i = 0; i < original.length; i++) {
+            String name = original[i];
+            int index = returned.indexOf(name);
+            out[i] = isLegacy(name) ? check(rt, name)
+                    : index < 0 ? PackageManager.PERMISSION_DENIED : results[index];
+        }
+        data.putExtra(NAMES, original).putExtra(RESULTS, out);
     }
 }

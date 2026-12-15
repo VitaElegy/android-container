@@ -41,7 +41,7 @@ final class GuestDexAdapters {
     record Adapter(String name, DexCallSiteRewriter rewriter) {}
 
     // Bump when cache encoding or DEX emission (including policy thunks) changes.
-    private static final String CACHE_VERSION = "v2";
+    private static final String CACHE_VERSION = "v3";
     private static final int MAX_CACHE_KEYS = 4;
     private static final int MAX_CACHE_TEXT_BYTES = 256;
 
@@ -68,7 +68,7 @@ final class GuestDexAdapters {
     static void rewrite(List<ByteBuffer> buffers, DexCallSiteRewriter policy,
                         File tempDir, File cacheRoot, String verifiedDigest,
                         VirtualConfiguration config, boolean allAdapters,
-                        boolean hasCustomPolicy) throws IOException {
+                        boolean hasCustomPolicy, boolean legacyStorage) throws IOException {
         long started = SystemClock.elapsedRealtime();
         List<Adapter> all = adapters(policy);
         long[] counts = new long[all.size()];
@@ -77,6 +77,7 @@ final class GuestDexAdapters {
         Map<DexCallSiteRewriter.Rule, String> ruleTags = new LinkedHashMap<>();
         Set<Object> seenSources = new HashSet<>();
         for (Adapter adapter : all) {
+            if ("storage".equals(adapter.name()) && !legacyStorage) continue;
             if (!isEnabled(adapter.name(), config, allAdapters, hasCustomPolicy)) continue;
             for (DexCallSiteRewriter.Rule rule : adapter.rewriter().rules()) {
                 if (seenSources.add(rule.source)) {

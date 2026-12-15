@@ -2,6 +2,8 @@ plugins {
     id 'com.android.application'
 }
 
+def guestTarget = Integer.parseInt(project.findProperty("guestTargetSdk")?.toString() ?: "36")
+
 android {
     namespace 'com.elegy.guestapp'
     compileSdk 36
@@ -10,9 +12,16 @@ android {
     defaultConfig {
         applicationId 'com.elegy.guestapp'
         minSdk 31
-        targetSdk Integer.parseInt(project.findProperty("guestTargetSdk")?.toString() ?: "36")
+        targetSdk guestTarget
         versionCode 7
         versionName '1.7.0'
+    }
+
+    if (guestTarget <= 32) {
+        sourceSets {
+            debug.manifest.srcFile 'src/legacyStorage/AndroidManifest.xml'
+            release.manifest.srcFile 'src/legacyStorage/AndroidManifest.xml'
+        }
     }
 
     flavorDimensions = ['app']

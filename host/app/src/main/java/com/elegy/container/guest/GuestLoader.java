@@ -211,7 +211,7 @@ public final class GuestLoader {
             GuestDexAdapters.rewrite(dexBuffers, PolicyDexRules.create(config.payload(), policyProbe),
                     hostCtx.getCacheDir(), new File(hostCtx.getCodeCacheDir(), "dex_adapt/" + pkg),
                     verifiedDigest,
-                    config, allAdapters, hasCustomPolicy);
+                    config, allAdapters, hasCustomPolicy, ai.targetSdkVersion <= 32);
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
                     resourceParent);

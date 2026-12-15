@@ -190,7 +190,7 @@ final class PackageManagerProxy implements InvocationHandler {
                 boolean ok;
                 if (LegacyStoragePermissions.isLegacy(copy.requestedPermissions[i])
                         && LegacyStoragePermissions.applies(mRt)) {
-                    ok = LegacyStoragePermissions.granted(mRt.appContext,
+                    ok = LegacyStoragePermissions.granted(mRt,
                             copy.requestedPermissions[i]);
                 } else {
                     ok = mRt.appContext.checkPermission(copy.requestedPermissions[i],
@@ -542,11 +542,7 @@ final class PackageManagerProxy implements InvocationHandler {
             }
             if (LegacyStoragePermissions.isLegacy((String) args[0])
                     && LegacyStoragePermissions.applies(mRt)) {
-                boolean ok = LegacyStoragePermissions.granted(mRt.appContext, (String) args[0]);
-                Log.i(TAG, "LEGACY_PERM_CHECK pkg=" + mRt.pkg + " perm=" + args[0]
-                        + " granted=" + ok);
-                return ok ? PackageManager.PERMISSION_GRANTED
-                        : PackageManager.PERMISSION_DENIED;
+                return LegacyStoragePermissions.check(mRt, (String) args[0]);
             }
             return ProxySupport.invoke(mBase, method, ProxySupport.callerPackageArgs(mRt, method, args, 1));
         }

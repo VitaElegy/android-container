@@ -57,6 +57,7 @@ HEADER = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
@@ -111,6 +112,20 @@ HEADER = """<?xml version="1.0" encoding="utf-8"?>
             android:grantUriPermissions="true" />
         <receiver android:name=".stub.StubPendingReceiver$Router" android:exported="false" />
         <activity android:name=".core.GuestPendingActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name=".ui.LinkEntryActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="elegy" android:host="guest" />
+                <data android:scheme="elegy" android:host="guest2" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".core.GuestRecoveryActivity" android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- :hs 台账进程 -->

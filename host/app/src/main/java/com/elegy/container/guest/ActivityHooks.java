@@ -16,6 +16,7 @@ import com.elegy.container.core.HiddenApi;
 import com.elegy.container.core.ActivityStubPool;
 import com.elegy.container.core.DocumentLaunchRoute;
 import com.elegy.container.core.GuestRestart;
+import com.elegy.container.proxy.LegacyStoragePermissions;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -122,15 +123,7 @@ public final class ActivityHooks {
         Field cbField = Handler.class.getDeclaredField("mCallback");
         cbField.setAccessible(true);
         final Handler.Callback prev = (Handler.Callback) cbField.get(mH);
-        final int permWhat = permissionResultWhat();
         Handler.Callback hook = msg -> {
-            if (permWhat >= 0 && msg.what == permWhat) {
-                try {
-                    rewritePermissionResult(msg.obj);
-                } catch (Throwable t) {
-                    Log.w(TAG, "PERM_RESULT_REWRITE_FAIL " + t);
-                }
-            }
             if (msg.what == EXECUTE_TRANSACTION) {
                 try {
                     decode(at, rt, msg);
@@ -359,6 +352,9 @@ public final class ActivityHooks {
             if (item == null) continue;
             try {
                 String type = item.getClass().getName();
+                if (LAI.equals(type) || RELAUNCH.equals(type)) {
+                    permissionResults(rt, item, "mPendingResults");
+                }
                 if (LAI.equals(type)) {
                     ComponentName target = decodeLaunch(at, ct, item, rt);
                     if (target != null) {
@@ -373,11 +369,12 @@ public final class ActivityHooks {
                     // preExecute may have merged another relaunch's queue into this record.
                     Object record = HiddenApi.getField(item, "mActivityClientRecord");
                     if (record != null) {
+                        permissionResults(rt, record, "pendingResults");
                         List<?> merged = (List<?>) HiddenApi.getField(record, "pendingIntents");
                         if (merged != pending) decodeIntentList(at, rt, ct, item, merged, launches, false);
                     }
-                } else if (type.contains("RequestPermissionsResult")) {
-                    rewritePermissionResult(item);
+                } else if ("android.app.servertransaction.ActivityResultItem".equals(type)) {
+                    permissionResults(rt, item, "mResultInfoList");
                 } else if (NEW_INTENT.equals(type)) {
                     List<?> intents = (List<?>) HiddenApi.getField(item, "mIntents");
                     if (!decodeIntentList(at, rt, ct, item, intents, launches, false)) {
@@ -600,62 +597,16 @@ public final class ActivityHooks {
         return out;
     }
 
-    /** ActivityThread.H 的 REQUEST_PERMISSIONS_RESULT，不同版本数值不同，按字段名取。 */
-    private static int permissionResultWhat() {
+    private static void permissionResults(GuestRuntime rt, Object holder, String field) {
+        if (!LegacyStoragePermissions.applies(rt)) return;
         try {
-            Class<?> h = Class.forName("android.app.ActivityThread$H");
-            return h.getDeclaredField("REQUEST_PERMISSIONS_RESULT").getInt(null);
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
-
-    /** 把系统按 READ_MEDIA_* 回传的结果还原成客体请求的旧存储权限名。 */
-    private static void rewritePermissionResult(Object obj) {
-        if (obj == null) return;
-        String[] names = null;
-        int[] results = null;
-        java.lang.reflect.Field namesField = null;
-        java.lang.reflect.Field resultsField = null;
-        if ("android.os.SomeArgs".equals(obj.getClass().getName())) {
-            try {
-                java.lang.reflect.Field a2 = obj.getClass().getDeclaredField("arg2");
-                java.lang.reflect.Field a3 = obj.getClass().getDeclaredField("arg3");
-                a2.setAccessible(true);
-                a3.setAccessible(true);
-                names = (String[]) a2.get(obj);
-                results = (int[]) a3.get(obj);
-                namesField = a2;
-                resultsField = a3;
-            } catch (Throwable t) {
-                return;
-            }
-        } else {
-            for (java.lang.reflect.Field f : obj.getClass().getDeclaredFields()) {
-                f.setAccessible(true);
-                try {
-                    if (names == null && f.getType() == String[].class) {
-                        names = (String[]) f.get(obj);
-                        namesField = f;
-                    } else if (results == null && f.getType() == int[].class) {
-                        results = (int[]) f.get(obj);
-                        resultsField = f;
-                    }
-                } catch (Throwable ignored) {
+            if (HiddenApi.getField(holder, field) instanceof List<?> results) {
+                for (Object result : results) {
+                    LegacyStoragePermissions.restore(rt, result);
                 }
             }
-        }
-        if (names == null || results == null) return;
-        android.os.Bundle restored =
-                com.elegy.container.proxy.LegacyStoragePermissions.restore(names, results);
-        if (restored == null) return;
-        try {
-            namesField.set(obj, restored.getStringArray("permissions"));
-            resultsField.set(obj, restored.getIntArray("results"));
-            Log.i(TAG, "PERM_RESULT_REWRITTEN sent=" + java.util.Arrays.toString(names)
-                    + " -> " + java.util.Arrays.toString(restored.getStringArray("permissions")));
-        } catch (Throwable t) {
-            Log.w(TAG, "PERM_RESULT_REWRITE_FAIL " + t);
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "Permission result translation failed", e);
         }
     }
 }

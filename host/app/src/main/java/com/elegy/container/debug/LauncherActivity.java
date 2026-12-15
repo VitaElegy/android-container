@@ -264,7 +264,6 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        requestContainerPermissions();
         // Never consume untrusted Intent extras (P5-REG-1).
         t = UiTokens.of(this);
         configureSystemBars();
@@ -1749,39 +1748,5 @@ public class LauncherActivity extends Activity {
     private static String trimErr(String err) {
         if (err == null || err.isEmpty()) return "未知错误";
         return err.length() > 80 ? err.substring(0, 80) + "…" : err;
-    }
-
-    /** 媒体/存储权限是客体发图、存图的真实前提；缺什么就向系统申请什么。 */
-    private void requestContainerPermissions() {
-        // 旧存储权限在 target 33+ 上无法通过运行时弹窗授予，宿主只申请媒体权限；
-        // 客体（target<=32）的旧权限检查由 LegacyStoragePermissions 统一翻译。
-        String[] need = {
-                android.Manifest.permission.READ_MEDIA_IMAGES,
-                android.Manifest.permission.READ_MEDIA_VIDEO,
-                "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
-        };
-        java.util.List<String> missing = new java.util.ArrayList<>();
-        for (String p : need) {
-            if (checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                missing.add(p);
-            }
-        }
-        if (missing.isEmpty()) {
-            android.util.Log.i("Container", "PERM_REQUEST none_missing");
-            return;
-        }
-        android.util.Log.i("Container", "PERM_REQUEST missing=" + missing);
-        requestPermissions(missing.toArray(new String[0]), 7001);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions,
-                                           int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 7001) {
-            android.util.Log.i("Container", "PERM_REQUEST_RESULT names="
-                    + java.util.Arrays.toString(permissions) + " results="
-                    + java.util.Arrays.toString(grantResults));
-        }
     }
 }

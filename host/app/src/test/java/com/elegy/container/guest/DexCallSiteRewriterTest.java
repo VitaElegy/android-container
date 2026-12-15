@@ -179,6 +179,9 @@ public class DexCallSiteRewriterTest {
             calls.add(new BridgeCall(ref, opcode, CameraDexRules.BRIDGE_CLASS));
         }
         assertEquals(32, calls.size() - targets.size());
+        calls.add(new BridgeCall(media("Landroidx/core/content/PermissionChecker;",
+                "checkSelfPermission", "I", "Landroid/content/Context;", "Ljava/lang/String;"),
+                Opcode.INVOKE_STATIC, StorageDexRules.BRIDGE_CLASS));
         DexPool pool = new DexPool(Opcodes.forDexVersion(39));
         new DexBackedDexFile(null, fixture(true, false)).getClasses().forEach(pool::internClass);
         List<ImmutableMethod> methods = new ArrayList<>();
@@ -201,7 +204,7 @@ public class DexCallSiteRewriterTest {
                 code.add(new ImmutableInstruction11x(resultOpcode(target), 0));
             }
             code.add(new ImmutableInstruction10x(Opcode.RETURN_VOID));
-            boolean camera = i >= targets.size();
+            boolean camera = CameraDexRules.BRIDGE_CLASS.equals(call.bridge());
             (camera ? cameraMethods : methods).add(fixtureMethod(
                     camera ? cameraFixture : audioFixture, "call" + i, args, code));
         }
@@ -248,6 +251,7 @@ public class DexCallSiteRewriterTest {
             DexCallSiteRewriter.Result result = pass.rewrite(adapted);
             assertEquals(switch (adapter.name()) {
                 case "sensor" -> 6;
+                case "storage" -> 1;
                 case "audio" -> targets.size();
                 case "camera" -> cameraMethods.size();
                 case "policy" -> 6;
