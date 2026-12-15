@@ -98,6 +98,11 @@ final class ActivityManagerProxy implements InvocationHandler {
     @Override
     public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         String name = method.getName();
+        if (("checkPermission".equals(name) || "checkPermissionForDevice".equals(name))
+                && args != null && args.length >= 3 && args[0] instanceof String permission
+                && args[2] instanceof Integer uid && LegacyStoragePermissions.mapUidCheck(mRt, permission, uid)) {
+            return LegacyStoragePermissions.check(mRt, permission);
+        }
         if ("unbindService".equals(name) && args != null && args.length == 1) {
             synchronized (pendingServices) {
                 if (pendingServices.containsKey(args[0])) {
@@ -166,6 +171,11 @@ final class ActivityManagerProxy implements InvocationHandler {
                             && !name.contains("IntentSender")) {
                         String resolvedType = i + 1 < args.length && args[i + 1] instanceof String
                                 ? (String) args[i + 1] : null;
+                        if (LegacyStoragePermissions.request(mRt, args, i)) return 0; // START_SUCCESS
+                        if (args[i] != a) {
+                            rewritten = true;
+                            continue;
+                        }
                         Intent replacement = assetStub((Intent) a, resolvedType);
                         if (replacement != null) {
                             args[i] = replacement;
@@ -217,7 +227,7 @@ final class ActivityManagerProxy implements InvocationHandler {
                 }
             }
         }
-        // Keep resultTo/resultWho/requestCode intact. Android dispatches both
+        // Keep resultTo and requestCode intact. Android dispatches both
         // @android:requestPermissions: and normal ActivityResult on the guest Activity
         // bound to that shell token, and records URI grants for the actual host UID.
         if (rewritten) ProxySupport.logRewrite(mRt, name, args);
@@ -790,7 +800,9 @@ final class ActivityManagerProxy implements InvocationHandler {
         }
         Object holder = ProxySupport.invoke(mBase, method,
                 ProxySupport.callerPackageArgs(mRt, method, args, callerIndex));
-        if (callerIndex >= 0 && holder != null) wrapHolderProvider(holder, "downloads".equals(authority));
+        if (holder != null && (callerIndex >= 0 || "media".equals(authority))) {
+            wrapHolderProvider(holder, "downloads".equals(authority), "media".equals(authority));
+        }
         return holder;
     }
 
@@ -839,6 +851,10 @@ final class ActivityManagerProxy implements InvocationHandler {
 
     /** 把 AMS 返回的 IContentProvider 包一层，校正本 UID 的调用方归属，保留委托链。 */
     private void wrapHolderProvider(Object holder, boolean downloads) {
+        wrapHolderProvider(holder, downloads, false);
+    }
+
+    private void wrapHolderProvider(Object holder, boolean downloads, boolean media) {
         try {
             java.lang.reflect.Field f = holder.getClass().getField("provider");
             Object provider = f.get(holder);
@@ -857,17 +873,10 @@ final class ActivityManagerProxy implements InvocationHandler {
                         provider.getClass().getClassLoader(),
                         new Class<?>[]{Class.forName("android.content.IContentProvider")},
                         (p, m, a) -> {
-                            if (a != null && a.length > 0
-                                    && a[0] instanceof android.content.AttributionSource) {
-                                android.content.AttributionSource source =
-                                        (android.content.AttributionSource) a[0];
-                                a[0] = mRt.callerAttribution(source);
-                            }
-                            try {
-                                return m.invoke(provider, downloads ? downloadArguments(mRt, m, a) : a);
-                            } catch (InvocationTargetException e) {
-                                throw e.getCause();
-                            }
+                            Object[] call = providerArguments(mRt, m, a);
+                            if (downloads) call = downloadArguments(mRt, m, call);
+                            if (media) call = MediaStoreArgs.normalize(m, call);
+                            return ProxySupport.invoke(provider, m, call);
                         });
                 mWrapped.put(binder, new java.lang.ref.WeakReference<>(wrapped));
                 f.set(holder, wrapped);
@@ -876,6 +885,24 @@ final class ActivityManagerProxy implements InvocationHandler {
         } catch (Throwable t) {
             Log.w(TAG, "PROXY_ICONTENT_FAIL " + t);
         }
+    }
+
+    static Object[] providerArguments(GuestRuntime rt, Method method, Object[] args) {
+        if (args == null || args.length == 0) return args;
+        if (args[0] instanceof android.content.AttributionSource source) {
+            android.content.AttributionSource caller = rt.callerAttribution(source);
+            if (source == caller) return args;
+            Object[] copy = args.clone();
+            copy[0] = caller;
+            return copy;
+        }
+        // IContentProvider still exposes deprecated default methods with a callingPkg.
+        return switch (method.getName()) {
+            case "insert", "bulkInsert", "update", "delete", "call", "query",
+                    "openFile", "openAssetFile", "openTypedAssetFile" ->
+                    ProxySupport.callerPackageArgs(rt, method, args, 0);
+            default -> args;
+        };
     }
 
     /** DownloadManager puts Context.getPackageName() in its public enqueue insert. */
@@ -901,9 +928,13 @@ final class ActivityManagerProxy implements InvocationHandler {
     /** 出站换壳：客体 Activity -> 宿主 StubActivity，真实 Intent 暂存 token。 */
     private Intent assetStub(Intent real, String resolvedType) {
         if (real == null) return null;
-        if (android.provider.MediaStore.ACTION_PICK_IMAGES.equals(real.getAction())
-                && real.getComponent() == null && real.getPackage() == null
-                && real.getSelector() == null) {
+        String action = real.getAction();
+        boolean imagePicker = (Intent.ACTION_PICK.equals(action) || Intent.ACTION_GET_CONTENT.equals(action))
+                && ((resolvedType != null && resolvedType.startsWith("image/"))
+                    || (real.getType() != null && real.getType().startsWith("image/"))
+                    || android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI.equals(real.getData()));
+        if ((android.provider.MediaStore.ACTION_PICK_IMAGES.equals(action) || imagePicker)
+                && real.getComponent() == null && real.getPackage() == null && real.getSelector() == null) {
             return null;
         }
         Intent guest = assetStub(real, false);

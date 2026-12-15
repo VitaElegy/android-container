@@ -16,6 +16,7 @@ import com.elegy.container.core.HiddenApi;
 import com.elegy.container.core.ActivityStubPool;
 import com.elegy.container.core.DocumentLaunchRoute;
 import com.elegy.container.core.GuestRestart;
+import com.elegy.container.proxy.LegacyStoragePermissions;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -351,6 +352,9 @@ public final class ActivityHooks {
             if (item == null) continue;
             try {
                 String type = item.getClass().getName();
+                if (LAI.equals(type) || RELAUNCH.equals(type)) {
+                    permissionResults(rt, item, "mPendingResults");
+                }
                 if (LAI.equals(type)) {
                     ComponentName target = decodeLaunch(at, ct, item, rt);
                     if (target != null) {
@@ -365,9 +369,12 @@ public final class ActivityHooks {
                     // preExecute may have merged another relaunch's queue into this record.
                     Object record = HiddenApi.getField(item, "mActivityClientRecord");
                     if (record != null) {
+                        permissionResults(rt, record, "pendingResults");
                         List<?> merged = (List<?>) HiddenApi.getField(record, "pendingIntents");
                         if (merged != pending) decodeIntentList(at, rt, ct, item, merged, launches, false);
                     }
+                } else if ("android.app.servertransaction.ActivityResultItem".equals(type)) {
+                    permissionResults(rt, item, "mResultInfoList");
                 } else if (NEW_INTENT.equals(type)) {
                     List<?> intents = (List<?>) HiddenApi.getField(item, "mIntents");
                     if (!decodeIntentList(at, rt, ct, item, intents, launches, false)) {
@@ -588,5 +595,18 @@ public final class ActivityHooks {
         } catch (Throwable ignored) {
         }
         return out;
+    }
+
+    private static void permissionResults(GuestRuntime rt, Object holder, String field) {
+        if (!LegacyStoragePermissions.applies(rt)) return;
+        try {
+            if (HiddenApi.getField(holder, field) instanceof List<?> results) {
+                for (Object result : results) {
+                    LegacyStoragePermissions.restore(rt, result);
+                }
+            }
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "Permission result translation failed", e);
+        }
     }
 }

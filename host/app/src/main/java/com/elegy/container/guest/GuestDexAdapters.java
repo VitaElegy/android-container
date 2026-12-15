@@ -41,7 +41,7 @@ final class GuestDexAdapters {
     record Adapter(String name, DexCallSiteRewriter rewriter) {}
 
     // Bump when cache encoding or DEX emission (including policy thunks) changes.
-    private static final String CACHE_VERSION = "v1";
+    private static final String CACHE_VERSION = "v3";
     private static final int MAX_CACHE_KEYS = 4;
     private static final int MAX_CACHE_TEXT_BYTES = 256;
 
@@ -58,6 +58,7 @@ final class GuestDexAdapters {
 
     private static List<Adapter> adapters(DexCallSiteRewriter policy) {
         return List.of(new Adapter("sensor", SensorDexRules.REWRITER),
+                new Adapter("storage", StorageDexRules.REWRITER),
                 new Adapter("audio", AudioDexRules.REWRITER),
                 new Adapter("camera", CameraDexRules.REWRITER),
                 new Adapter("policy", policy),
@@ -67,7 +68,7 @@ final class GuestDexAdapters {
     static void rewrite(List<ByteBuffer> buffers, DexCallSiteRewriter policy,
                         File tempDir, File cacheRoot, String verifiedDigest,
                         VirtualConfiguration config, boolean allAdapters,
-                        boolean hasCustomPolicy) throws IOException {
+                        boolean hasCustomPolicy, boolean legacyStorage) throws IOException {
         long started = SystemClock.elapsedRealtime();
         List<Adapter> all = adapters(policy);
         long[] counts = new long[all.size()];
@@ -76,6 +77,7 @@ final class GuestDexAdapters {
         Map<DexCallSiteRewriter.Rule, String> ruleTags = new LinkedHashMap<>();
         Set<Object> seenSources = new HashSet<>();
         for (Adapter adapter : all) {
+            if ("storage".equals(adapter.name()) && !legacyStorage) continue;
             if (!isEnabled(adapter.name(), config, allAdapters, hasCustomPolicy)) continue;
             for (DexCallSiteRewriter.Rule rule : adapter.rewriter().rules()) {
                 if (seenSources.add(rule.source)) {
@@ -426,6 +428,7 @@ final class GuestDexAdapters {
             case "policy" -> hasCustomPolicy || DebugFlags.on("debug.container.policy")
                     || DebugFlags.on("debug.container.l3l5_probe")
                     || (config != null && config.policyEnabled());
+            case "storage" -> !DebugFlags.on("debug.container.storage_off");
             case "identity" -> DebugFlags.on("debug.container.identity")
                     || (config != null && (config.identityEnabled() || config.hasCustomModel()));
             default -> false;

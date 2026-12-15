@@ -47,6 +47,11 @@ public final class BinderProxies {
             DiagRecorder.recordProxyStatus("PM", false, DiagRecorder.describe(t));
             Log.e(TAG, "PROXY_PM_FAIL", t);
         }
+        try {
+            LegacyStoragePermissions.install(rt);
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "Legacy permission proxy unavailable", e);
+        }
         for (ServicePolicy policy : ServicePolicy.values()) {
             policy.install(rt);
         }

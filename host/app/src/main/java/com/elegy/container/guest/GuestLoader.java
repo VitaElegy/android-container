@@ -211,7 +211,7 @@ public final class GuestLoader {
             GuestDexAdapters.rewrite(dexBuffers, PolicyDexRules.create(config.payload(), policyProbe),
                     hostCtx.getCacheDir(), new File(hostCtx.getCodeCacheDir(), "dex_adapt/" + pkg),
                     verifiedDigest,
-                    config, allAdapters, hasCustomPolicy);
+                    config, allAdapters, hasCustomPolicy, ai.targetSdkVersion <= 32);
             ClassLoader cl = new dalvik.system.InMemoryDexClassLoader(
                     dexBuffers.toArray(new ByteBuffer[0]), ai.nativeLibraryDir,
                     resourceParent);
@@ -1120,6 +1120,7 @@ public final class GuestLoader {
                 if (SensorDexRules.BRIDGE_CLASS.equals(name)) return GuestSensorBridge.class;
                 if (AudioDexRules.BRIDGE_CLASS.equals(name)) return GuestAudioBridge.class;
                 if (CameraDexRules.BRIDGE_CLASS.equals(name)) return GuestCameraBridge.class;
+                if (StorageDexRules.BRIDGE_CLASS.equals(name)) return GuestStorageBridge.class;
                 if (PolicyDexRules.BRIDGE_CLASS.equals(name)) return GuestPolicyBridge.class;
                 if ((PolicyDexRules.BRIDGE_CLASS + "$Decision").equals(name)) return GuestPolicyBridge.Decision.class;
                 if (RuntimeIdentityDexRules.BRIDGE_CLASS.equals(name)) return GuestIdentityBridge.class;

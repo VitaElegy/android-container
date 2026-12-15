@@ -56,6 +56,19 @@ public class MainActivity extends Activity {
             setContentView(probeView);
             return;
         }
+        if (getApplicationInfo().targetSdkVersion <= 32) {
+            String mode = storageProbeMode();
+            if ("1".equals(mode) || "mixed".equals(mode) || "write".equals(mode)) {
+                TextView status = new TextView(this);
+                status.setText("Storage probe (" + mode + ") • See GuestApp in logcat");
+                setContentView(status);
+                if (savedInstanceState == null) {
+                    startActivity(new android.content.Intent(this, PermProbeActivity.class)
+                            .putExtra("mode", mode));
+                }
+                return;
+            }
+        }
         DirectoryProbe.run(this);
         String marker;
         try {
@@ -676,6 +689,17 @@ public class MainActivity extends Activity {
             Log.i("GuestApp", "GUEST_PI_DATA_SENT mode=" + mode);
         } catch (Throwable t) {
             Log.e("GuestApp", "GUEST_PI_DATA_FAIL mode=" + mode, t);
+        }
+    }
+
+    private static String storageProbeMode() {
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method g = sp.getDeclaredMethod("get", String.class);
+            g.setAccessible(true);
+            return (String) g.invoke(null, "debug.container.storage_probe");
+        } catch (ReflectiveOperationException | SecurityException ignored) {
+            return null;
         }
     }
 }

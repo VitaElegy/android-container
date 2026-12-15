@@ -187,10 +187,16 @@ final class PackageManagerProxy implements InvocationHandler {
                 // restricted to permissions declared in this guest's verified manifest.
                 int granted = android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED;
                 copy.requestedPermissionsFlags[i] &= ~granted;
-                if (mRt.appContext.checkPermission(copy.requestedPermissions[i], Process.myPid(),
-                        Process.myUid()) == PackageManager.PERMISSION_GRANTED) {
-                    copy.requestedPermissionsFlags[i] |= granted;
+                boolean ok;
+                if (LegacyStoragePermissions.isLegacy(copy.requestedPermissions[i])
+                        && LegacyStoragePermissions.applies(mRt)) {
+                    ok = LegacyStoragePermissions.granted(mRt,
+                            copy.requestedPermissions[i]);
+                } else {
+                    ok = mRt.appContext.checkPermission(copy.requestedPermissions[i],
+                            Process.myPid(), Process.myUid()) == PackageManager.PERMISSION_GRANTED;
                 }
+                if (ok) copy.requestedPermissionsFlags[i] |= granted;
             }
         }
         int lists = PackageManager.GET_ACTIVITIES | PackageManager.GET_RECEIVERS
@@ -533,6 +539,10 @@ final class PackageManagerProxy implements InvocationHandler {
             if (mRt.pi.requestedPermissions == null
                     || !java.util.Arrays.asList(mRt.pi.requestedPermissions).contains(args[0])) {
                 return PackageManager.PERMISSION_DENIED;
+            }
+            if (LegacyStoragePermissions.isLegacy((String) args[0])
+                    && LegacyStoragePermissions.applies(mRt)) {
+                return LegacyStoragePermissions.check(mRt, (String) args[0]);
             }
             return ProxySupport.invoke(mBase, method, ProxySupport.callerPackageArgs(mRt, method, args, 1));
         }

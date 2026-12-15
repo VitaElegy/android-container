@@ -132,6 +132,12 @@ public final class GuestFileGrants {
         Uri data = translate(rt, intent.getData());
         boolean changed = data != intent.getData();
         if (changed) copy.setDataAndType(data, intent.getType());
+        String action = intent.getAction();
+        boolean send = Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action);
+        boolean camera = MediaStore.ACTION_IMAGE_CAPTURE.equals(action)
+                || MediaStore.ACTION_IMAGE_CAPTURE_SECURE.equals(action)
+                || MediaStore.ACTION_VIDEO_CAPTURE.equals(action);
+        Uri output = null;
         LinkedHashSet<Uri> grants = new LinkedHashSet<>();
         for (String key : new String[]{MediaStore.EXTRA_OUTPUT, Intent.EXTRA_STREAM}) {
             if (!intent.hasExtra(key)) continue;
@@ -140,34 +146,34 @@ public final class GuestFileGrants {
                 Uri mapped = translate(rt, (Uri) value);
                 if (mapped != value) {
                     copy.putExtra(key, mapped);
+                    changed = true;
+                }
+                if (camera && MediaStore.EXTRA_OUTPUT.equals(key)) output = mapped;
+                if (mapped != value || ((camera || send) && "content".equals(mapped.getScheme()))) {
                     grants.add(mapped);
                 }
             } else if (value instanceof ArrayList<?> && Intent.EXTRA_STREAM.equals(key)) {
-                ArrayList<Object> streams = new ArrayList<>((ArrayList<?>) value);
+                ArrayList<?> values = (ArrayList<?>) value;
+                if (values.stream().anyMatch(item -> !(item instanceof Uri))) continue;
+                ArrayList<Uri> streams = new ArrayList<>(values.size());
                 boolean streamChanged = false;
-                for (int i = 0; i < streams.size(); i++) {
-                    Object item = streams.get(i);
-                    if (!(item instanceof Uri)) continue;
+                for (Object item : values) {
                     Uri mapped = translate(rt, (Uri) item);
-                    if (mapped != item) {
-                        streams.set(i, mapped);
-                        grants.add(mapped);
-                        streamChanged = true;
-                    }
+                    streams.add(mapped);
+                    streamChanged |= mapped != item;
+                    if (mapped != item || (send && "content".equals(mapped.getScheme()))) grants.add(mapped);
                 }
-                if (streamChanged) copy.putExtra(key, streams);
+                if (streamChanged) {
+                    copy.putParcelableArrayListExtra(key, streams);
+                    changed = true;
+                }
             }
         }
-        changed |= !grants.isEmpty();
         int access = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-        if (!grants.isEmpty() && (copy.getFlags() & access) == 0) {
-            String action = intent.getAction();
-            if (MediaStore.ACTION_IMAGE_CAPTURE.equals(action) || MediaStore.ACTION_IMAGE_CAPTURE_SECURE.equals(action)
-                    || MediaStore.ACTION_VIDEO_CAPTURE.equals(action)) copy.addFlags(access);
-            else if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
-                copy.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            }
-        }
+        boolean hasContent = (data != null && "content".equals(data.getScheme())) || !grants.isEmpty();
+        // A flag applies to the entire intent. Never add write access to unrelated attachments.
+        boolean onlyOutput = output != null && "content".equals(output.getScheme())
+                && (data == null || output.equals(data)) && grants.size() == 1;
         ClipData clip = intent.getClipData();
         ClipData translated = null;
         if (clip != null) {
@@ -186,6 +192,8 @@ public final class GuestFileGrants {
                 } else if (translated != null) {
                     translated.addItem(item);
                 }
+                hasContent |= mapped != null && "content".equals(mapped.getScheme());
+                onlyOutput &= nested == null && (mapped == null || mapped.equals(output));
                 grants.remove(mapped);
             }
         }
@@ -198,19 +206,46 @@ public final class GuestFileGrants {
             copy.setClipData(translated);
             changed = true;
         }
-        if (Intent.ACTION_CHOOSER.equals(intent.getAction())) {
+        if (send && hasContent) copy.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (onlyOutput) copy.addFlags(access);
+        if (Intent.ACTION_CHOOSER.equals(action)) {
             Intent target = intent.getParcelableExtra(Intent.EXTRA_INTENT);
             Intent mapped = outbound(rt, target, internal, depth + 1);
             if (mapped != target) {
                 copy.putExtra(Intent.EXTRA_INTENT, mapped);
-                if (copy.getClipData() == null && mapped.getClipData() != null) {
-                    copy.setClipData(mapped.getClipData());
-                    copy.addFlags(mapped.getFlags() & access);
-                }
                 changed = true;
             }
+            if (mapped != null && mapped.getClipData() != null) {
+                ClipData outer = copy.getClipData();
+                ClipData inner = mapped.getClipData();
+                if (outer == null || outer == target.getClipData()) {
+                    copy.setClipData(inner);
+                    copy.addFlags(mapped.getFlags() & access);
+                    changed = true;
+                } else {
+                    // A chooser may already carry a partial copy of the target clip.
+                    LinkedHashSet<Uri> missing = new LinkedHashSet<>();
+                    for (int i = 0; i < inner.getItemCount(); i++) {
+                        Uri uri = inner.getItemAt(i).getUri();
+                        if (uri != null) missing.add(uri);
+                    }
+                    boolean sameTargets = true;
+                    for (int i = 0; i < outer.getItemCount(); i++) {
+                        ClipData.Item item = outer.getItemAt(i);
+                        if (item.getIntent() != null || (item.getUri() != null
+                                && !missing.remove(item.getUri()))) sameTargets = false;
+                    }
+                    if (!missing.isEmpty()) {
+                        ClipData merged = new ClipData(outer);
+                        for (Uri uri : missing) merged.addItem(new ClipData.Item(uri));
+                        copy.setClipData(merged);
+                        changed = true;
+                    }
+                    copy.addFlags(mapped.getFlags() & (sameTargets ? access : Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                }
+            }
         }
-        return changed ? copy : intent;
+        return changed || copy.getFlags() != intent.getFlags() ? copy : intent;
     }
 
     public static Object[] grantArguments(GuestRuntime rt, java.lang.reflect.Method method, Object[] args) {
