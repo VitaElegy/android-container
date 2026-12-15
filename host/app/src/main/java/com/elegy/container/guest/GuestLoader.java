@@ -1120,6 +1120,7 @@ public final class GuestLoader {
                 if (SensorDexRules.BRIDGE_CLASS.equals(name)) return GuestSensorBridge.class;
                 if (AudioDexRules.BRIDGE_CLASS.equals(name)) return GuestAudioBridge.class;
                 if (CameraDexRules.BRIDGE_CLASS.equals(name)) return GuestCameraBridge.class;
+                if (StorageDexRules.BRIDGE_CLASS.equals(name)) return GuestStorageBridge.class;
                 if (PolicyDexRules.BRIDGE_CLASS.equals(name)) return GuestPolicyBridge.class;
                 if ((PolicyDexRules.BRIDGE_CLASS + "$Decision").equals(name)) return GuestPolicyBridge.Decision.class;
                 if (RuntimeIdentityDexRules.BRIDGE_CLASS.equals(name)) return GuestIdentityBridge.class;

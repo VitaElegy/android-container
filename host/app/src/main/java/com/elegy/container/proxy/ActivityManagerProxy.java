@@ -166,6 +166,10 @@ final class ActivityManagerProxy implements InvocationHandler {
                             && !name.contains("IntentSender")) {
                         String resolvedType = i + 1 < args.length && args[i + 1] instanceof String
                                 ? (String) args[i + 1] : null;
+                        if (LegacyStoragePermissions.rewriteRequest((Intent) a)) {
+                            rewritten = true;
+                            continue;
+                        }
                         Intent replacement = assetStub((Intent) a, resolvedType);
                         if (replacement != null) {
                             args[i] = replacement;
@@ -790,7 +794,9 @@ final class ActivityManagerProxy implements InvocationHandler {
         }
         Object holder = ProxySupport.invoke(mBase, method,
                 ProxySupport.callerPackageArgs(mRt, method, args, callerIndex));
-        if (callerIndex >= 0 && holder != null) wrapHolderProvider(holder, "downloads".equals(authority));
+        if (callerIndex >= 0 && holder != null) {
+            wrapHolderProvider(holder, "downloads".equals(authority), "media".equals(authority));
+        }
         return holder;
     }
 
@@ -839,6 +845,10 @@ final class ActivityManagerProxy implements InvocationHandler {
 
     /** 把 AMS 返回的 IContentProvider 包一层，校正本 UID 的调用方归属，保留委托链。 */
     private void wrapHolderProvider(Object holder, boolean downloads) {
+        wrapHolderProvider(holder, downloads, false);
+    }
+
+    private void wrapHolderProvider(Object holder, boolean downloads, boolean media) {
         try {
             java.lang.reflect.Field f = holder.getClass().getField("provider");
             Object provider = f.get(holder);
@@ -864,7 +874,13 @@ final class ActivityManagerProxy implements InvocationHandler {
                                 a[0] = mRt.callerAttribution(source);
                             }
                             try {
-                                return m.invoke(provider, downloads ? downloadArguments(mRt, m, a) : a);
+                                Object[] callArgs = a;
+                                if (downloads) callArgs = downloadArguments(mRt, m, callArgs);
+                                if (media) {
+                                    callArgs = MediaStoreArgs.normalize(mRt, m,
+                                            callArgs != null ? callArgs : a);
+                                }
+                                return m.invoke(provider, callArgs);
                             } catch (InvocationTargetException e) {
                                 throw e.getCause();
                             }

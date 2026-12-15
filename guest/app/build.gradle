@@ -10,7 +10,7 @@ android {
     defaultConfig {
         applicationId 'com.elegy.guestapp'
         minSdk 31
-        targetSdk 36
+        targetSdk Integer.parseInt(project.findProperty("guestTargetSdk")?.toString() ?: "36")
         versionCode 7
         versionName '1.7.0'
     }

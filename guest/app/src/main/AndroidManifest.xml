@@ -4,6 +4,10 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+
     <application
         android:name="com.elegy.guestapp.GuestApp"
         android:allowBackup="false"
@@ -119,6 +123,10 @@
             android:exported="false"
             android:launchMode="singleTask"
             android:taskAffinity="com.elegy.guestapp.aff16" />
+
+        <activity
+            android:name="com.elegy.guestapp.PermProbeActivity"
+            android:exported="false" />
 
         <activity
             android:name="com.elegy.guestapp.DocActivity"
