@@ -2,6 +2,9 @@ package com.elegy.container.proxy;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AppOpsManager;
+import android.app.SyncNotedAppOp;
+import android.content.AttributionSource;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -14,6 +17,7 @@ import android.util.Log;
 import com.elegy.container.core.HiddenApi;
 import com.elegy.container.guest.GuestRuntime;
 
+import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 
@@ -59,6 +63,101 @@ public final class LegacyStoragePermissions {
     static int check(GuestRuntime rt, String permission) {
         return granted(rt, permission) ? PackageManager.PERMISSION_GRANTED
                 : PackageManager.PERMISSION_DENIED;
+    }
+
+    static final Object UNHANDLED = new Object();
+    private static volatile int sOpRead = -2;
+    private static volatile int sOpWrite = -2;
+
+    private static int resolveOp(String opStr, int fallback) {
+        try {
+            Object v = HiddenApi.callStatic("android.app.AppOpsManager", "strOpToOp",
+                    new Class<?>[]{String.class}, opStr);
+            if (v instanceof Integer code && code >= 0) return code;
+        } catch (Throwable ignored) {}
+        return fallback;
+    }
+
+    private static int opRead() {
+        int v = sOpRead;
+        if (v == -2) {
+            v = resolveOp(AppOpsManager.OPSTR_READ_EXTERNAL_STORAGE, 59);
+            sOpRead = v;
+        }
+        return v;
+    }
+
+    private static int opWrite() {
+        int v = sOpWrite;
+        if (v == -2) {
+            v = resolveOp(AppOpsManager.OPSTR_WRITE_EXTERNAL_STORAGE, 60);
+            sOpWrite = v;
+        }
+        return v;
+    }
+
+    private static SyncNotedAppOp makeSyncNoted(int mode, int opCode, String attributionTag, String pkg) {
+        try {
+            return SyncNotedAppOp.class
+                    .getConstructor(int.class, int.class, String.class, String.class)
+                    .newInstance(mode, opCode, attributionTag, pkg);
+        } catch (Throwable ignored) {
+            return new SyncNotedAppOp(opCode, attributionTag);
+        }
+    }
+
+    /**
+     * Translates legacy storage AppOps checks/notes (OP_READ_EXTERNAL_STORAGE /
+     * OP_WRITE_EXTERNAL_STORAGE) for targetSdk<=32 guests on API 31–36.
+     * Covers obfuscated PermissionChecker and direct AppOpsManager calls.
+     */
+    static Object appOpResult(GuestRuntime rt, Method method, Object[] args) {
+        if (!applies(rt) || args == null || args.length < 2) return UNHANDLED;
+        String name = method.getName();
+        int opIdx;
+        boolean selfUid;
+        String tag = null;
+        switch (name) {
+            case "checkOperation", "checkOperationRaw", "checkOperationForDevice",
+                 "checkOperationRawForDevice" -> {
+                opIdx = 0;
+                selfUid = Integer.valueOf(Process.myUid()).equals(args[1]);
+            }
+            case "noteOperation", "noteOperationForDevice" -> {
+                opIdx = 0;
+                selfUid = Integer.valueOf(Process.myUid()).equals(args[1]);
+                if (args.length > 3 && args[3] instanceof String s) tag = s;
+            }
+            case "noteProxyOperation", "noteProxyOperationForDevice" -> {
+                opIdx = 0;
+                if (args[1] instanceof AttributionSource src) {
+                    selfUid = src.getUid() == Process.myUid();
+                    tag = src.getAttributionTag();
+                } else {
+                    selfUid = false;
+                }
+            }
+            case "startOperation", "startOperationForDevice" -> {
+                if (args.length < 3) return UNHANDLED;
+                opIdx = 1;
+                selfUid = Integer.valueOf(Process.myUid()).equals(args[2]);
+                if (args.length > 4 && args[4] instanceof String s) tag = s;
+            }
+            default -> { return UNHANDLED; }
+        }
+        if (!selfUid || !(args[opIdx] instanceof Integer code)) return UNHANDLED;
+        String perm = null;
+        if (Build.VERSION.SDK_INT >= 33 && code == opRead()) {
+            perm = READ;
+        } else if (code == opWrite()) {
+            perm = WRITE;
+        }
+        if (perm == null) return UNHANDLED;
+        int mode = granted(rt, perm) ? AppOpsManager.MODE_ALLOWED : AppOpsManager.MODE_IGNORED;
+        Class<?> ret = method.getReturnType();
+        if (ret == int.class) return mode;
+        if (ret == SyncNotedAppOp.class) return makeSyncNoted(mode, code, tag, rt.hostPkg);
+        return UNHANDLED;
     }
 
     // ContextImpl -> PermissionManager -> IActivityManager. On S/Sv2 READ is a real

@@ -665,6 +665,10 @@ final class SystemServiceProxies {
             String descriptor = method.getDeclaringClass().getName();
             boolean appOps = descriptor.equals("com.android.internal.app.IAppOpsService");
             boolean alarm = descriptor.equals("android.app.IAlarmManager");
+            if (appOps) {
+                Object legacyOp = LegacyStoragePermissions.appOpResult(mRt, method, args);
+                if (legacyOp != LegacyStoragePermissions.UNHANDLED) return legacyOp;
+            }
             Object[] translated = args;
             if (appOps) {
                 for (int i = 0; i < args.length; i++) {
