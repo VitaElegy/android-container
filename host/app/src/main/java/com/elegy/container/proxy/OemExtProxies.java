@@ -86,10 +86,10 @@ final class OemExtProxies implements InvocationHandler {
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if ("getOplusContentProvider".equals(method.getName())) {
-            // (thread?, callingPackage, authority, userId, stable)
+            // (thread?, callingPackage, authority, userId, stable[, uri, extras...])
             Class<?>[] p = method.getParameterTypes();
-            int caller = p.length - 4;
-            if ((caller == 0 || (caller == 1 && !p[0].isPrimitive() && p[0] != String.class))
+            int caller = (p.length >= 5 && !p[0].isPrimitive() && p[0] != String.class) ? 1 : 0;
+            if (p.length >= caller + 4
                     && p[caller] == String.class && p[caller + 1] == String.class
                     && p[caller + 2] == int.class && p[caller + 3] == boolean.class
                     && method.getReturnType().isAssignableFrom(Class.forName("android.app.ContentProviderHolder"))) {
