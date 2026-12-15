@@ -30,7 +30,7 @@ public final class AppActionDialog {
     private AppActionDialog() {
     }
 
-    public static void show(Context ctx, SpaceAppStore.SpaceApp app,
+    public static Dialog show(Context ctx, AppIcons icons, SpaceAppStore.SpaceApp app,
                             boolean locationActive, Callback cb) {
         UiTokens t = UiTokens.of(ctx);
         Dialog dialog = new Dialog(ctx);
@@ -57,7 +57,7 @@ public final class AppActionDialog {
         head.setGravity(Gravity.CENTER_VERTICAL);
         int iconPx = UiTokens.dp(ctx, 48);
         ImageView icon = new ImageView(ctx);
-        icon.setImageDrawable(SpaceAppStore.loadSquircleIcon(ctx, app.pkg, app.apkPath, iconPx));
+        icons.bind(icon, app, iconPx);
         LinearLayout.LayoutParams iclp = new LinearLayout.LayoutParams(iconPx, iconPx);
         iclp.rightMargin = UiTokens.dp(ctx, 14);
         head.addView(icon, iclp);
@@ -135,16 +135,19 @@ public final class AppActionDialog {
             w.setAttributes(lp);
         }
 
-        sheet.setTranslationY(UiTokens.dpF(ctx, 64));
-        sheet.setAlpha(0f);
-        sheet.animate()
-                .translationY(0f)
-                .alpha(1f)
-                .setDuration(220)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            sheet.setTranslationY(UiTokens.dpF(ctx, 64));
+            sheet.setAlpha(0f);
+            sheet.animate()
+                    .translationY(0f)
+                    .alpha(1f)
+                    .setDuration(220)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
 
         dialog.show();
+        return dialog;
     }
 
     private static TextView makeActionRow(Context ctx, UiTokens t, String label,

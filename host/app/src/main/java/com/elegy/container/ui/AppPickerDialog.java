@@ -5,7 +5,6 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -21,7 +20,9 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
+import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 
 import java.util.ArrayList;
@@ -46,7 +47,7 @@ public final class AppPickerDialog {
     private AppPickerDialog() {
     }
 
-    public static void show(Context ctx, Set<String> existingPkgs, Callback cb) {
+    public static Dialog show(Context ctx, AppIcons icons, Set<String> existingPkgs, Callback cb) {
         UiTokens t = UiTokens.of(ctx);
         Dialog dialog = new Dialog(ctx);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -132,24 +133,24 @@ public final class AppPickerDialog {
         ilp.bottomMargin = UiTokens.dp(ctx, 12);
         sheet.addView(importRow, ilp);
 
-        // Scrollable app list
-        ScrollView scroll = new ScrollView(ctx);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout listBox = new LinearLayout(ctx);
-        listBox.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(listBox, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiTokens.dp(ctx, 360));
-        sheet.addView(scroll, sclp);
-
-        // Loading indicator
+        FrameLayout results = new FrameLayout(ctx);
+        sheet.addView(results, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiTokens.dp(ctx, 360)));
+        ListView list = new ListView(ctx);
+        list.setDivider(new ColorDrawable(t.hairline));
+        list.setDividerHeight(Math.max(1, UiTokens.dp(ctx, 0.5f)));
+        results.addView(list);
+        TextView empty = new TextView(ctx);
+        empty.setTextSize(UiTokens.TYPE_SUBHEAD);
+        empty.setTextColor(t.inkSecondary);
+        empty.setGravity(Gravity.CENTER);
+        empty.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        results.addView(empty);
+        list.setEmptyView(empty);
         ProgressBar loading = new ProgressBar(ctx);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
-                UiTokens.dp(ctx, 28), UiTokens.dp(ctx, 28));
-        llp.gravity = Gravity.CENTER_HORIZONTAL;
-        llp.topMargin = UiTokens.dp(ctx, 48);
-        listBox.addView(loading, llp);
+        loading.setContentDescription("正在读取已安装应用");
+        results.addView(loading, new FrameLayout.LayoutParams(
+                UiTokens.dp(ctx, 28), UiTokens.dp(ctx, 28), Gravity.CENTER));
 
         dialog.setContentView(sheet);
         Window w = dialog.getWindow();
@@ -165,14 +166,16 @@ public final class AppPickerDialog {
         }
 
         // Smooth Apple bottom-sheet entrance
-        sheet.setTranslationY(UiTokens.dpF(ctx, 80));
-        sheet.setAlpha(0f);
-        sheet.animate()
-                .translationY(0f)
-                .alpha(1f)
-                .setDuration(240)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            sheet.setTranslationY(UiTokens.dpF(ctx, 80));
+            sheet.setAlpha(0f);
+            sheet.animate()
+                    .translationY(0f)
+                    .alpha(1f)
+                    .setDuration(240)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .start();
+        }
 
         final Set<String> added = new HashSet<>(existingPkgs);
         final List<SpaceAppStore.InstalledCandidate> allApps = new ArrayList<>();
@@ -180,50 +183,33 @@ public final class AppPickerDialog {
         final Handler main = new Handler(Looper.getMainLooper());
         final int iconPx = UiTokens.dp(ctx, 42);
 
-        Runnable render = () -> {
-            listBox.removeAllViews();
-            String q = search.getText() != null
-                    ? search.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
-            int shown = 0;
-            for (SpaceAppStore.InstalledCandidate c : allApps) {
-                if (!q.isEmpty()
-                        && !c.label.toLowerCase(Locale.ROOT).contains(q)
-                        && !c.pkg.toLowerCase(Locale.ROOT).contains(q)) {
-                    continue;
-                }
-                if (shown > 0) {
-                    View div = new View(ctx);
-                    div.setBackgroundColor(t.hairline);
-                    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiTokens.dp(ctx, 0.5f)));
-                    dlp.leftMargin = UiTokens.dp(ctx, 54);
-                    listBox.addView(div, dlp);
-                }
-                LinearLayout row = new LinearLayout(ctx);
+        class Row {
+            final LinearLayout row;
+            final ImageView icon;
+            final TextView name, sub, btn;
+
+            Row() {
+                row = new LinearLayout(ctx);
                 row.setOrientation(LinearLayout.HORIZONTAL);
                 row.setGravity(Gravity.CENTER_VERTICAL);
                 row.setPadding(0, UiTokens.dp(ctx, 10), 0, UiTokens.dp(ctx, 10));
                 row.setMinimumHeight(UiTokens.dp(ctx, 60));
 
-                ImageView icon = new ImageView(ctx);
-                icon.setImageDrawable(SpaceAppStore.loadSquircleIcon(ctx, c.pkg, c.apkPath, iconPx));
+                icon = new ImageView(ctx);
                 LinearLayout.LayoutParams iclp = new LinearLayout.LayoutParams(iconPx, iconPx);
                 iclp.rightMargin = UiTokens.dp(ctx, 12);
                 row.addView(icon, iclp);
 
                 LinearLayout meta = new LinearLayout(ctx);
                 meta.setOrientation(LinearLayout.VERTICAL);
-                TextView name = new TextView(ctx);
-                name.setText(c.label);
+                name = new TextView(ctx);
                 name.setTextSize(UiTokens.TYPE_BODY);
                 name.setTextColor(t.inkPrimary);
                 name.setSingleLine(true);
                 name.setEllipsize(TextUtils.TruncateAt.END);
                 meta.addView(name);
 
-                TextView sub = new TextView(ctx);
-                String splitInfo = c.splitPaths.length > 0 ? " · " + c.splitPaths.length + " splits" : "";
-                sub.setText(c.pkg + splitInfo);
+                sub = new TextView(ctx);
                 sub.setTextSize(UiTokens.TYPE_CAPTION);
                 sub.setTextColor(t.inkSecondary);
                 sub.setSingleLine(true);
@@ -232,9 +218,7 @@ public final class AppPickerDialog {
                 row.addView(meta, new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-                boolean isAdded = added.contains(c.pkg);
-                TextView btn = new TextView(ctx);
-                btn.setText(isAdded ? "已添加" : "添加");
+                btn = new TextView(ctx);
                 btn.setTextSize(UiTokens.TYPE_SUBHEAD);
                 btn.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
                 btn.setGravity(Gravity.CENTER);
@@ -242,60 +226,92 @@ public final class AppPickerDialog {
                 btn.setMinimumHeight(UiTokens.dp(ctx, 34));
                 btn.setPadding(UiTokens.dp(ctx, 14), UiTokens.dp(ctx, 6),
                         UiTokens.dp(ctx, 14), UiTokens.dp(ctx, 6));
-                if (isAdded) {
-                    btn.setTextColor(t.inkSecondary);
-                    btn.setBackground(t.roundedRect(ctx, t.bgSurfaceSecondary, UiTokens.RADIUS_PILL));
-                } else {
-                    btn.setTextColor(t.accent);
-                    btn.setBackground(t.rippleRounded(ctx, t.accentSubtle, UiTokens.RADIUS_PILL));
-                    btn.setOnClickListener(v -> {
-                        added.add(c.pkg);
-                        cb.onPickInstalled(c);
-                        btn.setText("已添加");
-                        btn.setTextColor(t.inkSecondary);
-                        btn.setBackground(t.roundedRect(ctx, t.bgSurfaceSecondary, UiTokens.RADIUS_PILL));
-                        btn.setOnClickListener(null);
-                    });
-                }
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 blp.leftMargin = UiTokens.dp(ctx, 10);
                 row.addView(btn, blp);
 
-                listBox.addView(row);
-                shown++;
+                row.setTag(this);
             }
-            if (shown == 0) {
-                TextView empty = new TextView(ctx);
-                empty.setText(q.isEmpty() ? "未找到可添加的用户应用" : "未找到匹配“" + q + "”的应用");
-                empty.setTextSize(UiTokens.TYPE_SUBHEAD);
-                empty.setTextColor(t.inkSecondary);
-                empty.setGravity(Gravity.CENTER);
-                empty.setPadding(0, UiTokens.dp(ctx, 48), 0, UiTokens.dp(ctx, 48));
-                listBox.addView(empty);
-            }
-        };
 
+            void bind(SpaceAppStore.InstalledCandidate c) {
+                icons.bind(icon, c.pkg, c.apkPath, 0, iconPx);
+                name.setText(c.label);
+                sub.setText(c.pkg + (c.splitPaths.length > 0 ? " · " + c.splitPaths.length + " 个分包" : ""));
+                boolean exists = added.contains(c.pkg);
+                btn.setText(exists ? "已添加" : "添加");
+                btn.setContentDescription((exists ? "已添加 " : "添加 ") + c.label);
+                btn.setEnabled(!exists);
+                btn.setTextColor(exists ? t.inkSecondary : t.accent);
+                btn.setBackground(exists
+                        ? t.roundedRect(ctx, t.bgSurfaceSecondary, UiTokens.RADIUS_PILL)
+                        : t.rippleRounded(ctx, t.accentSubtle, UiTokens.RADIUS_PILL));
+                btn.setOnClickListener(exists ? null : v -> {
+                    added.add(c.pkg);
+                    cb.onPickInstalled(c);
+                    bind(c);
+                });
+            }
+        }
+
+        class Apps extends BaseAdapter {
+            final List<SpaceAppStore.InstalledCandidate> filtered = new ArrayList<>();
+            boolean ready;
+
+            void filter() {
+                if (!ready) return;
+                String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+                filtered.clear();
+                for (SpaceAppStore.InstalledCandidate c : allApps) {
+                    if (q.isEmpty() || c.label.toLowerCase(Locale.ROOT).contains(q)
+                            || c.pkg.toLowerCase(Locale.ROOT).contains(q)) filtered.add(c);
+                }
+                empty.setText(filtered.isEmpty()
+                        ? (q.isEmpty() ? "未找到可添加的用户应用" : "未找到匹配的应用") : "");
+                notifyDataSetChanged();
+                list.setSelection(0);
+            }
+
+            @Override public int getCount() { return filtered.size(); }
+            @Override public SpaceAppStore.InstalledCandidate getItem(int i) { return filtered.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View recycled, ViewGroup parent) {
+                Row row = recycled == null ? new Row() : (Row) recycled.getTag();
+                row.bind(getItem(i));
+                return row.row;
+            }
+        }
+        Apps apps = new Apps();
+        list.setAdapter(apps);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                render.run();
+            @Override public void afterTextChanged(Editable s) { apps.filter(); }
+        });
+
+        Context app = ctx.getApplicationContext();
+        dialog.setOnDismissListener(d -> io.shutdownNow());
+        dialog.show();
+        io.execute(() -> {
+            try {
+                List<SpaceAppStore.InstalledCandidate> loaded = SpaceAppStore.queryInstalledApps(app);
+                main.post(() -> {
+                    if (!dialog.isShowing()) return;
+                    loading.setVisibility(View.GONE);
+                    allApps.addAll(loaded);
+                    apps.ready = true;
+                    apps.filter();
+                });
+            } catch (RuntimeException e) {
+                main.post(() -> {
+                    if (!dialog.isShowing()) return;
+                    loading.setVisibility(View.GONE);
+                    empty.setText("无法读取应用列表，请重新打开或导入本地 APK");
+                });
+            } finally {
+                io.shutdown();
             }
         });
-
-        io.execute(() -> {
-            List<SpaceAppStore.InstalledCandidate> loaded = SpaceAppStore.queryInstalledApps(ctx);
-            main.post(() -> {
-                if (dialog.isShowing()) {
-                    allApps.clear();
-                    allApps.addAll(loaded);
-                    render.run();
-                }
-            });
-            io.shutdown();
-        });
-
-        dialog.show();
+        return dialog;
     }
 }

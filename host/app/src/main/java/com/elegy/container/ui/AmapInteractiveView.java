@@ -94,6 +94,7 @@ public final class AmapInteractiveView extends View {
     private String placeLabel = "北京 · 国贸";
 
     private boolean dragging = false;
+    private ValueAnimator flight, lift;
     private float pinLift = 0f; // 0..1
     private float lastX;
     private float lastY;
@@ -173,11 +174,13 @@ public final class AmapInteractiveView extends View {
     }
 
     public void flyTo(double gcjLat, double gcjLon, float targetZoom) {
+        if (flight != null) flight.cancel();
         final double startLat = centerLat;
         final double startLon = centerLon;
         final float startZ = zoom;
         final float endZ = clampZoom(targetZoom);
         ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        flight = anim;
         anim.setDuration(260);
         anim.setInterpolator(new DecelerateInterpolator());
         anim.addUpdateListener(a -> {
@@ -191,6 +194,7 @@ public final class AmapInteractiveView extends View {
     }
 
     public void setCenterImmediate(double gcjLat, double gcjLon) {
+        if (flight != null) flight.cancel();
         this.centerLat = clampLat(gcjLat);
         this.centerLon = clampLon(gcjLon);
         invalidate();
@@ -212,6 +216,7 @@ public final class AmapInteractiveView extends View {
 
         int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            if (flight != null) flight.cancel();
             if (zoomInRect.contains(ev.getX(), ev.getY())) {
                 flyTo(centerLat, centerLon, zoom + 1f);
                 return true;
@@ -255,7 +260,9 @@ public final class AmapInteractiveView extends View {
     }
 
     private void animatePinLift(float target) {
+        if (lift != null) lift.cancel();
         ValueAnimator a = ValueAnimator.ofFloat(pinLift, target);
+        lift = a;
         a.setDuration(140);
         a.setInterpolator(new DecelerateInterpolator());
         a.addUpdateListener(v -> {
@@ -263,6 +270,12 @@ public final class AmapInteractiveView extends View {
             invalidate();
         });
         a.start();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        if (flight != null) flight.cancel();
+        if (lift != null) lift.cancel();
+        super.onDetachedFromWindow();
     }
 
     private void panByPixels(float dxPx, float dyPx) {

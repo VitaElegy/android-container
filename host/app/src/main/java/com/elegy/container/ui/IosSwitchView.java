@@ -25,6 +25,7 @@ public final class IosSwitchView extends View {
     private final RectF trackRect = new RectF();
 
     private boolean checked = false;
+    private ValueAnimator slide;
     private float progress = 0f;
     private OnCheckedChangeListener listener;
 
@@ -53,7 +54,9 @@ public final class IosSwitchView extends View {
             return;
         }
         this.checked = value;
+        if (slide != null) slide.cancel();
         ValueAnimator anim = ValueAnimator.ofFloat(progress, value ? 1f : 0f);
+        slide = anim;
         anim.setDuration(180);
         anim.setInterpolator(new DecelerateInterpolator());
         anim.addUpdateListener(a -> {
@@ -67,9 +70,15 @@ public final class IosSwitchView extends View {
     }
 
     public void setCheckedImmediate(boolean value) {
+        if (slide != null) slide.cancel();
         this.checked = value;
         this.progress = value ? 1f : 0f;
         invalidate();
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        setCheckedImmediate(checked);
+        super.onDetachedFromWindow();
     }
 
     @Override

@@ -34,7 +34,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 /**
  * 客体装载器：运行在 :pK 槽位进程里。
@@ -540,7 +539,7 @@ public final class GuestLoader {
         ParcelFileDescriptor dup = dupRewound(pfd);
         java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
         try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(dup)) {
-            byte[] b = new byte[8192];
+            byte[] b = new byte[128 * 1024];
             int r;
             while ((r = in.read(b)) > 0) {
                 md.update(b, 0, r);
@@ -551,21 +550,6 @@ public final class GuestLoader {
             sb.append(String.format("%02x", x));
         }
         return sb.toString();
-    }
-
-    private static byte[] readAll(InputStream in, long max) throws java.io.IOException {
-        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int r;
-        long total = 0;
-        while ((r = in.read(buf)) > 0) {
-            total += r;
-            if (total > max) {
-                throw new java.io.IOException("entry too large: " + total);
-            }
-            bos.write(buf, 0, r);
-        }
-        return bos.toByteArray();
     }
 
     /** 从固定 FD 流式解压 lib/arm64-v8a/*.so，绝不按路径重开 APK。 */
@@ -620,6 +604,7 @@ public final class GuestLoader {
             byte[] chunk = new byte[64 * 1024];
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
+                if (!entry.getName().startsWith("classes")) continue;
                 java.util.regex.Matcher match = DEX_NAME.matcher(entry.getName());
                 if (!match.matches()) continue;
                 long size = entry.getSize();
@@ -642,20 +627,8 @@ public final class GuestLoader {
     /** 从固定 FD 读 AndroidManifest.xml 并解析，绝不按路径重开。 */
     private static com.elegy.container.manifest.BinaryManifest.Manifest parseManifestFd(
             ParcelFileDescriptor pfd) {
-        ParcelFileDescriptor dup = null;
         try {
-            dup = dupRewound(pfd);
-            try (InputStream raw = new ParcelFileDescriptor.AutoCloseInputStream(dup);
-                 ZipInputStream zis = new ZipInputStream(raw)) {
-                ZipEntry e;
-                while ((e = zis.getNextEntry()) != null) {
-                    if ("AndroidManifest.xml".equals(e.getName())) {
-                        return com.elegy.container.manifest.BinaryManifest.parse(
-                                readAll(zis, MAX_MANIFEST_BYTES));
-                    }
-                }
-            }
-            throw new IllegalStateException("no AndroidManifest.xml in FD");
+            return com.elegy.container.manifest.BinaryManifest.parseApkFd(pfd, MAX_MANIFEST_BYTES);
         } catch (Throwable t) {
             DiagRecorder.step(DiagStage.APK_PARSE, "MANIFEST_PARSE", DiagRecorder.describe(t), false);
             Log.w(TAG, "GUEST_LOAD manifest parse failed", t);

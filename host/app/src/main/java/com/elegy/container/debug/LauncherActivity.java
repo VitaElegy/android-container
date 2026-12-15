@@ -7,6 +7,7 @@ import com.elegy.container.diag.DiagReport;
 import com.elegy.container.diag.DiagStage;
 import com.elegy.container.diag.DiagStore;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Intent;
@@ -34,6 +35,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -45,6 +47,7 @@ import com.elegy.container.ui.AmapInteractiveView;
 import com.elegy.container.ui.AmapKeyDialog;
 import com.elegy.container.update.UpdateDialog;
 import com.elegy.container.ui.AppActionDialog;
+import com.elegy.container.ui.AppIcons;
 import com.elegy.container.ui.AppPickerDialog;
 import com.elegy.container.ui.IosSwitchView;
 import com.elegy.container.ui.SpaceAppStore;
@@ -52,6 +55,7 @@ import com.elegy.container.ui.SpaceStagingHelper;
 import com.elegy.container.ui.UiTokens;
 import com.elegy.container.ui.VirtualConfigDialog;
 
+import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -70,8 +74,10 @@ import java.util.concurrent.Executors;
 public class LauncherActivity extends Activity {
 
     private static final int REQ_IMPORT_APK = 4101;
+    private static final int REQ_MEDIA_PERMS = 4102;
     private static final int TAB_SPACE = 0;
     private static final int TAB_LOCATION = 1;
+    private boolean mediaPermsPrompted;
 
     private static final class Preset {
         final String name;
@@ -99,11 +105,17 @@ public class LauncherActivity extends Activity {
 
     private UiTokens t;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService statusPool = Executors.newSingleThreadExecutor();
     private final ExecutorService geoPool = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private int activeTab = TAB_SPACE;
-    private List<SpaceAppStore.SpaceApp> spaceApps;
+    private AppIcons icons;
+    private WeakReference<Dialog> appSheet = new WeakReference<>(null);
+    private List<SpaceAppStore.SpaceApp> spaceApps = List.of();
+    private boolean spaceReady;
+    private final Map<String, View> locationDots = new HashMap<>();
+    private TextView spaceSummary;
     private final Map<String, Boolean> locEnabledByPkg = new HashMap<>();
     private String selectedLocPkg;
     private String activePlaceTitle = PRESETS[0].name;
@@ -112,7 +124,20 @@ public class LauncherActivity extends Activity {
     private double currentGcjLon = PRESETS[0].gcjLon;
     private boolean updatingInputs = false;
     private boolean advancedExpanded = false;
-    private volatile String launchingPkg;
+    private String launchingPkg;
+    private boolean importing;
+    private LinearLayout progressRow;
+    private TextView progressText;
+    private TextView elapsedText;
+    private long operationStart;
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!resumed || isDestroyed() || progressRow.getVisibility() != View.VISIBLE) return;
+            long seconds = (SystemClock.elapsedRealtime() - operationStart) / 1000;
+            elapsedText.setText(seconds + " 秒");
+            main.postDelayed(this, 1000);
+        }
+    };
     private static final long CRASH_WINDOW_MS = 90_000L;
     private boolean resumed;
     private android.os.FileObserver reportObserver;
@@ -243,6 +268,8 @@ public class LauncherActivity extends Activity {
     private EditText poiSearchInput;
     private LinearLayout poiResultsBox;
     private Runnable pendingPoiSearch;
+    private int poiRequest;
+    private int profileRequest;
     private LinearLayout locAppRow;
     private IosSwitchView locSwitch;
     private LinearLayout presetRow;
@@ -263,21 +290,100 @@ public class LauncherActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        long start = SystemClock.elapsedRealtime();
         super.onCreate(savedInstanceState);
         // Never consume untrusted Intent extras (P5-REG-1).
         t = UiTokens.of(this);
+        icons = new AppIcons(t);
         configureSystemBars();
 
-        spaceApps = SpaceAppStore.loadAll(this);
-        if (!spaceApps.isEmpty()) {
-            selectedLocPkg = spaceApps.get(0).pkg;
-        }
+        io.execute(() -> {
+            List<SpaceAppStore.SpaceApp> apps = SpaceAppStore.loadAll(this);
+            main.post(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                spaceApps = apps;
+                spaceReady = true;
+                if (!apps.isEmpty()) selectedLocPkg = apps.get(0).pkg;
+                addButton.setEnabled(true);
+                navLocBtn.setEnabled(true);
+                renderSpacePage();
+                spaceContent.getViewTreeObserver().addOnPreDrawListener(
+                        new android.view.ViewTreeObserver.OnPreDrawListener() {
+                            @Override public boolean onPreDraw() {
+                                spaceContent.getViewTreeObserver().removeOnPreDrawListener(this);
+                                android.util.Log.i("ContainerUI", "SPACE_PRE_DRAW apps=" + apps.size()
+                                        + " elapsedMs=" + (SystemClock.elapsedRealtime() - start));
+                                return true;
+                            }
+                        });
+                refreshLocationStatusesAsync();
+                if (resumed) checkRecentLaunchCrash();
+            });
+        });
 
         updates = new UpdateDialog(this);
         buildUi();
         updates.restoreState(savedInstanceState);
         updates.checkOnLaunch();
-        refreshLocationStatusesAsync();
+        main.post(this::requestMediaPermissionsIfNeeded);
+    }
+
+    private void requestMediaPermissionsIfNeeded() {
+        if (mediaPermsPrompted || isFinishing() || isDestroyed()) return;
+        String[] needed;
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            boolean hasImages = checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            boolean hasVideo = checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (hasImages && hasVideo) return;
+            needed = new String[]{
+                    android.Manifest.permission.READ_MEDIA_IMAGES,
+                    android.Manifest.permission.READ_MEDIA_VIDEO,
+                    android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            };
+        } else if (android.os.Build.VERSION.SDK_INT == 33) {
+            boolean hasImages = checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            boolean hasVideo = checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (hasImages && hasVideo) return;
+            needed = new String[]{
+                    android.Manifest.permission.READ_MEDIA_IMAGES,
+                    android.Manifest.permission.READ_MEDIA_VIDEO
+            };
+        } else {
+            if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+            needed = new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE};
+        }
+        mediaPermsPrompted = true;
+        requestPermissions(needed, REQ_MEDIA_PERMS);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_MEDIA_PERMS || isFinishing() || isDestroyed()) return;
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            boolean hasImages = checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            boolean hasSelected = android.os.Build.VERSION.SDK_INT >= 34
+                    && checkSelfPermission(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (hasImages) {
+                showBanner("已授予完整相册权限，容器内应用可正常发图与存图", false);
+            } else if (hasSelected) {
+                showBanner("仅授权部分照片；若应用相册显示 0 张，请在系统权限中改为「始终允许全部」", true);
+            } else {
+                showBanner("未授予相册权限，容器内应用将无法浏览系统相册", true);
+            }
+        } else if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            showBanner("已授予存储权限，容器内应用可正常发图与存图", false);
+        } else {
+            showBanner("未授予存储权限，容器内应用将无法浏览系统相册", true);
+        }
     }
 
     @Override
@@ -291,12 +397,14 @@ public class LauncherActivity extends Activity {
         super.onResume();
         updates.onResume();
         resumed = true;
-        checkRecentLaunchCrash();
+        if (importing || launchingPkg != null) main.postDelayed(tick, 1000);
+        if (spaceReady) checkRecentLaunchCrash();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        main.removeCallbacks(tick);
         stopCrashWatch();
         super.onPause();
     }
@@ -304,13 +412,16 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onDestroy() {
         updates.close();
+        Dialog sheet = appSheet.get();
+        if (sheet != null) sheet.dismiss();
         if (virtualConfigDialog != null) virtualConfigDialog.dismiss();
         stopCrashWatch();
         if (launchError != null) launchError.dismiss();
         super.onDestroy();
-        if (bannerHideTask != null) main.removeCallbacks(bannerHideTask);
-        if (pendingPoiSearch != null) main.removeCallbacks(pendingPoiSearch);
+        main.removeCallbacksAndMessages(null);
+        icons.close();
         io.shutdownNow();
+        statusPool.shutdownNow();
         geoPool.shutdownNow();
     }
 
@@ -408,7 +519,6 @@ public class LauncherActivity extends Activity {
             updateKeyPillLabel();
             showBanner(AmapGeoClient.hasKey(this) ? "高德 Key 已验证并保存" : "已清除高德 Key", false);
         }));
-        updateKeyPillLabel();
         FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         klp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
@@ -423,6 +533,7 @@ public class LauncherActivity extends Activity {
         bannerView.setPadding(UiTokens.dp(this, 16), UiTokens.dp(this, 10),
                 UiTokens.dp(this, 16), UiTokens.dp(this, 10));
         bannerView.setVisibility(View.GONE);
+        bannerView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.leftMargin = UiTokens.dp(this, 20);
@@ -459,7 +570,6 @@ public class LauncherActivity extends Activity {
                 UiTokens.dp(this, 20), UiTokens.dp(this, 112));
         locScroll.addView(locContent, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        buildLocationPage();
         pageHost.addView(locScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -502,7 +612,11 @@ public class LauncherActivity extends Activity {
         });
 
         setContentView(outer);
-        renderSpacePage();
+        addButton.setEnabled(false);
+        navLocBtn.setEnabled(false);
+        TextView loading = makeSectionLabel("正在读取空间应用…");
+        loading.setGravity(Gravity.CENTER);
+        spaceContent.addView(loading);
         updateNavSelection(false);
     }
 
@@ -532,6 +646,7 @@ public class LauncherActivity extends Activity {
 
     private void switchTab(int target) {
         if (activeTab == target) return;
+        if (target == TAB_LOCATION && amapView == null) buildLocationPage();
         activeTab = target;
         headerTitle.setText(target == TAB_SPACE ? "空间" : "定位");
         addButton.setVisibility(target == TAB_SPACE ? View.VISIBLE : View.GONE);
@@ -539,23 +654,24 @@ public class LauncherActivity extends Activity {
 
         View showView = target == TAB_SPACE ? spaceScroll : locScroll;
         View hideView = target == TAB_SPACE ? locScroll : spaceScroll;
+        hideView.animate().cancel();
+        showView.animate().cancel();
         hideView.setVisibility(View.GONE);
-        showView.setAlpha(0f);
-        showView.setTranslationY(UiTokens.dpF(this, 8));
         showView.setVisibility(View.VISIBLE);
-        showView.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(180)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
+        boolean animate = ValueAnimator.areAnimatorsEnabled() && showView.isInTouchMode();
+        showView.setAlpha(animate ? 0.68f : 1f);
+        showView.setTranslationX(animate ? UiTokens.dpF(this, target == TAB_SPACE ? -16 : 16) : 0f);
+        if (animate) {
+            showView.animate().alpha(1f).translationX(0f).setDuration(190)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        }
 
         if (target == TAB_LOCATION) {
             updateKeyPillLabel();
             renderLocationAppChips();
             syncSelectedLocationProfileAsync();
         }
-        updateNavSelection(true);
+        updateNavSelection(animate);
     }
 
     private void updateNavSelection(boolean animate) {
@@ -571,6 +687,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void styleNavButton(TextView tv, boolean selected) {
+        tv.setSelected(selected);
+        tv.animate().cancel();
+        tv.setScaleX(1f);
+        tv.setScaleY(1f);
         if (selected) {
             tv.setTextColor(t.onAccent);
             tv.setBackground(t.roundedRect(this, t.accent, UiTokens.RADIUS_PILL));
@@ -584,6 +704,8 @@ public class LauncherActivity extends Activity {
 
     private void renderSpacePage() {
         spaceContent.removeAllViews();
+        locationDots.clear();
+        spaceSummary = null;
 
         TextView configButton = new TextView(this);
         configButton.setText("虚拟化设置");
@@ -629,15 +751,9 @@ public class LauncherActivity extends Activity {
             spaceContent.addView(row, rlp);
         }
 
-        int locCount = 0;
-        for (SpaceAppStore.SpaceApp a : spaceApps) {
-            if (Boolean.TRUE.equals(locEnabledByPkg.get(a.pkg))) locCount++;
-        }
         TextView foot = new TextView(this);
-        String summary = count + " 个空间应用"
-                + (locCount > 0 ? " · " + locCount + " 个已启用同源定位" : "")
-                + " · 长按图标可管理";
-        foot.setText(summary);
+        spaceSummary = foot;
+        updateSpaceStatuses();
         foot.setTextSize(UiTokens.TYPE_CAPTION);
         foot.setTextColor(t.inkTertiary);
         foot.setGravity(Gravity.CENTER);
@@ -645,6 +761,21 @@ public class LauncherActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         flp.topMargin = UiTokens.dp(this, 12);
         spaceContent.addView(foot, flp);
+    }
+
+    private void updateSpaceStatuses() {
+        int locCount = 0;
+        for (Map.Entry<String, View> entry : locationDots.entrySet()) {
+            boolean enabled = Boolean.TRUE.equals(locEnabledByPkg.get(entry.getKey()));
+            entry.getValue().setVisibility(enabled ? View.VISIBLE : View.GONE);
+            if (enabled) locCount++;
+        }
+        if (spaceSummary != null) {
+            spaceSummary.setText(spaceApps.size() + " 个空间应用"
+                    + (locCount > 0 ? " · " + locCount + " 个已启用同源定位" : "")
+                    + " · 长按图标可管理");
+        }
+        updateClearButtonVisibility();
     }
 
     private void renderEmptySpace() {
@@ -724,19 +855,18 @@ public class LauncherActivity extends Activity {
 
         FrameLayout iconWrap = new FrameLayout(this);
         ImageView icon = new ImageView(this);
-        icon.setImageDrawable(SpaceAppStore.loadSquircleIcon(this, app.pkg, app.apkPath, iconPx));
+        icons.bind(icon, app, iconPx);
         icon.setElevation(UiTokens.dpF(this, 3));
         iconWrap.addView(icon, new FrameLayout.LayoutParams(iconPx, iconPx));
 
-        boolean locOn = Boolean.TRUE.equals(locEnabledByPkg.get(app.pkg));
-        if (locOn) {
-            View dot = new View(this);
-            dot.setBackground(t.roundedRectStroke(this, t.positive, t.bgCanvas, 2f, UiTokens.RADIUS_PILL));
-            int ds = UiTokens.dp(this, 14);
-            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(ds, ds);
-            dlp.gravity = Gravity.TOP | Gravity.END;
-            iconWrap.addView(dot, dlp);
-        }
+        View dot = new View(this);
+        dot.setBackground(t.roundedRectStroke(this, t.positive, t.bgCanvas, 2f, UiTokens.RADIUS_PILL));
+        dot.setContentDescription("已启用同源定位");
+        int ds = UiTokens.dp(this, 14);
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(ds, ds);
+        dlp.gravity = Gravity.TOP | Gravity.END;
+        iconWrap.addView(dot, dlp);
+        locationDots.put(app.pkg, dot);
 
         LinearLayout.LayoutParams iwlp = new LinearLayout.LayoutParams(iconPx, iconPx);
         iwlp.bottomMargin = UiTokens.dp(this, 8);
@@ -754,7 +884,7 @@ public class LauncherActivity extends Activity {
 
         tile.setOnTouchListener((v, ev) -> {
             if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-                v.animate().scaleX(0.93f).scaleY(0.93f).setDuration(110).start();
+                v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(110).start();
             } else if (ev.getAction() == MotionEvent.ACTION_UP
                     || ev.getAction() == MotionEvent.ACTION_CANCEL) {
                 v.animate().scaleX(1f).scaleY(1f).setDuration(140)
@@ -765,7 +895,8 @@ public class LauncherActivity extends Activity {
 
         tile.setOnClickListener(v -> launchSpaceApp(app));
         tile.setOnLongClickListener(v -> {
-            AppActionDialog.show(this, app, Boolean.TRUE.equals(locEnabledByPkg.get(app.pkg)),
+            if (operationBusy()) return true;
+            Dialog sheet = AppActionDialog.show(this, icons, app, Boolean.TRUE.equals(locEnabledByPkg.get(app.pkg)),
                     new AppActionDialog.Callback() {
                         @Override
                         public void onLaunch(SpaceAppStore.SpaceApp a) {
@@ -781,6 +912,7 @@ public class LauncherActivity extends Activity {
                         @Override
                         public void onRemove(SpaceAppStore.SpaceApp a) {
                             SpaceAppStore.remove(LauncherActivity.this, a.pkg);
+                            locEnabledByPkg.remove(a.pkg);
                             spaceApps = SpaceAppStore.loadAll(LauncherActivity.this);
                             if (a.pkg.equals(selectedLocPkg)) {
                                 selectedLocPkg = spaceApps.isEmpty() ? null : spaceApps.get(0).pkg;
@@ -789,6 +921,7 @@ public class LauncherActivity extends Activity {
                             showBanner("已移除 " + a.label, false);
                         }
                     });
+            appSheet = new WeakReference<>(sheet);
             return true;
         });
 
@@ -903,6 +1036,16 @@ public class LauncherActivity extends Activity {
         swRow.addView(swText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         locSwitch = new IosSwitchView(this);
+        locSwitch.setContentDescription("启用同源虚拟定位");
+        locSwitch.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override public void onInitializeAccessibilityNodeInfo(View host,
+                    android.view.accessibility.AccessibilityNodeInfo node) {
+                super.onInitializeAccessibilityNodeInfo(host, node);
+                node.setClassName(android.widget.Switch.class.getName());
+                node.setCheckable(true);
+                node.setChecked(locSwitch.isChecked());
+            }
+        });
         locSwitch.setOnCheckedChangeListener(checked ->
                 amapView.setStatus(checked, activePlaceTitle));
         swRow.addView(locSwitch);
@@ -992,6 +1135,7 @@ public class LauncherActivity extends Activity {
         formErrorView = new TextView(this);
         formErrorView.setTextSize(UiTokens.TYPE_CAPTION);
         formErrorView.setTextColor(t.destructive);
+        formErrorView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         formErrorView.setVisibility(View.GONE);
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1048,12 +1192,17 @@ public class LauncherActivity extends Activity {
         lonInput.addTextChangedListener(coordWatcher);
 
         renderPresetPills();
-        renderLocationAppChips();
     }
 
     private void toggleAdvancedPanel() {
         advancedExpanded = !advancedExpanded;
+        advancedPanel.animate().cancel();
         advancedPanel.setVisibility(advancedExpanded ? View.VISIBLE : View.GONE);
+        boolean animate = advancedExpanded && advancedPanel.isInTouchMode() && ValueAnimator.areAnimatorsEnabled();
+        advancedPanel.setAlpha(animate ? 0.5f : 1f);
+        advancedPanel.setTranslationY(animate ? UiTokens.dpF(this, -6) : 0f);
+        if (animate) advancedPanel.animate().alpha(1f).translationY(0f).setDuration(170)
+                .setInterpolator(new DecelerateInterpolator()).start();
         advancedChevron.setText(advancedExpanded ? "收起 ⌄" : "展开 ›");
     }
 
@@ -1067,9 +1216,10 @@ public class LauncherActivity extends Activity {
     }
 
     private void schedulePoiSearch(String q) {
+        poiRequest++;
+        poiResultsBox.setVisibility(View.GONE);
         if (pendingPoiSearch != null) main.removeCallbacks(pendingPoiSearch);
         if (q.length() < 2) {
-            poiResultsBox.setVisibility(View.GONE);
             poiResultsBox.removeAllViews();
             return;
         }
@@ -1078,6 +1228,7 @@ public class LauncherActivity extends Activity {
     }
 
     private void runPoiSearch(String query) {
+        int request = ++poiRequest;
         if (!AmapGeoClient.hasKey(this)) {
             renderPoiHint("搜索高德地点需先配置高德 Web 服务 Key（点此处配置）", true);
             return;
@@ -1086,10 +1237,14 @@ public class LauncherActivity extends Activity {
         geoPool.execute(() -> {
             try {
                 List<AmapGeoClient.PoiItem> items = AmapGeoClient.searchPoi(this, query, 6);
-                main.post(() -> renderPoiResults(query, items));
+                main.post(() -> {
+                    if (request == poiRequest && !isDestroyed()) renderPoiResults(query, items);
+                });
             } catch (Throwable err) {
                 String msg = err.getMessage() != null ? err.getMessage() : "搜索失败";
-                main.post(() -> renderPoiHint(msg, false));
+                main.post(() -> {
+                    if (request == poiRequest && !isDestroyed()) renderPoiHint(trimErr(msg), false);
+                });
             }
         });
     }
@@ -1190,7 +1345,7 @@ public class LauncherActivity extends Activity {
                 String label = AmapGeoClient.reverseGeocode(this, gcjLat, gcjLon);
                 if (label != null && !label.isEmpty()) {
                     main.post(() -> {
-                        if (Math.abs(currentGcjLat - gcjLat) < 0.0005
+                        if (!isDestroyed() && Math.abs(currentGcjLat - gcjLat) < 0.0005
                                 && Math.abs(currentGcjLon - gcjLon) < 0.0005) {
                             activePlaceTitle = label;
                             amapView.setStatus(locSwitch.isChecked(), label);
@@ -1325,7 +1480,7 @@ public class LauncherActivity extends Activity {
                     : t.roundedRectStroke(this, t.bgSurface, t.hairline, 0.5f, UiTokens.RADIUS_PILL));
 
             ImageView iv = new ImageView(this);
-            iv.setImageDrawable(SpaceAppStore.loadSquircleIcon(this, a.pkg, a.apkPath, iconPx));
+            icons.bind(iv, a, iconPx);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(iconPx, iconPx);
             ilp.rightMargin = UiTokens.dp(this, 8);
             chip.addView(iv, ilp);
@@ -1360,9 +1515,10 @@ public class LauncherActivity extends Activity {
     // ------------------------------------------------------------ Container Actions
 
     private void openAppPicker() {
+        if (!spaceReady || operationBusy()) return;
         Set<String> existing = new HashSet<>();
         for (SpaceAppStore.SpaceApp a : spaceApps) existing.add(a.pkg);
-        AppPickerDialog.show(this, existing, new AppPickerDialog.Callback() {
+        Dialog sheet = AppPickerDialog.show(this, icons, existing, new AppPickerDialog.Callback() {
             @Override
             public void onPickInstalled(SpaceAppStore.InstalledCandidate c) {
                 SpaceAppStore.SpaceApp app = new SpaceAppStore.SpaceApp(
@@ -1371,6 +1527,7 @@ public class LauncherActivity extends Activity {
                 spaceApps = SpaceAppStore.loadAll(LauncherActivity.this);
                 if (selectedLocPkg == null) selectedLocPkg = app.pkg;
                 renderSpacePage();
+                refreshLocationStatusesAsync();
                 showBanner("已添加 " + c.label, false);
             }
 
@@ -1379,6 +1536,7 @@ public class LauncherActivity extends Activity {
                 openLocalApkPicker();
             }
         });
+        appSheet = new WeakReference<>(sheet);
     }
 
     private void openLocalApkPicker() {
@@ -1402,35 +1560,105 @@ public class LauncherActivity extends Activity {
         if (requestCode == REQ_IMPORT_APK && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             Uri uri = data.getData();
-            showBanner("正在导入 APK…", false);
+            if (operationBusy()) return;
+            importing = true;
+            beginOperation("正在导入 APK…");
             io.execute(() -> {
                 try {
-                    SpaceAppStore.SpaceApp app = SpaceAppStore.importFromUri(LauncherActivity.this, uri);
+                    SpaceAppStore.SpaceApp app = SpaceAppStore.importFromUri(this, uri, bytes ->
+                            main.post(() -> {
+                                if (importing && !isDestroyed()) {
+                                    progressText.setText("正在导入 APK · 已复制 "
+                                            + android.text.format.Formatter.formatShortFileSize(this, bytes));
+                                }
+                            }));
                     SpaceAppStore.addOrReplace(LauncherActivity.this, app);
+                    List<SpaceAppStore.SpaceApp> loaded = SpaceAppStore.loadAll(this);
                     main.post(() -> {
-                        spaceApps = SpaceAppStore.loadAll(LauncherActivity.this);
+                        if (isDestroyed() || isFinishing()) return;
+                        spaceApps = loaded;
                         if (selectedLocPkg == null) selectedLocPkg = app.pkg;
                         renderSpacePage();
+                        refreshLocationStatusesAsync();
                         showBanner("已导入 " + app.label, false);
                     });
                 } catch (Throwable err) {
                     String msg = err.getMessage() != null ? err.getMessage() : "导入失败";
-                    main.post(() -> showBanner(msg, true));
+                    main.post(() -> showBanner("导入失败 · " + trimErr(msg), true));
+                } finally {
+                    main.post(this::finishOperation);
                 }
             });
         }
     }
 
+    private boolean operationBusy() {
+        if (!importing && launchingPkg == null) return false;
+        showBanner(importing ? "请等待导入完成" : "正在启动应用，请稍候", false);
+        return true;
+    }
+
+    private void buildProgressRow() {
+        progressRow = new LinearLayout(this);
+        progressRow.setGravity(Gravity.CENTER_VERTICAL);
+        progressRow.setBackground(t.roundedRect(this, t.accentSubtle, UiTokens.RADIUS_MD));
+        int pad = UiTokens.dp(this, UiTokens.SPACE_MD);
+        progressRow.setPadding(pad, pad, pad, pad);
+        int spinner = UiTokens.dp(this, 18);
+        ProgressBar indicator = new ProgressBar(this);
+        indicator.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(t.accent));
+        progressRow.addView(indicator, spinner, spinner);
+        progressText = new TextView(this);
+        progressText.setTextColor(t.inkPrimary);
+        progressText.setTextSize(UiTokens.TYPE_SUBHEAD);
+        progressText.setPadding(pad, 0, pad, 0);
+        progressText.setMaxLines(2);
+        progressText.setEllipsize(TextUtils.TruncateAt.END);
+        progressText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        progressRow.addView(progressText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        elapsedText = new TextView(this);
+        elapsedText.setTextSize(UiTokens.TYPE_CAPTION);
+        elapsedText.setTextColor(t.inkSecondary);
+        progressRow.addView(elapsedText);
+        progressRow.setVisibility(View.GONE);
+        rootFrame.addView(progressRow, rootFrame.indexOfChild(bannerView) + 1,
+                new LinearLayout.LayoutParams((LinearLayout.LayoutParams) bannerView.getLayoutParams()));
+    }
+
+    private void beginOperation(String message) {
+        operationStart = SystemClock.elapsedRealtime();
+        if (progressRow == null) buildProgressRow();
+        if (bannerHideTask != null) main.removeCallbacks(bannerHideTask);
+        bannerView.animate().cancel();
+        bannerView.setVisibility(View.GONE);
+        progressText.setText(message);
+        elapsedText.setText("");
+        progressRow.setVisibility(View.VISIBLE);
+        if (resumed) main.postDelayed(tick, 1000);
+    }
+
+    private void launchProgress(String message) {
+        main.post(() -> {
+            if (launchingPkg != null && !isDestroyed()) progressText.setText(message);
+        });
+    }
+
+    private void finishOperation() {
+        main.removeCallbacks(tick);
+        launchingPkg = null;
+        importing = false;
+        if (!isDestroyed()) progressRow.setVisibility(View.GONE);
+    }
+
     private void launchSpaceApp(SpaceAppStore.SpaceApp rawApp) {
-        if (launchingPkg != null) {
-            showBanner("正在启动应用，请稍候…", false);
-            return;
-        }
+        if (operationBusy()) return;
         launchingPkg = rawApp.pkg;
+        beginOperation("正在校验安装包 · " + rawApp.label);
         stopCrashWatch();
         launchWatch().edit().clear().apply();
-        showBanner("正在准备并启动 " + rawApp.label + "…", false);
+        long start = operationStart;
         io.execute(() -> {
+            long workerStart = SystemClock.elapsedRealtime();
             DiagStage stage = DiagStage.STAGING;
             SpaceStagingHelper.PinnedSnapshot baseSnap = null;
             java.util.List<SpaceStagingHelper.PinnedSnapshot> splitSnaps = new java.util.ArrayList<>();
@@ -1450,6 +1678,8 @@ public class LauncherActivity extends Activity {
                 if (app.splitPaths != null && app.splitPaths.length > 0) {
                     for (String sp : app.splitPaths) {
                         if (sp != null && !sp.isEmpty()) {
+                            launchProgress("正在校验分包 " + (splitSnaps.size() + 1) + "/" + app.splitPaths.length
+                                    + " · " + app.label);
                             splitSnaps.add(SpaceStagingHelper.pinApk(this, sp));
                         }
                     }
@@ -1489,12 +1719,22 @@ public class LauncherActivity extends Activity {
                     }
                 }
 
+                long staged = SystemClock.elapsedRealtime();
+                int reused = baseSnap.reused ? 1 : 0;
+                int digestHits = baseSnap.digestHit ? 1 : 0;
+                for (SpaceStagingHelper.PinnedSnapshot split : splitSnaps) {
+                    if (split.reused) reused++;
+                    if (split.digestHit) digestHits++;
+                }
+                launchProgress("正在加载应用 · " + app.label);
                 stage = DiagStage.REGISTRY_ALLOC;
                 Bundle loadOut = HostControl.call(this, RegistryProvider.M_LOAD_GUEST_IN_SLOT, loadIn);
                 if (loadOut == null || !loadOut.getBoolean("ok")) {
                     launchFailed(stage, app.pkg, loadOut, null);
                     return;
                 }
+                long loaded = SystemClock.elapsedRealtime();
+                launchProgress("正在打开 · " + app.label);
                 stage = DiagStage.ACTIVITY_LAUNCH;
                 int slot = loadOut.getInt("slot", -1);
                 int gen = loadOut.getInt("generation", -1);
@@ -1505,6 +1745,12 @@ public class LauncherActivity extends Activity {
                 launchIn.putInt("generation", gen);
                 launchIn.putString("pkg", app.pkg);
                 Bundle launchOut = HostControl.call(this, RegistryProvider.M_LAUNCH_GUEST_IN_SLOT, launchIn);
+                long dispatched = SystemClock.elapsedRealtime();
+                android.util.Log.i("ContainerUI", "LAUNCH_DISPATCH reused=" + reused + "/" + (1 + splitSnaps.size())
+                        + " digestHits=" + digestHits + " queueMs=" + (workerStart - start)
+                        + " stageMs=" + (staged - workerStart)
+                        + " loadMs=" + (loaded - staged) + " dispatchMs=" + (dispatched - loaded)
+                        + " totalMs=" + (dispatched - start) + " ok=" + (launchOut != null && launchOut.getBoolean("ok")));
                 if (launchOut == null || !launchOut.getBoolean("ok")) {
                     launchFailed(stage, app.pkg, launchOut, null);
                 } else {
@@ -1519,7 +1765,7 @@ public class LauncherActivity extends Activity {
             } finally {
                 if (baseSnap != null) baseSnap.close();
                 for (SpaceStagingHelper.PinnedSnapshot s : splitSnaps) s.close();
-                launchingPkg = null;
+                main.post(this::finishOperation);
             }
         });
     }
@@ -1557,8 +1803,8 @@ public class LauncherActivity extends Activity {
         final int mcc = china ? 460 : 310;
         final int mnc = china ? 0 : 410;
 
-        applyLocBtn.setEnabled(false);
-        applyLocBtn.setAlpha(0.6f);
+        int request = beginProfileOperation("正在保存…");
+        String place = activePlaceTitle;
         io.execute(() -> {
             try {
                 long nowElapsed = SystemClock.elapsedRealtimeNanos();
@@ -1579,14 +1825,14 @@ public class LauncherActivity extends Activity {
                 Bundle out = HostControl.call(this, RegistryProvider.M_SET_LOCATION_PROFILE, req);
                 boolean ok = out != null && out.getBoolean("ok");
                 main.post(() -> {
-                    applyLocBtn.setEnabled(true);
-                    applyLocBtn.setAlpha(1f);
+                    if (isDestroyed() || isFinishing()) return;
                     if (ok) {
                         locEnabledByPkg.put(pkg, enabled);
-                        renderSpacePage();
-                        amapView.setStatus(enabled, activePlaceTitle);
-                        updateClearButtonVisibility();
-                        showBanner(enabled ? "已应用高德同源定位 · " + activePlaceTitle
+                        updateSpaceStatuses();
+                    }
+                    if (!finishProfileOperation(pkg, request)) return;
+                    if (ok) {
+                        showBanner(enabled ? "已应用高德同源定位 · " + place
                                 : "已保存（当前透传真实定位）", false);
                     } else {
                         String err = out != null ? out.getString("error") : "下发失败";
@@ -1595,9 +1841,7 @@ public class LauncherActivity extends Activity {
                 });
             } catch (Throwable err) {
                 main.post(() -> {
-                    applyLocBtn.setEnabled(true);
-                    applyLocBtn.setAlpha(1f);
-                    showFormError("配置异常：" + trimErr(err.getMessage()));
+                    if (finishProfileOperation(pkg, request)) showFormError("配置异常：" + trimErr(err.getMessage()));
                 });
             }
         });
@@ -1606,6 +1850,7 @@ public class LauncherActivity extends Activity {
     private void clearLocationConfig() {
         if (selectedLocPkg == null) return;
         final String pkg = selectedLocPkg;
+        int request = beginProfileOperation("正在恢复…");
         io.execute(() -> {
             try {
                 Bundle req = new Bundle();
@@ -1613,66 +1858,100 @@ public class LauncherActivity extends Activity {
                 Bundle out = HostControl.call(this, RegistryProvider.M_CLEAR_LOCATION_PROFILE, req);
                 boolean ok = out != null && out.getBoolean("ok");
                 main.post(() -> {
+                    if (isDestroyed() || isFinishing()) return;
                     if (ok) {
                         locEnabledByPkg.put(pkg, false);
+                        updateSpaceStatuses();
+                    }
+                    if (!finishProfileOperation(pkg, request)) return;
+                    if (ok) {
                         locSwitch.setChecked(false, false);
-                        renderSpacePage();
                         amapView.setStatus(false, activePlaceTitle);
-                        updateClearButtonVisibility();
                         showBanner("已恢复真实定位", false);
                     } else {
                         showBanner("恢复失败，请重试", true);
                     }
                 });
             } catch (Throwable err) {
-                main.post(() -> showBanner("恢复异常：" + trimErr(err.getMessage()), true));
+                main.post(() -> {
+                    if (finishProfileOperation(pkg, request)) showBanner("恢复异常：" + trimErr(err.getMessage()), true);
+                });
             }
         });
     }
 
+    // Low-priority badge reads must never queue ahead of a tap on a guest tile.
     private void refreshLocationStatusesAsync() {
-        final List<SpaceAppStore.SpaceApp> snapshot = spaceApps;
-        if (snapshot == null || snapshot.isEmpty()) return;
-        io.execute(() -> {
+        List<SpaceAppStore.SpaceApp> snapshot = spaceApps;
+        if (snapshot.isEmpty()) return;
+        Set<String> known = new HashSet<>(locEnabledByPkg.keySet());
+        statusPool.execute(() -> {
             Map<String, Boolean> map = new HashMap<>();
             for (SpaceAppStore.SpaceApp app : snapshot) {
+                if (Thread.currentThread().isInterrupted()) return;
+                if (known.contains(app.pkg)) continue;
                 try {
                     Bundle req = new Bundle();
                     req.putString("pkg", app.pkg);
                     Bundle out = HostControl.call(this, RegistryProvider.M_GET_LOCATION_PROFILE, req);
-                    if (out != null && out.getBoolean("found")) {
-                        VirtualLocationProfile p = VirtualLocationProfile.fromBundle(
-                                out.getBundle("profile"));
-                        map.put(app.pkg, p.isEnabled());
-                    } else {
-                        map.put(app.pkg, false);
-                    }
-                } catch (Throwable ignored) {
+                    if (out.getBoolean("ok")) map.put(app.pkg, out.getBoolean("enabled"));
+                } catch (RuntimeException ignored) {
+                    // Unknown until the next successful profile read.
                 }
             }
             main.post(() -> {
-                locEnabledByPkg.clear();
-                locEnabledByPkg.putAll(map);
-                renderSpacePage();
-                updateClearButtonVisibility();
+                if (isDestroyed() || isFinishing()) return;
+                for (Map.Entry<String, Boolean> e : map.entrySet()) {
+                    if (locationDots.containsKey(e.getKey())) locEnabledByPkg.putIfAbsent(e.getKey(), e.getValue());
+                }
+                updateSpaceStatuses();
             });
         });
     }
 
+    private int beginProfileOperation(String label) {
+        formErrorView.setVisibility(View.GONE);
+        applyLocBtn.setEnabled(false);
+        applyLocBtn.setText(label);
+        applyLocBtn.setAlpha(0.65f);
+        clearLocBtn.setEnabled(false);
+        return ++profileRequest;
+    }
+
+    private boolean finishProfileOperation(String pkg, int request) {
+        if (isDestroyed() || isFinishing() || request != profileRequest || !pkg.equals(selectedLocPkg)) return false;
+        applyLocBtn.setText("应用定位配置");
+        applyLocBtn.setEnabled(true);
+        applyLocBtn.setAlpha(1f);
+        clearLocBtn.setEnabled(true);
+        return true;
+    }
+
     private void syncSelectedLocationProfileAsync() {
-        if (selectedLocPkg == null) return;
+        updateClearButtonVisibility();
+        if (selectedLocPkg == null) {
+            beginProfileOperation("请先添加应用");
+            locSwitch.setCheckedImmediate(false);
+            amapView.setStatus(false, activePlaceTitle);
+            return;
+        }
         final String pkg = selectedLocPkg;
+        int request = beginProfileOperation("正在读取配置…");
         io.execute(() -> {
             try {
                 Bundle req = new Bundle();
                 req.putString("pkg", pkg);
                 Bundle out = HostControl.call(this, RegistryProvider.M_GET_LOCATION_PROFILE, req);
-                if (out != null && out.getBoolean("found")) {
-                    VirtualLocationProfile p = VirtualLocationProfile.fromBundle(
-                            out.getBundle("profile"));
-                    main.post(() -> {
-                        if (!pkg.equals(selectedLocPkg)) return;
-                        locSwitch.setCheckedImmediate(p.isEnabled());
+                if (!out.getBoolean("ok")) throw new IllegalStateException("读取失败");
+                VirtualLocationProfile p = out.getBoolean("found")
+                        ? VirtualLocationProfile.fromBundle(out.getBundle("profile")) : null;
+                main.post(() -> {
+                    if (!finishProfileOperation(pkg, request)) return;
+                    boolean enabled = p != null && p.isEnabled();
+                    locEnabledByPkg.put(pkg, enabled);
+                    updateSpaceStatuses();
+                    locSwitch.setCheckedImmediate(enabled);
+                    if (p != null) {
                         double[] gcj = AmapGeoClient.wgs84ToGcj02(p.baseLat(), p.baseLon());
                         currentGcjLat = gcj[0];
                         currentGcjLon = gcj[1];
@@ -1683,19 +1962,19 @@ public class LauncherActivity extends Activity {
                         bearingInput.setText(String.format(Locale.US, "%.1f", p.bearingDeg()));
                         updatingInputs = false;
                         activePlaceTitle = matchPresetName(currentGcjLat, currentGcjLon);
-                        amapView.setStatus(p.isEnabled(), activePlaceTitle);
                         amapView.setCenterImmediate(currentGcjLat, currentGcjLon);
-                        updateClearButtonVisibility();
-                    });
-                } else {
-                    main.post(() -> {
-                        if (!pkg.equals(selectedLocPkg)) return;
-                        locSwitch.setCheckedImmediate(false);
-                        amapView.setStatus(false, activePlaceTitle);
-                        updateClearButtonVisibility();
-                    });
-                }
-            } catch (Throwable ignored) {
+                    }
+                    amapView.setStatus(enabled, activePlaceTitle);
+                });
+            } catch (RuntimeException e) {
+                main.post(() -> {
+                    if (!finishProfileOperation(pkg, request)) return;
+                    applyLocBtn.setEnabled(false);
+                    applyLocBtn.setAlpha(0.65f);
+                    applyLocBtn.setText("请重新选择应用");
+                    clearLocBtn.setEnabled(false);
+                    showFormError("未能读取定位配置，请点选上方应用重试");
+                });
             }
         });
     }
@@ -1720,17 +1999,34 @@ public class LauncherActivity extends Activity {
     }
 
     private void showBanner(String msg, boolean isError) {
+        if (isDestroyed() || isFinishing()) return;
+        bannerView.animate().cancel();
         if (bannerHideTask != null) main.removeCallbacks(bannerHideTask);
         bannerView.setText(msg);
         bannerView.setTextColor(isError ? t.destructive : t.inkPrimary);
         bannerView.setBackground(t.roundedRect(this,
                 isError ? t.destructiveSubtle : t.bgSurface, UiTokens.RADIUS_MD));
-        bannerView.setAlpha(0f);
+        boolean animate = ValueAnimator.areAnimatorsEnabled();
+        boolean entering = bannerView.getVisibility() != View.VISIBLE;
+        bannerView.setAlpha(animate && entering ? 0.4f : 1f);
+        bannerView.setTranslationY(animate && entering ? UiTokens.dpF(this, -6) : 0f);
         bannerView.setVisibility(View.VISIBLE);
-        bannerView.animate().alpha(1f).setDuration(160).start();
-        bannerHideTask = () -> bannerView.animate().alpha(0f).setDuration(180)
-                .withEndAction(() -> bannerView.setVisibility(View.GONE)).start();
-        main.postDelayed(bannerHideTask, 3500);
+        if (animate && entering) {
+            bannerView.animate().alpha(1f).translationY(0).setDuration(160)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        }
+        bannerHideTask = () -> {
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                bannerView.setVisibility(View.GONE);
+                return;
+            }
+            bannerView.animate().alpha(0f).setDuration(125)
+                    .withEndAction(() -> bannerView.setVisibility(View.GONE)).start();
+        };
+        int timeout = getSystemService(android.view.accessibility.AccessibilityManager.class)
+                .getRecommendedTimeoutMillis(isError ? 5500 : 3200,
+                        android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT);
+        main.postDelayed(bannerHideTask, timeout);
     }
 
     private static Double parseDoubleStrict(CharSequence cs) {

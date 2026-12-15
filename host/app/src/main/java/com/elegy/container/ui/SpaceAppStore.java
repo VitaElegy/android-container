@@ -1,16 +1,17 @@
 package com.elegy.container.ui;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
-import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.util.Log;
@@ -24,7 +25,9 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.function.LongConsumer;
 
 /**
  * Persistence & package metadata helper for user-added apps in the container space.
@@ -188,15 +191,25 @@ public final class SpaceAppStore {
     public static List<InstalledCandidate> queryInstalledApps(Context ctx) {
         PackageManager pm = ctx.getPackageManager();
         String selfPkg = ctx.getPackageName();
-        List<ApplicationInfo> installed = pm.getInstalledApplications(0);
+        // getLaunchIntentForPackage checks INFO and LAUNCHER separately per package.
+        // Query both categories once and coalesce apps with multiple launcher activities.
+        LinkedHashMap<String, ApplicationInfo> installed = new LinkedHashMap<>();
+        for (String category : new String[]{Intent.CATEGORY_INFO, Intent.CATEGORY_LAUNCHER}) {
+            Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(category);
+            for (ResolveInfo resolved : pm.queryIntentActivities(intent, 0)) {
+                if (resolved.activityInfo == null) continue;
+                ApplicationInfo ai = resolved.activityInfo.applicationInfo;
+                if (ai != null) installed.putIfAbsent(ai.packageName, ai);
+            }
+        }
         List<InstalledCandidate> out = new ArrayList<>();
-        for (ApplicationInfo ai : installed) {
+        for (ApplicationInfo ai : installed.values()) {
+            if (Thread.currentThread().isInterrupted()) break;
             if (ai.packageName == null || ai.packageName.equals(selfPkg)) continue;
             if (ai.sourceDir == null || ai.sourceDir.isEmpty()) continue;
             boolean isSystem = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0
                     && (ai.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0;
             if (isSystem) continue;
-            if (pm.getLaunchIntentForPackage(ai.packageName) == null) continue;
             CharSequence lbl = pm.getApplicationLabel(ai);
             String label = lbl != null ? lbl.toString().trim() : ai.packageName;
             boolean work = isEnterpriseApp(ai.packageName);
@@ -226,28 +239,43 @@ public final class SpaceAppStore {
     }
 
     /** Import an external APK from a SAF content URI into app-private storage. */
-    public static SpaceApp importFromUri(Context ctx, Uri uri) throws Exception {
+    public static SpaceApp importFromUri(Context ctx, Uri uri, LongConsumer copiedBytes) throws Exception {
         File dir = new File(ctx.getFilesDir(), "imported_apks");
         if (!dir.exists() && !dir.mkdirs()) {
             throw new IllegalStateException("无法创建导入目录");
         }
-        File tmp = new File(dir, "import_" + System.currentTimeMillis() + ".apk");
+        File tmp = File.createTempFile("import_", ".apk", dir);
+        try {
+            return copyAndImport(ctx, uri, tmp, copiedBytes);
+        } finally {
+            if (tmp.exists() && !tmp.delete()) Log.w(TAG, "IMPORT_TEMP_CLEANUP_FAILED");
+        }
+    }
+
+    private static SpaceApp copyAndImport(Context ctx, Uri uri, File tmp, LongConsumer copiedBytes)
+            throws Exception {
         try (InputStream in = ctx.getContentResolver().openInputStream(uri);
              FileOutputStream out = new FileOutputStream(tmp)) {
             if (in == null) {
                 throw new IllegalArgumentException("无法读取所选文件");
             }
             byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) {
+            long written = 0;
+            long lastUpdate = android.os.SystemClock.elapsedRealtime();
+            for (int n; (n = in.read(buf)) != -1;) {
+                if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
                 out.write(buf, 0, n);
+                written += n;
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - lastUpdate >= 500) {
+                    copiedBytes.accept(written);
+                    lastUpdate = now;
+                }
             }
         }
         PackageManager pm = ctx.getPackageManager();
         PackageInfo pi = pm.getPackageArchiveInfo(tmp.getAbsolutePath(), 0);
         if (pi == null || pi.packageName == null || pi.packageName.isEmpty()) {
-            //noinspection ResultOfMethodCallIgnored
-            tmp.delete();
             throw new IllegalArgumentException("所选文件不是有效的 Android APK");
         }
         String pkg = pi.packageName;
@@ -260,20 +288,14 @@ public final class SpaceAppStore {
                 label = l.toString().trim();
             }
         }
-        File dest = new File(dir, pkg + ".apk");
-        if (dest.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dest.delete();
-        }
-        if (!tmp.renameTo(dest)) {
-            dest = tmp;
-        }
+        File dest = new File(tmp.getParentFile(), pkg + ".apk");
+        java.nio.file.Files.move(tmp.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         return new SpaceApp(pkg, label, dest.getAbsolutePath(), new String[0],
                 false, System.currentTimeMillis());
     }
 
-    /** Load a crisp squircle-masked app icon drawable for a SpaceApp or installed package. */
-    public static Drawable loadSquircleIcon(Context ctx, String pkg, String apkPath, int sizePx) {
+    /** Load a crisp squircle-masked app icon bitmap for a SpaceApp or installed package. */
+    static Bitmap loadSquircleIcon(Context ctx, String pkg, String apkPath, int sizePx) {
         PackageManager pm = ctx.getPackageManager();
         Drawable raw = null;
         try {
@@ -314,6 +336,6 @@ public final class SpaceAppStore {
                     : "A";
             canvas.drawText(ch, sizePx / 2f, sizePx / 2f - (fm.ascent + fm.descent) / 2f, p);
         }
-        return new BitmapDrawable(ctx.getResources(), out);
+        return out;
     }
 }

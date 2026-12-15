@@ -1922,7 +1922,7 @@ public class RegistryProvider extends ContentProvider {
             android.system.Os.lseek(fd, 0, android.system.OsConstants.SEEK_SET);
             final java.security.MessageDigest md =
                     java.security.MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[8192];
+            byte[] buf = new byte[128 * 1024];
             int r;
             while ((r = android.system.Os.read(fd, buf, 0, buf.length)) > 0) {
                 md.update(buf, 0, r);
@@ -2045,7 +2045,7 @@ public class RegistryProvider extends ContentProvider {
         }
         android.system.Os.lseek(fd, 0, android.system.OsConstants.SEEK_SET);
         java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-        byte[] buf = new byte[8192];
+        byte[] buf = new byte[128 * 1024];
         int r;
         while ((r = android.system.Os.read(fd, buf, 0, buf.length)) > 0) {
             md.update(buf, 0, r);
