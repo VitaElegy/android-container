@@ -7,9 +7,7 @@ import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.ZipEntry;
@@ -179,58 +177,36 @@ public final class BinaryManifest {
             throw new IllegalArgumentException("AXML size out of range: " + f.length());
         }
         try (ZipFile zip = new ZipFile(new File(apkPath))) {
-            ZipEntry entry = zip.getEntry("AndroidManifest.xml");
-            if (entry == null) {
-                throw new IllegalStateException("no AndroidManifest.xml in " + apkPath);
-            }
-            byte[] data;
-            try (InputStream in = zip.getInputStream(entry)) {
-                data = readAll(in);
-            }
-            return parse(data);
+            return parse(readManifest(zip, MAX_XML_BYTES));
         }
     }
 
-    /**
-     * 从已固定的只读 FD 解析 APK 的 AndroidManifest.xml。
-     *
-     * dup 之后归零偏移，全程只读这个 FD，绝不按 apkPath 重开（P0-04）。
-     */
     public static Manifest parseApkFd(android.os.ParcelFileDescriptor pfd) throws Exception {
-        if (pfd == null) {
-            throw new IllegalArgumentException("pfd == null");
+        return parseApkFd(pfd, MAX_XML_BYTES);
+    }
+
+    /** Index the pinned inode directly. A sequential ZIP scan inflates every preceding entry. */
+    public static Manifest parseApkFd(android.os.ParcelFileDescriptor pfd, int limit) throws Exception {
+        if (pfd == null) throw new IllegalArgumentException("pfd == null");
+        try (ZipFile zip = new ZipFile("/proc/self/fd/" + pfd.getFd())) {
+            return parse(readManifest(zip, Math.min(limit, MAX_XML_BYTES)));
         }
-        android.os.ParcelFileDescriptor dup =
-                android.os.ParcelFileDescriptor.dup(pfd.getFileDescriptor());
-        try {
-            android.system.Os.lseek(dup.getFileDescriptor(), 0,
-                    android.system.OsConstants.SEEK_SET);
-            try (InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(dup);
-                 java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(in)) {
-                ZipEntry e;
-                while ((e = zis.getNextEntry()) != null) {
-                    if (!"AndroidManifest.xml".equals(e.getName())) {
-                        continue;
-                    }
-                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                    byte[] buf = new byte[8192];
-                    int r;
-                    while ((r = zis.read(buf)) > 0) {
-                        if (bos.size() + r > MAX_XML_BYTES) {
-                            throw new IllegalStateException("AndroidManifest.xml too large");
-                        }
-                        bos.write(buf, 0, r);
-                    }
-                    return parse(bos.toByteArray());
-                }
-            }
-            throw new IllegalStateException("no AndroidManifest.xml in fixed FD");
-        } finally {
-            try {
-                dup.close();
-            } catch (Throwable ignored) {
-            }
+    }
+
+    static byte[] readManifest(ZipFile zip, int limit) throws java.io.IOException {
+        ZipEntry entry = zip.getEntry("AndroidManifest.xml");
+        if (entry == null) throw new java.io.IOException("no AndroidManifest.xml in APK");
+        long size = entry.getSize();
+        if (size < 0 || size > limit) throw new java.io.IOException("invalid AndroidManifest.xml size");
+        byte[] bytes = new byte[(int) size];
+        try (java.io.DataInputStream in = new java.io.DataInputStream(zip.getInputStream(entry))) {
+            in.readFully(bytes);
+            if (in.read() != -1) throw new java.io.IOException("AndroidManifest.xml too large");
         }
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(bytes);
+        if (crc.getValue() != entry.getCrc()) throw new java.io.IOException("AndroidManifest.xml CRC mismatch");
+        return bytes;
     }
 
     public static Manifest parse(byte[] data) throws Exception {
@@ -598,15 +574,5 @@ public final class BinaryManifest {
         } catch (NumberFormatException e) {
             return def;
         }
-    }
-
-    private static byte[] readAll(InputStream in) throws Exception {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = in.read(buf)) > 0) {
-            bos.write(buf, 0, n);
-        }
-        return bos.toByteArray();
     }
 }
