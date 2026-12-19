@@ -1,0 +1,18 @@
+# Copy this file to local.properties in the repository root.
+# Git ignores local.properties. Never commit it or put real keys in this example.
+# Replace this value with the absolute path to your Android SDK.
+sdk.dir=/path/to/Android/sdk
+
+# Optional host settings. Leave blank for a local build without these services.
+# Values are compiled into the APK and can be extracted from it.
+# Use only client-scoped credentials. Never embed a server or signing secret.
+
+# AMap Web Service key
+amap.web.key=
+
+# OTA manifest (e.g. https://example.com/android-container/latest.json)
+update.manifest.url=
+
+# Diagnostic upload endpoint (e.g. https://example.com/android-container/diag/upload)
+diag.upload.url=
+diag.upload.token=
