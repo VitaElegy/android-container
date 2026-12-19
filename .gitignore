@@ -1,21 +1,42 @@
 # Gradle & Build outputs
 .gradle/
 build/
-**/build/
-**/.cxx/
+.cxx/
+.externalNativeBuild/
+captures/
 *.apk
 *.aab
+*.apks
 *.ap_
 *.dex
 *.class
 
-# Local secrets & machine-specific config (NEVER commit API keys or SDK paths)
+# Local configuration, credentials and signing material
 local.properties
+local.properties.*
+!local.properties.example
+.env
+.env.*
+!.env.example
+keystore.properties
+signing.properties
+secrets.properties
+*.keystore
+*.jks
+*.pem
+*.key
+*.p12
+*.pfx
+google-services.json
 
 # Verification run artifacts & release staging
 artifacts/
 dist/
 *.log
+*.hprof
+*.trace
+.pytest_cache/
+.coverage
 
 # IDE & OS
 .idea/
