@@ -231,11 +231,7 @@ public final class SpaceAppStore {
     }
 
     private static boolean isEnterpriseApp(String pkg) {
-        return pkg.equals("com.example.heavyapp")
-                || pkg.equals("com.example.workapp")
-                || pkg.equals("com.example.collabapp")
-                || pkg.equals("com.example.socialapp")
-                || pkg.startsWith("com.elegy.guestapp");
+        return pkg.startsWith("com.elegy.guestapp");
     }
 
     /** Import an external APK from a SAF content URI into app-private storage. */

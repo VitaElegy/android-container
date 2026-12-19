@@ -1,7 +1,7 @@
 # 07 · Android 12–16 深度兼容与大型多进程应用适配总账
 
 > **宿主环境**：`com.elegy.container`（`minSdk=31` / `targetSdk=36`，ARM64，16 KiB ELF 对齐）  
-> **典型重型客体**：大型多进程应用 `com.example.heavyapp` v5.0.16（`versionCode=87399`，`targetSdk=31`，507 MB，21 DEX，206 个 arm64 `.so`，含 MMKV / TBS X5 / Tinker / RTC / WorkManager / 多进程）  
+> **典型重型客体**：大型多进程客体示例（`com.example.heavyapp`，`targetSdk=31`，507 MB，21 DEX，206 个 arm64 `.so`，含 MMKV / 多进程组件 / WorkManager）
 > **实机验证基线**：Android 16 arm64 实机（API 36，序列号 `<serial>`），`verify_phase12.sh` **103/103 PASS**，`verify_location_consistency.sh` **24/24 PASS**。
 
 ---
@@ -27,7 +27,7 @@
 | **C-15** | **`PendingIntent` 按类型路由（API 34+）** | API 34+ 禁止无目标 `FLAG_MUTABLE` 隐式 Intent；原先所有类型均误套 Activity 壳 | 快捷回复/闹钟/广播 `PendingIntent` 抛 `IllegalArgumentException` 或失效 | `proxy/BinderProxies.java`、`stub/StubPendingReceiver.java`、`guest/GuestRuntime.java` |
 | **C-16** | **WorkManager / `JobScheduler` 异步完成链** | `BaseStubJobService` 未初始化 `JobServiceEngine` 导致 `jobFinished()` NPE | 后台任务完成时崩溃或无法确认结束 | `stub/BaseStubJobService.java`、`proxy/BinderProxies.java` |
 | **C-17** | **Android 14–16 软键盘输入法代理** | API 34+ `InputMethodManager` 改为读取 `IInputMethodManagerGlobalInvoker.sServiceCache` | 点击输入框无键盘，`InputMethodManagerService` 报 `Rejecting this client ... package=com.example.heavyapp` | `proxy/BinderProxies.java` |
-| **C-18** | **网络明文通道、Connectivity/Wi-Fi/Telephony 包归属与 WebView 目录隔离** | API 28+ 默认禁明文 HTTP（拦第三方 MMTLS 短链 IP）；Connectivity/Wi-Fi/Telephony 透传带客体包名被 `AppOps` 拒绝；32 位哈希 WebView 目录易碰撞 | 验证码/登录发不出（`Cleartext HTTP traffic not permitted`）、`Package com.example.heavyapp does not belong to uid` | `AndroidManifest.xml`、`tools/gen_stubs.py`、`proxy/BinderProxies.java`、`location/WirelessBinderProxy.java`、`location/LocationBinderProxy.java`、`guest/GuestLoader.java` |
+| **C-18** | **网络明文通道、Connectivity/Wi-Fi/Telephony 包归属与 WebView 目录隔离** | API 28+ 默认禁明文 HTTP（拦第三方私有协议短链 IP）；Connectivity/Wi-Fi/Telephony 透传带客体包名被 `AppOps` 拒绝；32 位哈希 WebView 目录易碰撞 | 验证码/登录发不出（`Cleartext HTTP traffic not permitted`）、`Package com.example.heavyapp does not belong to uid` | `AndroidManifest.xml`、`tools/gen_stubs.py`、`proxy/BinderProxies.java`、`location/WirelessBinderProxy.java`、`location/LocationBinderProxy.java`、`guest/GuestLoader.java` |
 | **C-19** | **精准闹钟降级与剪贴板/输入法基础权限** | API 31–34 无 `SCHEDULE_EXACT_ALARM` 调精准闹钟抛异常；剪贴板包名校验 | `SecurityException` 导致后台心跳或复制粘贴异常 | `proxy/BinderProxies.java`、`AndroidManifest.xml` |
 
 ---

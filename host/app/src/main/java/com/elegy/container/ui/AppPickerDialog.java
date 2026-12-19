@@ -91,7 +91,7 @@ public final class AppPickerDialog {
 
         // Search bar (clean Apple pill input)
         EditText search = new EditText(ctx);
-        search.setHint("搜索已安装应用，如 大型多进程应用");
+        search.setHint("搜索已安装应用或包名");
         search.setHintTextColor(t.inkTertiary);
         search.setTextColor(t.inkPrimary);
         search.setTextSize(UiTokens.TYPE_BODY);
